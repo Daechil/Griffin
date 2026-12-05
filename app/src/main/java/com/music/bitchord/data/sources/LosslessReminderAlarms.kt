@@ -163,16 +163,19 @@ object LosslessRenewLink {
                     R.string.lossless_renewed_until, provider.label, formatEnd(app, outcome.untilMs),
                 )
                 LosslessReminders.Outcome.Failed -> {
-                    // KO: renewing needs a fresh check; with auto verify on, open it now.
-                    if (LosslessAutoVerify.enabled.value) {
-                        LosslessAutoVerify.request(provider)
-                        return@launch
-                    }
+                    // KO: a transient renew failure leaves a valid session intact; only re-verify once it is no longer verified.
+                    if (requestVerifyOnRenewFailure(provider)) return@launch
                     app.getString(R.string.lossless_renew_failed, provider.label)
                 }
             }
             Toast.makeText(app, message, Toast.LENGTH_LONG).show()
         }
+    }
+
+    internal fun requestVerifyOnRenewFailure(provider: LosslessProvider): Boolean {
+        if (!LosslessAutoVerify.enabled.value || provider.session.verified.value) return false
+        LosslessAutoVerify.request(provider)
+        return true
     }
 
     /** "18:42", with the date when it isn't today (a session runs hours, so it can end tomorrow). */

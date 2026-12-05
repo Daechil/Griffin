@@ -6378,6 +6378,20 @@ class PlaybackService : MediaLibraryService() {
             fallback.onAwait { resolved -> if (resolved.isSuccess) null else lookup.await() }
         }
 
+        // KO: queued track pre-buffered well ahead of playback — wait for the
+        // lossless lookup while the current track still has time left, instead of
+        // letting YouTube win and forcing a mid-song swap.
+        if (quick == null && lookup.isActive && !isAboutToPlay(videoId)) {
+            val startedAt = SystemClock.elapsedRealtime()
+            quick = awaitQueuedLossless(lookup) { isAboutToPlay(videoId) }
+            val ms = SystemClock.elapsedRealtime() - startedAt
+            TrackLog.d(
+                "BitChord",
+                "queued track: waited ${ms}ms for lossless: ${quick?.format?.summary ?: "none"}",
+                about = videoId,
+            )
+        }
+
         // KO: 무손실 기다리기 — YouTube answered first, and the listener would rather wait a
         // few seconds for the lossless copy than hear it swapped in mid-song.
         val waitMs = AppSettings.losslessWaitSeconds.value * 1_000L
@@ -6476,6 +6490,21 @@ class PlaybackService : MediaLibraryService() {
         )
         if (!pending) NerdStats.onLosslessRaceEnd(videoId)
         return Resolved.YouTube(url)
+    }
+
+    /**
+     * True when [videoId] is already current, a crossfade is armed, or the playing track has
+     * under [PREBUFFER_LOSSLESS_MARGIN_MS] left before its end or its planned blend.
+     */
+    private suspend fun isAboutToPlay(videoId: String): Boolean = withContext(Dispatchers.Main) {
+        val player = this@PlaybackService.player ?: return@withContext true
+        val current = player.currentMediaItem ?: return@withContext true
+        if (current.mediaId == videoId || crossfade?.isTransitioning() == true) return@withContext true
+        val duration = player.duration
+        if (duration == C.TIME_UNSET) return@withContext true
+        // The blend starts before the file ends, and the standby opens the next track a few seconds before that.
+        val boundary = crossfade?.plannedTransitionFor(current.mediaId) ?: duration
+        boundary - player.currentPosition < PREBUFFER_LOSSLESS_MARGIN_MS
     }
 
     /**
@@ -10844,6 +10873,9 @@ class PlaybackService : MediaLibraryService() {
          */
         const val SUBSTITUTE_TIMEOUT_MS = 20_000L
 
+        /** Remaining time on the current track below which a pre-buffered next track stops waiting for lossless. */
+        const val PREBUFFER_LOSSLESS_MARGIN_MS = 15_000L
+
         /**
          * How much of a track has to be left for a mid-track quality swap to
          * be worth the break in the audio it costs.
@@ -11186,4 +11218,19 @@ internal fun isControllerAllowed(
     automotive ||
     autoCompanion ||
     packageName in TRUSTED_CONTROLLER_PACKAGES
+
+/**
+ * Waits for a pre-buffered track's [lookup] to finish while it is not yet [aboutToPlay],
+ * rechecking every [pollMs]. Stops without cancelling [lookup] once the track is about to play.
+ */
+internal suspend fun awaitQueuedLossless(
+    lookup: Deferred<SourceStream?>,
+    pollMs: Long = 500L,
+    aboutToPlay: suspend () -> Boolean,
+): SourceStream? {
+    while (lookup.isActive && !aboutToPlay()) {
+        withTimeoutOrNull(pollMs) { lookup.await() }?.let { return it }
+    }
+    return if (lookup.isCompleted && !lookup.isCancelled) lookup.await() else null
+}
 

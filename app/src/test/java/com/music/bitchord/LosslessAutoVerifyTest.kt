@@ -4,6 +4,7 @@ import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import com.music.bitchord.data.sources.LosslessAutoVerify
+import com.music.bitchord.data.sources.LosslessRenewLink
 import com.music.bitchord.data.sources.SourceConfig
 import com.music.bitchord.data.sources.SourceKind
 import com.music.bitchord.data.sources.SourceRegistry
@@ -122,6 +123,32 @@ class LosslessAutoVerifyTest {
             runCurrent()
         } finally {
             SourceRegistry.configs.value = configsBefore
+            LosslessProvider.Tidal.session.forget()
+        }
+    }
+
+    @Test
+    fun `a failed renew only requests verification when the session is no longer verified`() {
+        LosslessAutoVerify.setEnabled(true)
+        try {
+            store["zarz_session_tidal-web"] =
+                """{"install_id":"i","session_id":"s","session_secret":"k","expires_at":"2999-01-01T00:00:00Z"}"""
+            LosslessProvider.Tidal.session.reload()
+            assertTrue(LosslessProvider.Tidal.session.verified.value)
+
+            assertFalse(LosslessRenewLink.requestVerifyOnRenewFailure(LosslessProvider.Tidal))
+            assertEquals(emptyList<LosslessProvider>(), LosslessAutoVerify.pending.value)
+
+            LosslessProvider.Tidal.session.forget()
+            assertFalse(LosslessProvider.Tidal.session.verified.value)
+
+            assertTrue(LosslessRenewLink.requestVerifyOnRenewFailure(LosslessProvider.Tidal))
+            assertEquals(listOf(LosslessProvider.Tidal), LosslessAutoVerify.pending.value)
+
+            LosslessAutoVerify.setEnabled(false)
+            assertFalse(LosslessRenewLink.requestVerifyOnRenewFailure(LosslessProvider.Tidal))
+            assertEquals(emptyList<LosslessProvider>(), LosslessAutoVerify.pending.value)
+        } finally {
             LosslessProvider.Tidal.session.forget()
         }
     }
