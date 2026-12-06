@@ -245,6 +245,7 @@ class ZarzSession(val appVersion: String, private val userAgent: () -> String) {
         while (true) {
             val current = record
             if (!current.usable(Instant.now())) {
+                TrackLog.w(TAG, "$appVersion: session past its end (${current.expiresAt.ifBlank { "none held" }})")
                 mutex.withLock { lose(current) }
                 throw VerificationRequired()
             }
@@ -263,6 +264,14 @@ class ZarzSession(val appVersion: String, private val userAgent: () -> String) {
                     delay(PROVIDER_RETRY_MS)
                 }
                 (response.code == 401 && code == "SESSION_INVALID") || (response.code == 428 && code == "VERIFY_REQUIRED") -> {
+                    // Says whether the broker or our clock ended it, and how much time the session still had.
+                    val left = current.expiry()?.let { Duration.between(Instant.now(), it).toMinutes() }
+                    TrackLog.w(
+                        TAG,
+                        "$appVersion: broker refused the session on ${path.substringBefore('?')}: HTTP ${response.code} $code" +
+                            (error?.str("error")?.takeIf { it.isNotBlank() }?.let { " (${it.take(120)})" }.orEmpty()) +
+                            ", ${left ?: "?"} min were left",
+                    )
                     mutex.withLock { lose(current) }
                     throw VerificationRequired()
                 }
