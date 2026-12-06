@@ -805,11 +805,11 @@ Adding: %4$s
     <string name="lossless_timing_now_short">Alongside</string>
     <string name="lossless_timing_buffered_short">After it loads</string>
     <string name="auto_translation">Auto-translate lyrics</string>
-    <string name="auto_translation_off">Off · tap Translate on each song</string>
-    <string name="auto_translation_claude">Each new song by Claude, while Claude is on and under the limit</string>
-    <string name="auto_translation_any">Each new song by Claude, or free Google when Claude can\'t</string>
-    <string name="auto_translation_off_short">Off</string>
+    <string name="auto_translation_subtitle">New songs are translated on their own, even with the app closed</string>
+    <string name="auto_translation_claude">Only while Claude can answer</string>
+    <string name="auto_translation_any">Claude first, free Google when Claude can\'t</string>
+    <string name="auto_translation_engine">How to translate</string>
     <string name="auto_translation_claude_short">Claude only</string>
-    <string name="auto_translation_any_short">Google too</string>
+    <string name="auto_translation_any_short">Google as backup</string>
     <string name="guide_auto_translation_body">A new song is translated on its own, floating lyrics included. Pick Claude only, or Google when Claude can\'t.</string>
 </resources>

@@ -3459,44 +3459,55 @@ private fun SettingsGroupScope.losslessPlaybackRows() {
     }
 }
 
-/** KO: 가사 자동 번역 — off, Claude only, or Claude else Google; asked from the service, see AutoLyricsTranslation. */
+/** KO: 가사 자동 번역 — a switch, then (when on) Claude only or Claude else Google; asked from the service, see AutoLyricsTranslation. */
 @Composable
 private fun SettingsGroupScope.autoTranslationRow() {
     val mode by AppSettings.autoTranslation.collectAsStateWithLifecycle()
+    val on = mode != AppSettings.AUTO_TRANSLATE_OFF
+    // Turned on, Claude still goes first; Google only steps in when Claude can't.
+    val toggle = { AppSettings.setAutoTranslation(if (on) AppSettings.AUTO_TRANSLATE_OFF else AppSettings.AUTO_TRANSLATE_ANY) }
     val title = stringResource(R.string.auto_translation)
     row(title, "lyrics", "translate", "auto", "claude", "google", "자동", "번역", "가사") {
         SettingsRow(
             icon = SfIcons.Translate,
             title = title,
-            subtitleContent = {
-                ChoiceChips(
-                    subtitle = stringResource(
-                        when (mode) {
-                            AppSettings.AUTO_TRANSLATE_CLAUDE -> R.string.auto_translation_claude
-                            AppSettings.AUTO_TRANSLATE_ANY -> R.string.auto_translation_any
-                            else -> R.string.auto_translation_off
-                        },
-                    ),
-                    labels = listOf(
-                        stringResource(R.string.auto_translation_off_short),
-                        stringResource(R.string.auto_translation_claude_short),
-                        stringResource(R.string.auto_translation_any_short),
-                    ),
-                    selected = mode,
-                ) { AppSettings.setAutoTranslation(it) }
-            },
+            subtitle = stringResource(R.string.auto_translation_subtitle),
+            trailing = { IosSwitch(checked = on, onCheckedChange = { toggle() }) },
+            onClick = toggle,
         )
+    }
+    if (on) {
+        val engineTitle = stringResource(R.string.auto_translation_engine)
+        row(engineTitle, "lyrics", "translate", "auto", "claude", "google", "자동", "번역", "방법") {
+            SettingsRow(
+                icon = SfIcons.AutoAwesome,
+                title = engineTitle,
+                subtitleContent = {
+                    ChoiceChips(
+                        subtitle = stringResource(
+                            if (mode == AppSettings.AUTO_TRANSLATE_CLAUDE) R.string.auto_translation_claude else R.string.auto_translation_any,
+                        ),
+                        labels = listOf(
+                            stringResource(R.string.auto_translation_claude_short),
+                            stringResource(R.string.auto_translation_any_short),
+                        ),
+                        selected = if (mode == AppSettings.AUTO_TRANSLATE_CLAUDE) 0 else 1,
+                        subtitleLines = 2,
+                    ) { AppSettings.setAutoTranslation(if (it == 0) AppSettings.AUTO_TRANSLATE_CLAUDE else AppSettings.AUTO_TRANSLATE_ANY) }
+                },
+            )
+        }
     }
 }
 
 /** KO: one line saying what the choice in force does, then the choices as chips. */
 @Composable
-private fun ChoiceChips(subtitle: String, labels: List<String>, selected: Int, onPick: (Int) -> Unit) {
+private fun ChoiceChips(subtitle: String, labels: List<String>, selected: Int, subtitleLines: Int = 1, onPick: (Int) -> Unit) {
     Text(
         text = subtitle,
         style = MaterialTheme.typography.bodyMedium,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
-        maxLines = 1,
+        maxLines = subtitleLines,
         overflow = TextOverflow.Ellipsis,
     )
     Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {

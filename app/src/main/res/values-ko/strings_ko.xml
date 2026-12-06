@@ -804,11 +804,11 @@
     <string name="lossless_timing_now_short">곡과 같이</string>
     <string name="lossless_timing_buffered_short">다 받은 뒤</string>
     <string name="auto_translation">가사 자동 번역</string>
-    <string name="auto_translation_off">꺼짐 · 곡마다 번역 버튼을 눌러요</string>
-    <string name="auto_translation_claude">새 곡마다 Claude로 번역해요 · Claude를 쓸 수 있을 때만</string>
-    <string name="auto_translation_any">새 곡마다 Claude로, 안 되면 무료 Google로 번역해요</string>
-    <string name="auto_translation_off_short">끄기</string>
+    <string name="auto_translation_subtitle">새 곡이 나오면 앱을 안 보고 있어도 알아서 번역해요</string>
+    <string name="auto_translation_claude">Claude를 쓸 수 있을 때만 번역해요</string>
+    <string name="auto_translation_any">Claude로 번역하고, 안 되면 무료 Google로 해요</string>
+    <string name="auto_translation_engine">번역 방법</string>
     <string name="auto_translation_claude_short">Claude만</string>
-    <string name="auto_translation_any_short">Google도</string>
+    <string name="auto_translation_any_short">안 되면 Google</string>
     <string name="guide_auto_translation_body">새 곡이 나오면 알아서 번역해요. 플로팅 가사에도 바로 나와요. Claude만 쓸지, 안 되면 Google로 할지 골라요.</string>
 </resources>
