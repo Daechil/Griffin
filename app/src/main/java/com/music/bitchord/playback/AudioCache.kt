@@ -1656,6 +1656,7 @@ object AudioCache {
         val total = runCatching { StreamResolver.contentLength(videoId) }.getOrNull()
             ?: return false
 
+        val key = cacheKeyOf(Uri.parse("bitchord://watch?v=$videoId"))
         var position = 0L
         while (position < total) {
             // Checked per chunk, not just once per pass: a track long enough
@@ -1664,13 +1665,13 @@ object AudioCache {
             // now" case the guard in [fetchWhole] exists for.
             if (pendingQueue.firstOrNull() != videoId) return false
             val length = minOf(CHUNK_BYTES, total - position)
-            if (cache.getCachedBytes(videoId, position, length) < length) {
+            if (cache.getCachedBytes(key, position, length) < length) {
                 fetch(videoId, position, length)
                 // Written nowhere means the entry is held elsewhere; the rest
                 // of this pass would be just as wasted. See [fetch] for why
                 // this can be true even though the fetch just above returned
                 // without error.
-                if (cache.getCachedBytes(videoId, position, length) < length) return false
+                if (cache.getCachedBytes(key, position, length) < length) return false
             }
             position += length
         }
@@ -2375,7 +2376,8 @@ object AudioCache {
             } catch (error: IOException) {
                 -1L
             } finally {
-                closeUpstream()
+                // Opened without setting isOpen, so closeUpstream() would skip it.
+                runCatching { dataSource.close() }
             }
         }
 
@@ -2396,8 +2398,9 @@ object AudioCache {
      * [CacheWriter] fetches only the gaps, so a range already partly on disk —
      * from a track played earlier, or skipped back to — costs only the rest.
      */
+    // Checked under the key the write lands on: with substitution on that is `#alt`, not the plain id.
     private suspend fun fetch(videoId: String, position: Long, length: Long) =
-        fetch(videoId, Uri.parse("bitchord://watch?v=$videoId"), position, length)
+        Uri.parse("bitchord://watch?v=$videoId").let { uri -> fetch(cacheKeyOf(uri), uri, position, length) }
 
     /**
      * [pinKey] forces the write to land under [cacheKey] instead of wherever

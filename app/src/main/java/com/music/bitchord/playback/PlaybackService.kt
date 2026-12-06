@@ -1539,7 +1539,7 @@ class PlaybackService : MediaLibraryService() {
                 .collectLatest { enabled ->
                     refreshCustomLayouts()
                     publishWidgetState()
-                    (mediaSession?.player as? SessionPlayer)?.onShuffleChanged(enabled)
+                    (sessionFacade?.current as? SessionPlayer)?.onShuffleChanged(enabled)
                 }
         }
         // While the watch is the speaker this process serves its audio, and a
@@ -2329,7 +2329,7 @@ class PlaybackService : MediaLibraryService() {
             },
             syncedLines = ::loopMixLyrics,
             loudnessGain = ::loudnessGainFor,
-            onMixPositionJump = { wrapped -> (mediaSession?.player as? SessionPlayer)?.announceMixPosition(wrapped) },
+            onMixPositionJump = { wrapped -> (sessionFacade?.current as? SessionPlayer)?.announceMixPosition(wrapped) },
         )
 
     /**
@@ -3411,7 +3411,7 @@ class PlaybackService : MediaLibraryService() {
         if (!settleQueueUndoEdit() || ListenTogether.state.value.controlsLocked ||
             ListenTogether.state.value.inParty || boundedEditState.contextGeneration != contextGeneration
         ) return false
-        val activePlayer = mediaSession?.player as? SessionPlayer ?: return false
+        val activePlayer = sessionFacade?.current as? SessionPlayer ?: return false
         val from = (0 until activePlayer.mediaItemCount)
             .filter { activePlayer.getMediaItemAt(it) === original }.singleOrNull() ?: return false
         if (!activePlayer.replayFromHistory(from)) return false
@@ -5676,7 +5676,7 @@ class PlaybackService : MediaLibraryService() {
         // Parked before the audition rather than at the swap: the silent player
         // reaches its bytes through the same resolving data source the real one
         // does, and that is where a marked URI is turned back into a stream.
-        QualityUpgrade.force(mediaId, stream)
+        QualityUpgrade.force(mediaId, Uri.parse(upgradedUri), stream)
         val warmedThrough = auditionUpgrade(mediaId, at, upgradedUri, stream, alreadyFilled)
             // The audition takes seconds, long enough for the ceiling to drop
             // under it; treated as a failed one, so nothing is cut.
@@ -5689,7 +5689,11 @@ class PlaybackService : MediaLibraryService() {
             // returning a few seconds later. Dropping the parked stream stops
             // [QualityUpgrade.forcedStream] serving a URL that has just failed
             // to prove itself.
+            // The rendition still playing (a first upgrade) keeps its parked stream for its own reopens.
+            val playing = Uri.parse(at.uri)
+            val keep = QualityUpgrade.forcedStream(playing)
             QualityUpgrade.forget(mediaId)
+            if (keep != null) QualityUpgrade.force(mediaId, playing, keep)
             withContext(Dispatchers.IO) { AudioCache.discardRendition(Uri.parse(upgradedUri)) }
             return
         }
@@ -8230,7 +8234,7 @@ class PlaybackService : MediaLibraryService() {
             var available = false
             DacVolume.level.collect { level ->
                 val now = level != null
-                (mediaSession?.player as? SessionPlayer)?.onDacVolumeChanged(routeChanged = now != available)
+                (sessionFacade?.current as? SessionPlayer)?.onDacVolumeChanged(routeChanged = now != available)
                 available = now
             }
         }
@@ -8890,6 +8894,7 @@ class PlaybackService : MediaLibraryService() {
         crossfade = null
         mediaSession?.release()
         mediaSession = null
+        sessionFacade = null
         player?.removeListener(playbackListener)
         player?.removeAnalyticsListener(formatListener)
         player?.release()
@@ -8996,7 +9001,7 @@ class PlaybackService : MediaLibraryService() {
         val bluetooth = BluetoothLyrics.shownFor(currentSong, lines, pos, exoPlayer.isPlaying, speakers.active)
         if (bluetooth != lastBluetoothShown) {
             lastBluetoothShown = bluetooth
-            (mediaSession?.player as? SessionPlayer)?.announceMetadata()
+            (sessionFacade?.current as? SessionPlayer)?.announceMetadata()
         }
         val subtitleText = if (lines != null && lines.isNotEmpty() && AppSettings.syncedLyrics.value) {
             val idx = lines.indexOfLast { it.timeMs <= pos }
@@ -10184,9 +10189,11 @@ class PlaybackService : MediaLibraryService() {
             mediaSession: MediaSession,
             controller: MediaSession.ControllerInfo,
         ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> = scope.future(Dispatchers.IO) {
-            // 1. If player currently holds items in its queue, resume from it
-            val activePlayer = player
-            if (activePlayer != null && activePlayer.mediaItemCount > 0) {
+            // 1. If player currently holds items in its queue, resume from it.
+            // ExoPlayer may only be touched on its own (main) thread.
+            val fromQueue = withContext(Dispatchers.Main) {
+                val activePlayer = player
+                if (activePlayer == null || activePlayer.mediaItemCount == 0) return@withContext null
                 // A head unit gets the same bounded window used for queue
                 // restoration, not a multi-megabyte Binder payload of thousands
                 // of fully-described MediaItems.
@@ -10196,12 +10203,13 @@ class PlaybackService : MediaLibraryService() {
                 val currentItems = window.map { activePlayer.getMediaItemAt(it) }
                 val startIndex = currentIndex - window.first
                 val startPositionMs = activePlayer.currentPosition.coerceAtLeast(0L)
-                return@future MediaSession.MediaItemsWithStartPosition(
+                MediaSession.MediaItemsWithStartPosition(
                     ImmutableList.copyOf(currentItems),
                     startIndex,
                     startPositionMs,
                 )
             }
+            if (fromQueue != null) return@future fromQueue
 
             // 2. Fallback to local downloaded songs (offline-ready). Capped, as is
             // the device library below: this answers a headset's play button

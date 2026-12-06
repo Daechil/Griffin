@@ -52,7 +52,7 @@ object QueueCoordinator {
     ): List<Song> = QueueTimeline.buildPartyPlaybackQueue(
         tappedSong,
         source,
-        upcomingPartyTracks.map { it.toSong() },
+        upcomingPartyTracks.filter { it.isSafeFromPeer() }.map { it.toSong() },
     )
 
     /** @see QueueTimeline.findUserQueueInsertionIndex */

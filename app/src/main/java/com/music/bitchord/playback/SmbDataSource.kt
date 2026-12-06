@@ -28,6 +28,7 @@ class SmbDataSource : BaseDataSource(/* isNetwork = */ true) {
     private var position = 0L
     private var endPosition = 0L
     private var openedUri: Uri? = null
+    private var opened = false
 
     override fun open(dataSpec: DataSpec): Long {
         val uri = dataSpec.uri
@@ -35,7 +36,13 @@ class SmbDataSource : BaseDataSource(/* isNetwork = */ true) {
         val path = displayPath(uri.toString()) ?: throw IOException("Not an SMB track: $uri")
         try {
             val handle = SmbClient.openFile(path)
-            val length = handle.length
+            // Not in [file] yet, so close() wouldn't release it.
+            val length = try {
+                handle.length
+            } catch (e: Exception) {
+                runCatching { handle.close() }
+                throw e
+            }
             position = dataSpec.position.coerceAtLeast(0)
             endPosition = if (dataSpec.length != -1L) {
                 (position + dataSpec.length).coerceAtMost(length)
@@ -50,6 +57,7 @@ class SmbDataSource : BaseDataSource(/* isNetwork = */ true) {
             throw IOException("Could not open SMB file: ${e.message}", e)
         }
         transferStarted(dataSpec)
+        opened = true
         NerdStats.recordSource(dataSpec.key, "SMB")
         return endPosition - position
     }
@@ -79,7 +87,11 @@ class SmbDataSource : BaseDataSource(/* isNetwork = */ true) {
         openedUri = null
         runCatching { file?.close() }
         file = null
-        transferEnded()
+        // transferEnded() without a matching transferStarted() hands listeners a null spec.
+        if (opened) {
+            opened = false
+            transferEnded()
+        }
     }
 
     internal fun displayPath(url: String): String? =

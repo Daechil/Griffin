@@ -61,6 +61,9 @@ internal class StableSessionPlayer(
         }
     }
 
+    /** The deck currently behind the facade; `mediaSession.player` is always this wrapper. */
+    val current: Player get() = delegate
+
     init {
         delegate.addListener(relay)
     }

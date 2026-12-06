@@ -95,8 +95,9 @@ class LoopMixSession private constructor(
     }
 
     fun close() {
-        outPort.disarm()
-        inPort.disarm()
+        // A build abandoned before arming never got its ports.
+        if (::outPort.isInitialized) outPort.disarm()
+        if (::inPort.isInitialized) inPort.disarm()
         renderer.close()
     }
 

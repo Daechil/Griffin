@@ -101,7 +101,8 @@ object QualityUpgrade {
      * not an interim copy to search over and swap to again.
      */
     private val followUps = ConcurrentHashMap<String, Pending>()
-    private val forced = ConcurrentHashMap<String, SourceStream>()
+    // Keyed by (mediaId, rendition tag): a second upgrade must not change what the first one's reopens read.
+    private val forced = ConcurrentHashMap<Pair<String, String>, SourceStream>()
 
     internal fun needsLosslessFollowUp(format: StreamFormat): Boolean =
         SourceResolver.requestForNow() is StreamRequest.Lossless &&
@@ -664,7 +665,7 @@ object QualityUpgrade {
     fun forget(mediaId: String) {
         pending.remove(mediaId)?.inFlight?.cancel()
         followUps.remove(mediaId)?.inFlight?.cancel()
-        forced.remove(mediaId)
+        forced.keys.removeIf { it.first == mediaId }
         shelved.remove(mediaId)
         auditioning -= mediaId
         // A request made by hand is about the track the listener was listening
@@ -757,7 +758,7 @@ object QualityUpgrade {
         // Via [forget] rather than by clearing the maps, so a track still being
         // auditioned or still holding a live lookup is torn down properly — and
         // so the badge for it goes out with it.
-        (pending.keys + followUps.keys + forced.keys + shelved.keys + auditioning).forEach(::forget)
+        (pending.keys + followUps.keys + forced.keys.map { it.first } + shelved.keys + auditioning).forEach(::forget)
         asked.clear()
         refused.clear()
     }
@@ -786,14 +787,15 @@ object QualityUpgrade {
         followUps.values.forEach { it.inFlight?.cancel() }
         followUps.clear()
         shelved.entries.removeIf { !permitted(it.value) }
-        forced.entries.removeIf { (mediaId, stream) -> mediaId !in keep && !permitted(stream) }
+        forced.entries.removeIf { (key, stream) -> key.first !in keep && !permitted(stream) }
     }
 
     // ── Handing the stream to the player ────────────────────────────────────
 
-    /** Parks [stream] for [mediaId], to be picked up when the item is reopened. */
-    fun force(mediaId: String, stream: SourceStream) {
-        forced[mediaId] = stream
+    /** Parks [stream] for [mediaId]'s rendition [upgradedUri], to be picked up when that item is reopened. */
+    fun force(mediaId: String, upgradedUri: Uri, stream: SourceStream) {
+        val tag = cacheTag(upgradedUri) ?: return
+        forced[mediaId to tag] = stream
     }
 
     /**
@@ -817,8 +819,8 @@ object QualityUpgrade {
      * cache miss — and each of those has to arrive at the same bytes.
      */
     fun forcedStream(uri: Uri): SourceStream? {
-        if (uri.getQueryParameter(MARKER)?.startsWith(UPGRADED) != true) return null
-        return uri.getQueryParameter("v")?.let(forced::get)
+        val tag = uri.getQueryParameter(MARKER)?.takeIf { it.startsWith(UPGRADED) } ?: return null
+        return uri.getQueryParameter("v")?.let { forced[it to tag] }
     }
 
     /** The same URI, marked so Media3 rebuilds it and each upgrade gets its own cache entry. */

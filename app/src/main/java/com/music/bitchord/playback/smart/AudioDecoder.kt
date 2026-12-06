@@ -23,6 +23,7 @@
 
 package com.music.bitchord.playback.smart
 
+import android.media.AudioFormat
 import android.media.MediaCodec
 import android.media.MediaDataSource
 import android.media.MediaExtractor
@@ -203,12 +204,15 @@ object AudioDecoder {
             codec = runCatching { MediaCodec.createDecoderByType(mime) }
                 .onFailure { Log.w(TAG, "No decoder for $mime", it) }
                 .getOrNull() ?: return null
+            // Everything below reads 16-bit samples; ask for them (a decoder may still say otherwise).
+            format.setInteger(MediaFormat.KEY_PCM_ENCODING, AudioFormat.ENCODING_PCM_16BIT)
             codec.configure(format, null, null, 0)
             codec.start()
 
             val bufferInfo = MediaCodec.BufferInfo()
             var outputChannels = format.intOrNull(MediaFormat.KEY_CHANNEL_COUNT) ?: 1
             var outputRate = format.intOrNull(MediaFormat.KEY_SAMPLE_RATE) ?: 0
+            var outputEncoding = AudioFormat.ENCODING_PCM_16BIT
             var actualStartSeconds = -1.0
             var sawFirstSample = false
             var inputDone = false
@@ -254,6 +258,7 @@ object AudioDecoder {
                             val newFormat = codec.outputFormat
                             outputRate = newFormat.intOrNull(MediaFormat.KEY_SAMPLE_RATE) ?: outputRate
                             outputChannels = newFormat.intOrNull(MediaFormat.KEY_CHANNEL_COUNT) ?: outputChannels
+                            outputEncoding = newFormat.intOrNull(MediaFormat.KEY_PCM_ENCODING) ?: outputEncoding
                         }
                         MediaCodec.INFO_OUTPUT_BUFFERS_CHANGED -> Unit
                         else -> if (outputIndex >= 0) {
@@ -266,7 +271,15 @@ object AudioDecoder {
                                     sawFirstSample = true
                                 }
                                 codec.getOutputBuffer(outputIndex)?.let { output ->
-                                    onBuffer(output, bufferInfo, outputChannels, outputRate)
+                                    if (outputEncoding == AudioFormat.ENCODING_PCM_16BIT) {
+                                        onBuffer(output, bufferInfo, outputChannels, outputRate)
+                                    } else {
+                                        val pcm16 = pcmTo16Bit(output, bufferInfo.offset, bufferInfo.size, outputEncoding)
+                                        val info = MediaCodec.BufferInfo().apply {
+                                            set(0, pcm16.remaining(), bufferInfo.presentationTimeUs, bufferInfo.flags)
+                                        }
+                                        onBuffer(pcm16, info, outputChannels, outputRate)
+                                    }
                                 }
                                 if (bufferInfo.presentationTimeUs > endUs) outputDone = true
                             }
@@ -345,4 +358,38 @@ object AudioDecoder {
     }
 
     private fun MediaFormat.intOrNull(key: String): Int? = if (containsKey(key)) getInteger(key) else null
+}
+
+/**
+ * Re-encodes one decoder output buffer as little-endian 16-bit PCM, for decoders
+ * that answer a hi-res stream in float, 24-bit, 32-bit or 8-bit instead.
+ * An encoding it doesn't know comes back empty rather than as noise.
+ */
+internal fun pcmTo16Bit(src: ByteBuffer, offset: Int, size: Int, encoding: Int): ByteBuffer {
+    val input = src.duplicate().order(ByteOrder.LITTLE_ENDIAN).apply {
+        limit(offset + size)
+        position(offset)
+    }
+    fun clamp(v: Float): Short = (v.coerceIn(-1f, 1f) * 32767f).toInt().toShort()
+    val samples: ShortArray = when (encoding) {
+        AudioFormat.ENCODING_PCM_FLOAT -> {
+            val floats = input.asFloatBuffer()
+            ShortArray(floats.remaining()) { clamp(floats.get()) }
+        }
+        AudioFormat.ENCODING_PCM_32BIT -> {
+            val ints = input.asIntBuffer()
+            ShortArray(ints.remaining()) { (ints.get() shr 16).toShort() }
+        }
+        AudioFormat.ENCODING_PCM_24BIT_PACKED -> ShortArray(size / 3) {
+            input.get() // the lowest byte is dropped
+            val mid = input.get().toInt() and 0xFF
+            val high = input.get().toInt()
+            ((high shl 8) or mid).toShort()
+        }
+        AudioFormat.ENCODING_PCM_8BIT -> ShortArray(size) { (((input.get().toInt() and 0xFF) - 128) shl 8).toShort() }
+        else -> ShortArray(0)
+    }
+    val out = ByteBuffer.allocate(samples.size * 2).order(ByteOrder.LITTLE_ENDIAN)
+    out.asShortBuffer().put(samples)
+    return out
 }

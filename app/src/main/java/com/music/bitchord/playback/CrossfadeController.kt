@@ -37,6 +37,7 @@ import com.music.bitchord.playback.smart.TransitionStyle
 import com.music.bitchord.playback.smart.TransitionTrackInfo
 import com.music.bitchord.playback.smart.echoTailSeconds
 import com.music.bitchord.playback.smart.planTransition
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -1867,6 +1868,10 @@ class CrossfadeController(
         if (heldAtEnd === out && out.mediaItemCount > out.currentMediaItemIndex + 1) {
             out.removeMediaItems(out.currentMediaItemIndex + 1, out.mediaItemCount)
         }
+        // The tail must stop at its own end: under repeat-all a trimmed queue would
+        // wrap back to this same item, which [ranOn] can't tell from playing on.
+        // The session's repeat mode lives on the incoming player now; [begin] copies it back.
+        out.repeatMode = Player.REPEAT_MODE_OFF
     }
 
     /**
@@ -2704,16 +2709,23 @@ class CrossfadeController(
         )
         loopBuildJob = scope.launch {
             val began = SystemClock.elapsedRealtime()
-            val session = withContext(Dispatchers.Default) {
-                runCatching {
-                    LoopMixSession.build(plan, outItem.mediaId, inItem.mediaId, sampleRate, inLevel) { side, from, to ->
-                        if (side == LoopMix.Side.OUT) {
-                            loopRegion(outItem, durationMs, from, to, sampleRate)
-                        } else {
-                            loopRegion(inItem, nextDurationMs, from, to, sampleRate)
+            var built: LoopMixSession? = null
+            val session = try {
+                withContext(Dispatchers.Default) {
+                    runCatching {
+                        LoopMixSession.build(plan, outItem.mediaId, inItem.mediaId, sampleRate, inLevel) { side, from, to ->
+                            if (side == LoopMix.Side.OUT) {
+                                loopRegion(outItem, durationMs, from, to, sampleRate)
+                            } else {
+                                loopRegion(inItem, nextDurationMs, from, to, sampleRate)
+                            }
                         }
-                    }
-                }.onFailure { Log.w(TAG, "loop build failed", it) }.getOrNull()
+                    }.onFailure { Log.w(TAG, "loop build failed", it) }.getOrNull().also { built = it }
+                }
+            } catch (cancelled: CancellationException) {
+                // A cancel lands after the build has finished; its native renderer is still ours to free.
+                built?.close()
+                throw cancelled
             }
             if (phase != Phase.LOOP_ARMING || outgoing !== out) {
                 session?.close()

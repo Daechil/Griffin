@@ -4,10 +4,12 @@ import android.os.SystemClock
 import androidx.media3.common.Player
 import com.music.bitchord.data.DebugLog as Log
 import com.music.bitchord.data.listentogether.ListenTogether
+import com.music.bitchord.data.listentogether.PartyQueue
 import com.music.bitchord.data.listentogether.PartyTrack
 import com.music.bitchord.data.listentogether.partyQueueIndexOf
 import com.music.bitchord.data.model.QueueTier
 import com.music.bitchord.data.model.Song
+import com.music.bitchord.data.sources.SourceTrackKeys
 import com.music.bitchord.data.sources.TrackMatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -516,7 +518,8 @@ class PartySync(
         if (exo.currentMediaItem?.toSong()?.isDeviceFile() == true) return
 
         if (exo.currentMediaItem?.mediaId != track.videoId) {
-            load(party)
+            // A track no device here could build safely is left unfollowed.
+            if (track.isSafeFromPeer()) load(party)
             return
         }
         loadingVideoId = null
@@ -672,8 +675,9 @@ class PartySync(
             // a different song entirely, with nothing on screen to explain it.
             // Falling back to the track alone is always right; falling back to
             // position zero never is.
-            val partyQueue = party.queue.items
-            val index = partyQueueIndexOf(party.queue, party.playback, track.videoId)
+            val safeQueue = party.queue.safeFromPeers()
+            val partyQueue = safeQueue.items
+            val index = partyQueueIndexOf(safeQueue, party.playback, track.videoId)
             val queue = if (index >= 0) partyQueue else listOf(track)
             val startIndex = if (index >= 0) index else 0
             // Off the main thread: building an item resolves artwork sizes and
@@ -793,7 +797,7 @@ class PartySync(
         val partySignatures = party.queue.items.map { it.videoId to it.fromAutoplay }
         if (party.playback.track?.videoId != track.videoId && clampedIds.size == 1 && upcomingPartyTracks.isNotEmpty()) {
             val toPreserve = upcomingPartyTracks
-                .filterNot { it.fromAutoplay }
+                .filter { !it.fromAutoplay && it.isSafeFromPeer() }
                 .take(MAX_PARTY_UPCOMING_QUEUE)
             if (exo.mediaItemCount == 1 && toPreserve.isNotEmpty()) {
                 exo.addMediaItems(toPreserve.map { it.toSong().toMediaItem() })
@@ -943,7 +947,9 @@ class PartySync(
         val partyIndex = partyQueueIndexOf(party.queue, party.playback, currentMediaId)
         if (partyIndex < 0) return
 
-        val desiredUpcoming = partyQueue.subList(partyIndex + 1, partyQueue.size).take(MAX_PARTY_UPCOMING_QUEUE)
+        val desiredUpcoming = partyQueue.subList(partyIndex + 1, partyQueue.size)
+            .filter { it.isSafeFromPeer() }
+            .take(MAX_PARTY_UPCOMING_QUEUE)
         val desiredUpcomingIds = desiredUpcoming.map { it.videoId }
 
         val localUpcomingIds = (currentIndex + 1 until exo.mediaItemCount).map {
@@ -1132,11 +1138,39 @@ internal fun Song.toPartyTrack(playerDurationMs: Long): PartyTrack = PartyTrack(
     fromAutoplay = fromAutoplay,
 )
 
+/** A plain id (a YouTube video id and the like): nothing in it can name a scheme or add a URI parameter. */
+private val YOUTUBE_ID = Regex("[A-Za-z0-9_-]{1,64}")
+
+/**
+ * Whether a peer-supplied id is one this device may build a player item from:
+ * a YouTube id, or an addon key (its parts go through Uri.Builder, so they are
+ * encoded). Anything else — a `content://`/`file://` URI naming a file here, or
+ * text that would be spliced raw into the `bitchord://watch?v=` URI — is refused.
+ * `smb:`/`webdav:` ids are refused too: without the sender's share they resolve
+ * through that same raw splice.
+ */
+internal fun isSafePartyVideoId(id: String): Boolean {
+    if (YOUTUBE_ID.matches(id)) return true
+    if (id.length > MAX_PARTY_ID_LENGTH || id.any(Char::isISOControl)) return false
+    val (configId, trackId) = SourceTrackKeys.parse(id) ?: return false
+    return configId.isNotBlank() && trackId.isNotBlank()
+}
+
+/** Artwork from a peer is only ever fetched over http(s), never a local URI. */
+internal fun isSafePartyArtworkUrl(url: String): Boolean =
+    url.startsWith("https://", ignoreCase = true) || url.startsWith("http://", ignoreCase = true)
+
+internal fun PartyTrack.isSafeFromPeer(): Boolean = isSafePartyVideoId(videoId)
+
+private fun PartyQueue.safeFromPeers(): PartyQueue = copy(items = items.filter { it.isSafeFromPeer() })
+
+private const val MAX_PARTY_ID_LENGTH = 512
+
 internal fun PartyTrack.toSong(): Song = Song(
     videoId = videoId,
     title = title,
     artist = artist,
-    thumbnailUrl = thumbnailUrl,
+    thumbnailUrl = thumbnailUrl?.takeIf(::isSafePartyArtworkUrl),
     // Not cosmetic: this is what a cross-source match is made on, so a device
     // whose sources differ from the sender's needs it to find the same
     // recording. See [Song.matchQuery].

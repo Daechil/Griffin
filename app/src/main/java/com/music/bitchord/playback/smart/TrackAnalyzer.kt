@@ -48,6 +48,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.max
@@ -1554,8 +1555,15 @@ class TrackAnalyzer(private val context: Context, private val cache: AudioCache)
         badRenditions.clear()
         triedRenditions.clear()
         discarded.clear()
-        tracker.release()
-        vocals.release()
+        // shutdownNow() only interrupts; an inference already inside ORT runs on,
+        // and closing its session under it is a native use-after-free. Close the
+        // models once the analysis thread has actually finished.
+        Thread({
+            if (runCatching { executor.awaitTermination(5, TimeUnit.MINUTES) }.getOrDefault(false)) {
+                tracker.release()
+                vocals.release()
+            }
+        }, "bitchord-smart-release").apply { isDaemon = true }.start()
     }
 
     private companion object {
