@@ -86,7 +86,7 @@ internal object WelcomeGuide {
             "✨", R.string.guide_p3_title, R.string.guide_p3_intro,
             listOf(
                 Row(R.string.claude_translation, R.string.guide_claude_on_body, R.string.guide_where_ko_claude),
-                Row(R.string.auto_claude_translation, R.string.guide_claude_auto_body, R.string.guide_where_ko_claude),
+                Row(R.string.auto_translation, R.string.guide_auto_translation_body, R.string.guide_where_ko_playback),
                 Row(R.string.translate_ahead, R.string.guide_claude_ahead_body, R.string.guide_where_ahead_menu),
                 Row(R.string.claude_monthly_cap, R.string.guide_claude_cap_body, R.string.guide_where_ko_cost),
             ),

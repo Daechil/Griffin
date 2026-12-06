@@ -112,7 +112,7 @@ class AndroidPlayerHost(context: Context) : PlayerHost {
         override val automixDetail get() = AppSettings.automixDetail
         override val automixSummary get() = AppSettings.automixSummary
         override val lyricsHintsSeen get() = AppSettings.lyricsHintsSeen
-        override val autoClaudeTranslation get() = AppSettings.autoClaudeTranslation
+        // autoClaudeTranslation stays at its default (off): AutoLyricsTranslation asks from the service instead.
         override fun markLyricsHintSeen(key: String) = AppSettings.markLyricsHintSeen(key)
         override val smartFadeEnabled get() = AppSettings.smartFadeEnabled
         override val autoMixArtwork get() = AppSettings.autoMixArtwork

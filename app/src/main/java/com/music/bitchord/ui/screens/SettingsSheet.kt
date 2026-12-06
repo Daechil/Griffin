@@ -1434,6 +1434,7 @@ fun SettingsScreen(
                 row(bluetoothLyricsTitle, "lyrics", "bluetooth", "car", "블루투스", "차량", "자동차", "가사") {
                     com.music.bitchord.ui.components.BluetoothLyricsRows(bluetoothLyricsTitle)
                 }
+                autoTranslationRow()
             }
         }
 
@@ -1477,10 +1478,6 @@ fun SettingsScreen(
                     }
                 }
                 if (claudeApiKey.isNotBlank()) {
-                    val autoTranslationTitle = stringResource(R.string.auto_claude_translation)
-                    row(autoTranslationTitle, "claude", "translate", "auto", "자동", "번역") {
-                        com.music.bitchord.ui.components.AutoClaudeTranslationRow(autoTranslationTitle)
-                    }
                     val claudeModelTitle = stringResource(R.string.claude_model)
                     row(claudeModelTitle, "claude", "model", "haiku", "sonnet", "ai") {
                         SettingsRow(
@@ -3408,7 +3405,7 @@ private fun SettingsGroupScope.losslessPlaybackRows() {
             icon = SfIcons.Download,
             title = aheadTitle,
             subtitleContent = {
-                LosslessChoiceChips(aheadSubtitle, aheadLabels, aheadSteps.indexOf(ahead)) {
+                ChoiceChips(aheadSubtitle, aheadLabels, aheadSteps.indexOf(ahead)) {
                     AppSettings.setLosslessReadAhead(aheadSteps[it])
                 }
             },
@@ -3428,7 +3425,7 @@ private fun SettingsGroupScope.losslessPlaybackRows() {
                 icon = SfIcons.Clock,
                 title = timingTitle,
                 subtitleContent = {
-                    LosslessChoiceChips(timingSubtitle, timingLabels, if (whenBuffered) 1 else 0) {
+                    ChoiceChips(timingSubtitle, timingLabels, if (whenBuffered) 1 else 0) {
                         AppSettings.setLosslessReadAheadWhenBuffered(it == 1)
                     }
                 },
@@ -3454,7 +3451,7 @@ private fun SettingsGroupScope.losslessPlaybackRows() {
             icon = SfIcons.SleepTimer,
             title = waitTitle,
             subtitleContent = {
-                LosslessChoiceChips(waitSubtitle, waitLabels, waitSteps.indexOf(wait)) {
+                ChoiceChips(waitSubtitle, waitLabels, waitSteps.indexOf(wait)) {
                     AppSettings.setLosslessWaitSeconds(waitSteps[it])
                 }
             },
@@ -3462,9 +3459,39 @@ private fun SettingsGroupScope.losslessPlaybackRows() {
     }
 }
 
+/** KO: 가사 자동 번역 — off, Claude only, or Claude else Google; asked from the service, see AutoLyricsTranslation. */
+@Composable
+private fun SettingsGroupScope.autoTranslationRow() {
+    val mode by AppSettings.autoTranslation.collectAsStateWithLifecycle()
+    val title = stringResource(R.string.auto_translation)
+    row(title, "lyrics", "translate", "auto", "claude", "google", "자동", "번역", "가사") {
+        SettingsRow(
+            icon = SfIcons.Translate,
+            title = title,
+            subtitleContent = {
+                ChoiceChips(
+                    subtitle = stringResource(
+                        when (mode) {
+                            AppSettings.AUTO_TRANSLATE_CLAUDE -> R.string.auto_translation_claude
+                            AppSettings.AUTO_TRANSLATE_ANY -> R.string.auto_translation_any
+                            else -> R.string.auto_translation_off
+                        },
+                    ),
+                    labels = listOf(
+                        stringResource(R.string.auto_translation_off_short),
+                        stringResource(R.string.auto_translation_claude_short),
+                        stringResource(R.string.auto_translation_any_short),
+                    ),
+                    selected = mode,
+                ) { AppSettings.setAutoTranslation(it) }
+            },
+        )
+    }
+}
+
 /** KO: one line saying what the choice in force does, then the choices as chips. */
 @Composable
-private fun LosslessChoiceChips(subtitle: String, labels: List<String>, selected: Int, onPick: (Int) -> Unit) {
+private fun ChoiceChips(subtitle: String, labels: List<String>, selected: Int, onPick: (Int) -> Unit) {
     Text(
         text = subtitle,
         style = MaterialTheme.typography.bodyMedium,

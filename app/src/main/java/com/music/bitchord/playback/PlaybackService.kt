@@ -1521,6 +1521,7 @@ class PlaybackService : MediaLibraryService() {
         headphoneResume.attach()
         com.music.bitchord.lockscreen.LockScreenLyrics.attach(this) { player?.currentMediaItem != null }
         com.music.bitchord.lockscreen.FloatingLyrics.attach(this)
+        com.music.bitchord.lockscreen.AutoLyricsTranslation.attach(this)
         BluetoothLyrics.attach(this)
 
         setMediaNotificationProvider(

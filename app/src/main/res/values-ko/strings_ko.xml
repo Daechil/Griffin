@@ -645,8 +645,6 @@
     <string name="spotify_error_busy">Spotify가 지금 응답하지 않아요. 잠시 뒤 다시 시도해 주세요.</string>
     <string name="spotify_error_other">Spotify에서 불러오지 못했어요. 잠시 뒤 다시 시도해 주세요.</string>
     <string name="claude_model_gone_notice">이 버전이 쓰는 Claude 모델이 종료됐어요. 지금은 Google 번역을 써요. 앱을 업데이트해 주세요.</string>
-    <string name="auto_claude_translation">자동 번역 (Claude)</string>
-    <string name="auto_claude_translation_subtitle">번역을 켜 둔 채 다음 곡으로 넘어가면, 저장된 번역이 없을 때 Claude가 자동으로 번역해요. 이미 같은 언어인 곡은 건너뛰어요. 곡마다 비용이 들고, 월 한도 안에서만 해요.</string>
     <string name="guide_title">처음 사용 안내</string>
     <string name="guide_skip">건너뛰기</string>
     <string name="guide_back">이전</string>
@@ -670,7 +668,6 @@
     <string name="guide_p3_title">AI 번역 (Claude)</string>
     <string name="guide_p3_intro">선택 기능이에요. 직접 발급한 Claude 키를 넣으면 번역이 훨씬 자연스러워요. 비용은 곡당 몇 원 정도이고 Anthropic에 직접 내요. 아래 기능들은 키를 넣으면 나타나요. 키가 없어도 나머지 기능은 다 쓸 수 있어요.</string>
     <string name="guide_claude_on_body">켜고 키를 넣으면 번역 버튼이 Claude로 번역해요.</string>
-    <string name="guide_claude_auto_body">번역을 켜 둔 채 다음 곡으로 넘어가면 알아서 번역해요. 처음에는 꺼져 있어요.</string>
     <string name="guide_claude_ahead_body">앨범이나 재생목록을 통째로 미리 번역해 두면 들을 때 바로 나와요. 한꺼번에 보내서 한 곡씩 번역할 때보다 저렴해요.</string>
     <string name="guide_claude_cap_body">한 달에 쓸 금액을 정하면 거기서 멈춰요.</string>
     <string name="guide_p4_title">듣기 편하게</string>
@@ -806,4 +803,12 @@
     <string name="ko_group_lossless_playback">무손실 재생</string>
     <string name="lossless_timing_now_short">곡과 같이</string>
     <string name="lossless_timing_buffered_short">다 받은 뒤</string>
+    <string name="auto_translation">가사 자동 번역</string>
+    <string name="auto_translation_off">꺼짐 · 곡마다 번역 버튼을 눌러요</string>
+    <string name="auto_translation_claude">새 곡마다 Claude로 번역해요 · Claude를 쓸 수 있을 때만</string>
+    <string name="auto_translation_any">새 곡마다 Claude로, 안 되면 무료 Google로 번역해요</string>
+    <string name="auto_translation_off_short">끄기</string>
+    <string name="auto_translation_claude_short">Claude만</string>
+    <string name="auto_translation_any_short">Google도</string>
+    <string name="guide_auto_translation_body">새 곡이 나오면 알아서 번역해요. 플로팅 가사에도 바로 나와요. Claude만 쓸지, 안 되면 Google로 할지 골라요.</string>
 </resources>

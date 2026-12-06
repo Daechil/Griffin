@@ -624,11 +624,12 @@ object AppSettings {
     val claudeTranslation = MutableStateFlow(false)
 
     /**
-     * KO: with the translation left on, a song with nothing stored is translated by Claude
-     * on its own, as a tap would — songs already in the target language skipped. Off by
-     * default: each one is a paid request.
+     * KO: 가사 자동 번역 — a song with nothing stored is translated on its own when it starts,
+     * with or without the lyrics on screen (see [com.music.bitchord.lockscreen.AutoLyricsTranslation]).
+     * [AUTO_TRANSLATE_OFF], [AUTO_TRANSLATE_CLAUDE] (only while Claude would answer) or
+     * [AUTO_TRANSLATE_ANY] (Claude, else Google). Off by default: a Claude answer is paid for.
      */
-    val autoClaudeTranslation = MutableStateFlow(false)
+    val autoTranslation = MutableStateFlow(AUTO_TRANSLATE_OFF)
 
     /**
      * KO: the first-use guide — 0 not yet decided, 1 still to be shown (a new install, shown
@@ -1585,7 +1586,11 @@ object AppSettings {
         translationLanguage.value = prefs.getString(KEY_TRANSLATION_LANGUAGE, "").orEmpty()
         claudeApiKey.value = secrets.getString(KEY_CLAUDE_API_KEY, "").orEmpty()
         claudeTranslation.value = prefs.getBoolean(KEY_CLAUDE_TRANSLATION, false)
-        autoClaudeTranslation.value = prefs.getBoolean(KEY_AUTO_CLAUDE_TRANSLATION, false)
+        // The old on/off switch was Claude-only, so "on" carries over as Claude only.
+        autoTranslation.value = prefs.getInt(
+            KEY_AUTO_TRANSLATION,
+            if (prefs.getBoolean(KEY_AUTO_CLAUDE_TRANSLATION, false)) AUTO_TRANSLATE_CLAUDE else AUTO_TRANSLATE_OFF,
+        ).coerceIn(AUTO_TRANSLATE_OFF, AUTO_TRANSLATE_ANY)
         welcomeGuideState.value = prefs.getInt(KEY_WELCOME_GUIDE_STATE, 0)
         com.music.bitchord.data.lyrics.LyricsTranslation.claudeApiKey = claudeApiKey.value
         com.music.bitchord.data.lyrics.LyricsTranslation.claudeEnabled = claudeTranslation.value
@@ -2318,9 +2323,9 @@ object AppSettings {
         prefs.edit().putInt(KEY_WELCOME_GUIDE_STATE, value).apply()
     }
 
-    fun setAutoClaudeTranslation(value: Boolean) {
-        autoClaudeTranslation.value = value
-        prefs.edit().putBoolean(KEY_AUTO_CLAUDE_TRANSLATION, value).apply()
+    fun setAutoTranslation(mode: Int) {
+        autoTranslation.value = mode
+        prefs.edit().putInt(KEY_AUTO_TRANSLATION, mode).apply()
     }
 
     fun setClaudeTranslation(value: Boolean) {
@@ -3624,6 +3629,10 @@ object AppSettings {
     private const val KEY_CLAUDE_API_KEY = "claude_api_key"
     private const val KEY_CLAUDE_TRANSLATION = "claude_translation"
     private const val KEY_AUTO_CLAUDE_TRANSLATION = "ko_auto_claude_translation"
+    private const val KEY_AUTO_TRANSLATION = "ko_auto_translation"
+    const val AUTO_TRANSLATE_OFF = 0
+    const val AUTO_TRANSLATE_CLAUDE = 1
+    const val AUTO_TRANSLATE_ANY = 2
     private const val KEY_WELCOME_GUIDE_STATE = "ko_welcome_guide_state"
     private const val KEY_CLAUDE_MODEL = "claude_model"
     private const val KEY_CLAUDE_SPEECH = "claude_speech"
