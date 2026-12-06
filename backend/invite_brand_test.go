@@ -26,7 +26,7 @@ func withInviteBrand(t *testing.T, name, pkg, download, lang string, prints []st
 func TestInviteLandingBranded(t *testing.T) {
 	ts := setupTestServer()
 	defer ts.Close()
-	withInviteBrand(t, "Griffin", "com.music.bitchord.ko", "https://github.com/Daechil/Griffin/releases", "ko", nil)
+	withInviteBrand(t, "Griffin", "com.griffin.music", "https://github.com/Daechil/Griffin/releases", "ko", nil)
 
 	p, err := store.Create()
 	if err != nil {
@@ -41,7 +41,7 @@ func TestInviteLandingBranded(t *testing.T) {
 	for _, want := range []string{
 		`lang="ko"`, "Griffin에서 참여하기", "방 코드",
 		"https://github.com/Daechil/Griffin/releases",
-		";package=com.music.bitchord.ko;",
+		";package=com.griffin.music;",
 		"S.browser_fallback_url=" + url.QueryEscape(ts.URL+"/invite/"+p.Code+"?noapp=1"),
 		`id="downloadBtn"`, "Griffin 받기",
 	} {
@@ -87,7 +87,7 @@ func TestAssetLinks(t *testing.T) {
 		t.Errorf("assetlinks without a package: got %d, want 404", res.StatusCode)
 	}
 
-	withInviteBrand(t, "Griffin", "com.music.bitchord.ko", "https://example.com", "ko", []string{"aa:bb"})
+	withInviteBrand(t, "Griffin", "com.griffin.music", "https://example.com", "ko", []string{"aa:bb"})
 	res, err := http.Get(ts.URL + "/.well-known/assetlinks.json")
 	if err != nil || res.StatusCode != http.StatusOK {
 		t.Fatalf("assetlinks: %v %v", err, res)
@@ -103,7 +103,7 @@ func TestAssetLinks(t *testing.T) {
 	if err := json.NewDecoder(res.Body).Decode(&got); err != nil || len(got) != 1 {
 		t.Fatalf("decode: %v %v", err, got)
 	}
-	if got[0].Target.PackageName != "com.music.bitchord.ko" || got[0].Target.Prints[0] != "AA:BB" ||
+	if got[0].Target.PackageName != "com.griffin.music" || got[0].Target.Prints[0] != "AA:BB" ||
 		got[0].Relation[0] != "delegate_permission/common.handle_all_urls" {
 		t.Errorf("unexpected assetlinks: %+v", got[0])
 	}

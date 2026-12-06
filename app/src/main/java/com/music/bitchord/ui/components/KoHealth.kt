@@ -162,6 +162,7 @@ fun KoHealthAlerts(hazeState: HazeState) {
 
     // KO: the first-use guide for a new install, then what this build brought after an update.
     WelcomeGuideHost()
+    LegacyAppMigration.Host(hazeState)
     WhatsNewAlerts(hazeState)
     SpotifyPickWindow()
     SpotifyPortWindow()

@@ -136,9 +136,9 @@ android {
     }
 
     defaultConfig {
-        // Renamed from com.music.bitchord so this build installs next to the
-        // official BitChord instead of replacing it.
-        applicationId = "com.music.bitchord.ko"
+        // Renamed from com.music.bitchord (and previously com.music.bitchord.ko)
+        // so Griffin installs cleanly under its own package id since 2.2.0.
+        applicationId = "com.griffin.music"
         // 26 keeps reach wide; real-time blur (RenderEffect) kicks in on API 31+,
         // Haze falls back to a translucent scrim below that.
         minSdk = 26
@@ -212,7 +212,7 @@ android {
     productFlavors {
         create("dev") {
             dimension = "env"
-            applicationId = "com.dev.bitchord.ko"
+            applicationId = "com.griffin.music.dev"
             resValue("string", "app_name", "Griffin Dev")
         }
         create("prod") {
@@ -590,10 +590,10 @@ val verifyDevInstall = tasks.register("verifyDevInstall") {
             .drop(1)
             .mapNotNull { line -> line.split('\t').takeIf { it.size == 2 && it[1] == "device" }?.get(0) }
         serials.forEach { serial ->
-            logger.lifecycle("verifyDevInstall: compiling com.dev.bitchord on $serial")
+            logger.lifecycle("verifyDevInstall: compiling com.griffin.music.dev on $serial")
             ProcessBuilder(
                 adbPath, "-s", serial, "shell", "cmd", "package", "compile",
-                "-m", "verify", "-f", "com.dev.bitchord",
+                "-m", "verify", "-f", "com.griffin.music.dev",
             ).inheritIO().start().waitFor()
         }
     }

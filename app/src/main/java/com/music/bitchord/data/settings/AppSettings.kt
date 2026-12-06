@@ -769,6 +769,9 @@ object AppSettings {
     /** KO: the what's-new window is never shown after an update. */
     val whatsNewNever = MutableStateFlow(false)
 
+    /** KO: the one-time legacy package (com.music.bitchord.ko) migration notice has been dismissed. */
+    val legacyMigrationDismissed = MutableStateFlow(false)
+
     /** KO: the lyrics buttons whose first-use hint this device has shown; see LyricsHints. */
     val lyricsHintsSeen = MutableStateFlow<Set<String>>(emptySet())
 
@@ -1623,6 +1626,7 @@ object AppSettings {
         whatsNewSeen.value = prefs.getString(KEY_WHATS_NEW_SEEN, null).orEmpty()
         spotifyClaudeMatch.value = prefs.getBoolean(KEY_SPOTIFY_CLAUDE_MATCH, true)
         whatsNewNever.value = prefs.getBoolean(KEY_WHATS_NEW_NEVER, false)
+        legacyMigrationDismissed.value = prefs.getBoolean(KEY_LEGACY_MIGRATION_DISMISSED, false)
         lyricsHintsSeen.value = prefs.getStringSet(KEY_LYRICS_HINTS_SEEN, null)?.toSet().orEmpty()
         radioFreshDays.value = prefs.getInt(KEY_RADIO_FRESH_DAYS, 0).takeIf { it in RADIO_FRESH_DAY_CHOICES } ?: 0
         radioFreshDrop.value = prefs.getBoolean(KEY_RADIO_FRESH_DROP, false)
@@ -2507,6 +2511,11 @@ object AppSettings {
     fun setWhatsNewNever(value: Boolean) {
         whatsNewNever.value = value
         prefs.edit().putBoolean(KEY_WHATS_NEW_NEVER, value).apply()
+    }
+
+    fun setLegacyMigrationDismissed(value: Boolean) {
+        legacyMigrationDismissed.value = value
+        prefs.edit().putBoolean(KEY_LEGACY_MIGRATION_DISMISSED, value).apply()
     }
 
     fun markLyricsHintSeen(key: String) {
@@ -3516,6 +3525,8 @@ object AppSettings {
         KEY_ONBOARDING_COMPLETE,
         // KO: which version's what's-new this device has shown is this device's own.
         KEY_WHATS_NEW_SEEN,
+        // KO: whether this device dismissed the legacy package migration notice.
+        KEY_LEGACY_MIGRATION_DISMISSED,
         // KO: and which button hints it has shown.
         KEY_LYRICS_HINTS_SEEN,
         // What this device has spent on Claude and the rate it last fetched: an
@@ -3655,6 +3666,7 @@ object AppSettings {
     private const val KEY_WHATS_NEW_SEEN = "ko_whats_new_seen"
     private const val KEY_SPOTIFY_CLAUDE_MATCH = "ko_spotify_claude_match"
     private const val KEY_WHATS_NEW_NEVER = "ko_whats_new_never"
+    private const val KEY_LEGACY_MIGRATION_DISMISSED = "ko_legacy_migration_dismissed"
     private const val KEY_LYRICS_HINTS_SEEN = "ko_lyrics_hints_seen"
     private const val KEY_TRANSLATE_AHEAD_FURIGANA = "ko_ahead_furigana"
     private const val KEY_RADIO_FRESH_DROP = "ko_radio_fresh_drop"

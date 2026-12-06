@@ -1,7 +1,7 @@
 # Griffin — working notes
 
 An unofficial Korean fork of BitChord (upstream 1.10.1), shipped as **Griffin** (formerly BitChord KO).
-Work happens on `ko-1.10.1`. Package (`com.music.bitchord.ko`) and code namespaces stay as they were.
+Work happens on `ko-1.10.1`. applicationId is com.griffin.music since 2.2.0 (dev flavor com.griffin.music.dev); Kotlin packages and namespace stay com.music.bitchord.
 
 ## Talking with the owner
 - Reply in Korean, 해요체. Plans are welcome before larger work.

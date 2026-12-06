@@ -2,7 +2,7 @@
 set -euo pipefail
 
 ADB="${ADB:-adb}"
-APP="${APP:-com.dev.bitchord}"
+APP="${APP:-com.griffin.music.dev}"
 RECEIVER="$APP/com.music.bitchord.download.DownloadTestReceiver"
 ACTIVITY="$APP/com.music.bitchord.MainActivity"
 SEED="com.music.bitchord.debug.SEED_DOWNLOAD_DEATH_TEST"

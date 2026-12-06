@@ -444,9 +444,19 @@ object AppUpdateChecker {
         )
     }
 
-    /** Whether a downloaded APK's package is the one installed; an unreadable archive is not. */
+    internal const val LEGACY_PACKAGE = "com.music.bitchord.ko"
+    internal const val CURRENT_PACKAGE = "com.griffin.music"
+
+    /**
+     * Whether a downloaded APK's package is expected for this install; an unreadable archive is not.
+     * Also allows the one-way 2.2.0 migration from the legacy id ([LEGACY_PACKAGE]) to [CURRENT_PACKAGE]
+     * (installing it side-by-side as a new app), while still refusing unrelated or dev/prod mismatches.
+     */
     internal fun isExpectedPackage(archivePackage: String?, ownPackage: String): Boolean =
-        archivePackage != null && archivePackage == ownPackage
+        archivePackage != null && (
+            archivePackage == ownPackage ||
+                (ownPackage == LEGACY_PACKAGE && archivePackage == CURRENT_PACKAGE)
+            )
 
     /**
      * A version split into its numeric dotted parts, this fork's build number

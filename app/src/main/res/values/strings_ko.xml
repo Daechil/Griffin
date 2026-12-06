@@ -812,4 +812,7 @@ Adding: %4$s
     <string name="auto_translation_claude_short">Claude only</string>
     <string name="auto_translation_any_short">Google as backup</string>
     <string name="guide_auto_translation_body">A new song is translated on its own, floating lyrics included. Pick Claude only, or Google when Claude can\'t.</string>
+    <string name="legacy_migration_title">Previous Griffin is installed</string>
+    <string name="legacy_migration_body">The previous Griffin (old package) is still installed. Export your data in the old app under Settings › Backup and Restore › Export data, then import it here under Import data to move your settings and listening history. Your Claude API key and lossless sign-in are not included in backups and need to be entered again. Once everything is moved, you can uninstall the old app.</string>
+    <string name="legacy_migration_open_old">Open old app</string>
 </resources>

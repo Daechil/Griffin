@@ -35,7 +35,7 @@ YouTube Music을 바탕으로, 가사를 자연스럽게 번역하고 FLAC으로
 | 항목 | 내용 |
 |---|---|
 | 지원 기기 | **arm64 휴대폰만** 지원해요. 요즘 안드로이드 폰은 거의 다 arm64예요. TV·워치·32비트 기기용 빌드는 없어요. |
-| 공식 앱과 따로 | 패키지 이름이 `com.music.bitchord.ko`라서 공식 BitChord와 **따로 설치돼요**. 로그인·설정·다운로드도 따로 관리돼요. |
+| 공식 앱과 따로 | 패키지 이름이 `com.griffin.music`이라서 공식 BitChord와 **따로 설치돼요**. 로그인·설정·다운로드도 따로 관리돼요. |
 | 업데이트 | 앱이 **이 저장소의 Releases**에서 새 버전을 확인해요. 설정 › 앱 정보·업데이트 › **업데이트 확인**으로 바로 확인할 수도 있어요. |
 | 버전 표기 | 2.0.0부터 Griffin만의 버전(`주.부.수`, 예: `2.1.0`)을 써요. 바탕이 된 BitChord 버전과 빌드 번호는 설정 › 기타 › **Griffin 정보**에 나와요. 그 전 버전은 `1.10.1-ko.N` 형식이었어요. |
 | 바뀐 내용 | 각 릴리스 설명과 [KO_CHANGELOG.md](KO_CHANGELOG.md)에 적혀 있어요. |
@@ -440,7 +440,7 @@ GitHub Actions의 **`Korean build (arm64)`** 워크플로가 빌드하고 릴리
 ## English
 
 **Griffin** (formerly BitChord KO) is an unofficial personal fork of [BitChord](https://github.com/kushagrasinghx/BitChord) **1.10.1** for Korean listeners.
-It installs **alongside** the official app (package `com.music.bitchord.ko`). It ships **arm64 phone APKs only** from [Releases](https://github.com/Daechil/Griffin/releases/latest), and it updates itself from this repository.
+It installs **alongside** the official app (package `com.griffin.music`). It ships **arm64 phone APKs only** from [Releases](https://github.com/Daechil/Griffin/releases/latest), and it updates itself from this repository.
 
 Since 2.0.0 Griffin has its own version numbers: stable builds are `X.Y.Z` (e.g. `2.0.0`), beta builds `X.Y.Z-beta.N`, published as GitHub pre-releases and offered only when **Settings › About and updates › Get beta versions** is on.
 

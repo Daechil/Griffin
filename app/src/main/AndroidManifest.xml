@@ -78,6 +78,11 @@
         android:name="android.permission.READ_PHONE_STATE"
         tools:node="remove" />
 
+    <!-- KO: detect the previous package (com.music.bitchord.ko) so the migration notice can open it. -->
+    <queries>
+        <package android:name="com.music.bitchord.ko" />
+    </queries>
+
     <!-- KO: largeHeap, for AutoMix. Its analysis decodes a whole track to the heap (about 80 MB
          live for a 3.5-minute song), beside the artwork, the AutoMix art and the lyric panel; on
          the default limit (256 MB on most phones) that ran out of memory mid-analysis. -->
@@ -157,7 +162,7 @@
             android:showWhenLocked="true"
             android:excludeFromRecents="true"
             android:launchMode="singleInstance"
-            android:taskAffinity="com.music.bitchord.lockscreen"
+            android:taskAffinity="${applicationId}.lockscreen"
             android:screenOrientation="portrait"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"
             android:theme="@style/Theme.BitChord" />
