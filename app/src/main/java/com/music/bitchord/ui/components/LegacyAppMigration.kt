@@ -66,33 +66,40 @@ object LegacyAppMigration {
         }.isSuccess
     }
 
+    /**
+     * Shown on a fresh install right away (over onboarding) so migrating users know to
+     * export/import their backup first, and also after onboarding once the welcome guide
+     * is out of the way so two full-screen windows never stack.
+     */
     internal fun shouldShow(
         ownPackage: String,
         oldInstalled: Boolean,
         dismissed: Boolean,
         onboarded: Boolean,
         guideState: Int,
+        guideOpen: Boolean = false,
     ): Boolean = ownPackage != LEGACY_PACKAGE &&
         oldInstalled &&
         !dismissed &&
-        onboarded &&
-        guideState == WelcomeGuide.DONE
+        !guideOpen &&
+        !(onboarded && guideState == WelcomeGuide.PENDING)
 
     @Composable
     fun Host(hazeState: HazeState) {
         val context = LocalContext.current
         val onboarded by AppSettings.onboardingComplete.collectAsStateWithLifecycle()
         val guide by AppSettings.welcomeGuideState.collectAsStateWithLifecycle()
+        val guideOpen by WelcomeGuide.open.collectAsStateWithLifecycle()
         val dismissed by AppSettings.legacyMigrationDismissed.collectAsStateWithLifecycle()
         var oldInstalled by remember { mutableStateOf(false) }
 
-        LaunchedEffect(onboarded, guide, dismissed) {
-            if (!dismissed && onboarded && guide == WelcomeGuide.DONE) {
+        LaunchedEffect(dismissed) {
+            if (!dismissed) {
                 oldInstalled = isOldAppInstalled(context)
             }
         }
 
-        if (!shouldShow(context.packageName, oldInstalled, dismissed, onboarded, guide)) return
+        if (!shouldShow(context.packageName, oldInstalled, dismissed, onboarded, guide, guideOpen)) return
 
         val dismiss = { AppSettings.setLegacyMigrationDismissed(true) }
         Dialog(
