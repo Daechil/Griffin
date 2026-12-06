@@ -44,7 +44,7 @@ YouTube Music을 바탕으로, 가사를 자연스럽게 번역하고 FLAC으로
 
 | | 정식 | 베타 |
 |---|---|---|
-| 버전 이름 | `2.0.0` | `2.1.0-beta.5` |
+| 버전 이름 | `2.1.0` | `2.1.0-beta.5` |
 | GitHub | Latest 릴리스 | Pre-release |
 | 받는 방법 | 기본 | 설정 › 앱 정보·업데이트 › **베타 버전 받기** 켜기 |
 
@@ -60,15 +60,15 @@ YouTube Music을 바탕으로, 가사를 자연스럽게 번역하고 FLAC으로
 ## 최근 업데이트
 
 > [!TIP]
-> 정식 **2.0.0**과 베타 **2.1.0-beta.5**까지의 내용이에요. 자세한 내용은 [Releases](https://github.com/Daechil/Griffin/releases)와 [KO_CHANGELOG.md](KO_CHANGELOG.md)에 있어요.
+> 정식 **2.1.0**까지의 내용이에요. 자세한 내용은 [Releases](https://github.com/Daechil/Griffin/releases)와 [KO_CHANGELOG.md](KO_CHANGELOG.md)에 있어요.
 
 | | 새로 생긴 것 |
 |---|---|
 | 🎧 **Tidal·Qobuz 무손실** | 소스 화면에서 켜고 한 번 인증하면 무손실 FLAC으로 찾아서 재생해요. Qobuz는 하이레조도 돼요. 인증은 끝나기 전에 알아서 연장해요. |
 | ✅ **조용한 자동 인증** | 인증이 끝나면 화면 없이 먼저 다시 인증해 보고, 확인(캡차)이 꼭 필요할 때만 인증 화면을 열어요. |
 | ⏭ **다음 곡도 처음부터 FLAC** | 지금 곡이 나오는 동안 다음 곡의 무손실 음원을 미리 받아 둬서, 곡 중간에 음질이 바뀌며 끊기는 일이 줄어요. |
-| 🧪 **무손실 재생 설정** (베타) | 설정 › 재생 › 무손실 재생에서 미리 받을 곡 수(최대 3곡)와 시점, 모바일 데이터 제한, 무손실 기다리기를 고를 수 있어요. 미리 받은 곡은 대기열에 **FLAC** 표시가 붙어요. |
-| 🌐 **가사 자동 번역** (베타) | 설정 › 가사 › 앱 밖에서 보는 가사에서 끄기 / Claude만 / Google도를 골라요. 앱을 안 보고 있어도 곡이 바뀌면 번역해서, 플로팅 가사에도 바로 나와요. |
+| 🧪 **무손실 재생 설정** | 설정 › 재생 › 무손실 재생에서 미리 받을 곡 수(최대 3곡)와 시점, 모바일 데이터 제한, 무손실 기다리기를 고를 수 있어요. 미리 받은 곡은 대기열에 **FLAC** 표시가 붙어요. |
+| 🌐 **가사 자동 번역** | 설정 › 가사 › 앱 밖에서 보는 가사에서 스위치를 켜고, 번역 방법(Claude만 / 안 되면 Google)을 골라요. 앱을 안 보고 있어도 곡이 바뀌면 번역해서, 플로팅 가사에도 바로 나와요. |
 | 🏠 **홈 화면 섹션 편집** | 홈 섹션을 켜고 끄고 순서를 바꿔요. 내 플레이리스트를 고정하고, 팟캐스트도 볼 수 있어요. |
 | 🌍 **나라별 차트** | 둘러보기에서 60여 나라의 YouTube Music 차트를 봐요. 초성(ㅁㄱ → 미국)으로도 찾아요. |
 | 👥 **공동 작업 재생목록** | 곡마다 추가한 사람이 보이고, ▲/▼ 투표와 투표순 정렬을 할 수 있어요. |
@@ -113,9 +113,9 @@ YouTube Music을 바탕으로, 가사를 자연스럽게 번역하고 FLAC으로
 - **인증 연장**: 인증이 끝나기 1시간 전에 앱이 알아서 연장해요. 휴대폰을 다시 켠 뒤에도 돼요. 연장하지 못하면 알림으로 알려 줘요.
 - **자동 다시 인증** (설정 › 재생 › 무손실 재생): 켜 두면 인증이 끝나도 소스가 꺼지지 않아요.
   - 먼저 화면 없이 다시 인증해 보고, 바로 통과되면 짧은 알림만 떠요.
-  - 확인(캡차)이 필요하면 앱을 열 때 인증 화면이 열려요. 백그라운드에서 듣는 중이면 알림이 와요(베타).
+  - 확인(캡차)이 필요하면 앱을 열 때 인증 화면이 열려요. 백그라운드에서 듣는 중이면 알림이 와요.
 - **다음 곡 미리 받기**: 지금 곡이 나오는 동안 다음 곡의 FLAC을 미리 찾아 받아 둬요. 그래서 다음 곡은 처음부터 무손실로 나와요.
-- **무손실 재생 설정** (베타, 설정 › 재생 › 무손실 재생)
+- **무손실 재생 설정** (설정 › 재생 › 무손실 재생)
   - 다음 곡 미리 받기: 끄기 / 1곡 / 2곡 / 3곡
   - 받기 시작 시점: 곡과 같이 / 다 받은 뒤
   - 모바일은 1곡만 (FLAC은 곡당 수십 MB예요)
@@ -148,8 +148,8 @@ YouTube Music을 바탕으로, 가사를 자연스럽게 번역하고 FLAC으로
   - Sonnet도 거절하면 Google 번역을 써요.
   - 이 재시도는 설정에서 끌 수 있어요.
 - **번역 보기 유지**: 번역을 켜 두면 다음 곡에서도 켜진 채로 나와요. 이때는 이미 저장된 번역만 보여 주기 때문에 **새로 요금이 나가지 않아요**.
-- **가사 자동 번역** (베타, 설정 › 가사 › 앱 밖에서 보는 가사): 새 곡이 나오면 알아서 번역해요. 앱을 안 보고 있어도 돼요.
-  - 끄기 / **Claude만** (Claude를 쓸 수 있을 때만) / **Google도** (Claude가 안 되면 무료 Google로) 중에 골라요.
+- **가사 자동 번역** (설정 › 가사 › 앱 밖에서 보는 가사): 스위치를 켜면 새 곡이 나올 때 알아서 번역해요. 앱을 안 보고 있어도 돼요.
+  - **번역 방법**: **Claude만** (Claude를 쓸 수 있을 때만) / **안 되면 Google** (Claude가 안 되면 무료 Google로) 중에 골라요.
   - 같은 언어인 곡은 건너뛰고, 한 곡은 한 번만 번역해요.
 - 키가 없거나 Claude 번역을 끄면 원래 앱처럼 Google 번역을 써요.
 
@@ -446,7 +446,7 @@ Since 2.0.0 Griffin has its own version numbers: stable builds are `X.Y.Z` (e.g.
 
 Additions sit with the settings they belong to (Playback, Lyrics, Claude translation, Player, Home), each marked with a **Griffin** tag; search Settings for "Griffin" to list them:
 
-- **Lossless playback from Tidal and Qobuz** (FLAC, Qobuz hi-res) after a one-time check, renewed automatically. The next track's lossless copy is read ahead so it starts lossless; read-ahead depth, timing and a wait-for-lossless option are in the beta.
+- **Lossless playback from Tidal and Qobuz** (FLAC, Qobuz hi-res) after a one-time check, renewed automatically. The next track's lossless copy is read ahead so it starts lossless; read-ahead depth, timing and a wait-for-lossless option are in Settings › Playback › Lossless playback.
 - **Home section editor**, **country charts**, podcasts, **collaborative playlist votes** and a Seoul **Listen Together** server.
 - **Claude lyric translation** with your own Anthropic API key, using Haiku 5.5 or Sonnet 5.5.
   - You choose the speech level and style, and can add your own instructions.
