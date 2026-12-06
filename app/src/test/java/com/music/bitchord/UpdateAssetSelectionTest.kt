@@ -44,9 +44,14 @@ class UpdateAssetSelectionTest {
 
     @Test
     fun `a different or unreadable package is refused, never thrown`() {
+        assertEquals(true, AppUpdateChecker.isExpectedPackage("com.griffin.music", "com.griffin.music"))
         assertEquals(true, AppUpdateChecker.isExpectedPackage("com.music.bitchord", "com.music.bitchord"))
-        // A dev build offered the release APK.
+        // One-way migration from legacy Griffin package id to the new package id is allowed.
+        assertEquals(true, AppUpdateChecker.isExpectedPackage("com.griffin.music", "com.music.bitchord.ko"))
+        // Reverse or dev-vs-prod mismatches are still refused.
+        assertEquals(false, AppUpdateChecker.isExpectedPackage("com.music.bitchord.ko", "com.griffin.music"))
+        assertEquals(false, AppUpdateChecker.isExpectedPackage("com.griffin.music", "com.griffin.music.dev"))
         assertEquals(false, AppUpdateChecker.isExpectedPackage("com.music.bitchord", "com.dev.bitchord"))
-        assertEquals(false, AppUpdateChecker.isExpectedPackage(null, "com.music.bitchord"))
+        assertEquals(false, AppUpdateChecker.isExpectedPackage(null, "com.griffin.music"))
     }
 }
