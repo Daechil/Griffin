@@ -642,6 +642,8 @@ type invitePageData struct {
 	Branded bool
 	// The join intent fell back here: the app isn't installed.
 	NoApp bool
+	// The primary package wasn't installed; automatically trying a secondary package.
+	TryNext bool
 }
 
 func (d invitePageData) BadgeText() string { return fmt.Sprintf(d.T.Badge, d.MemberCount) }
@@ -805,11 +807,20 @@ var inviteTemplate = template.Must(template.New("invite").Parse(`<!DOCTYPE html>
                     <div class="now-playing">🎵 {{.CurrentSongTitle}} - {{.CurrentSongArtist}}</div>
                 {{end}}
             </div>
-            {{if .NoApp}}<p class="notice">{{.T.NoAppNotice}}</p>{{end}}
+            {{if .NoApp}}<p class="notice">{{.T.NoAppNotice}}</p>{{else if .TryNext}}<p class="notice">{{.T.TryNextNotice}}</p>{{end}}
             <a id="joinBtn" href="{{.IntentURI}}" class="btn">{{.T.JoinButton}}</a>
             {{if .Branded}}
             <a id="downloadBtn" href="{{.Download}}" class="btn btn-secondary" target="_blank" rel="noopener">{{.T.DownloadButton}}</a>
             <p class="footer-note">{{.T.TapHint}}</p>
+            {{if .TryNext}}
+            <script>
+                (function() {
+                    if (/Android/i.test(navigator.userAgent)) {
+                        window.location.replace({{.IntentURI}});
+                    }
+                })();
+            </script>
+            {{end}}
             {{else}}
             <p class="footer-note">
                 {{.T.NotOpened}}<br>
@@ -895,8 +906,16 @@ func handleInviteLanding(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	pkgs := inviteAppPackages()
+	noApp := r.URL.Query().Get("noapp") == "1"
+	tryIdx := 0
+	if !noApp && len(pkgs) > 1 {
+		if n, err := strconv.Atoi(r.URL.Query().Get("try")); err == nil && n > 0 && n < len(pkgs) {
+			tryIdx = n
+		}
+	}
 	deepLink := fmt.Sprintf("bitchord://party/%s?server=%s", url.PathEscape(code), url.QueryEscape(origin))
-	intentURI := inviteIntentURI(code, origin)
+	intentURI := inviteIntentURIForStep(code, origin, tryIdx)
 
 	currentSongTitle := ""
 	currentSongArtist := ""
@@ -912,8 +931,9 @@ func handleInviteLanding(w http.ResponseWriter, r *http.Request) {
 	_ = inviteTemplate.Execute(w, invitePageData{
 			T:        currentInviteTexts(),
 			Download: config.InviteDownloadURL,
-		Branded:  config.InviteAppPackage != "",
-		NoApp:    r.URL.Query().Get("noapp") == "1",
+		Branded:  len(pkgs) > 0,
+		NoApp:    noApp,
+		TryNext:  tryIdx > 0,
 		Code:              code,
 		DeepLink:          deepLink,
 		IntentURI:         template.URL(intentURI),
