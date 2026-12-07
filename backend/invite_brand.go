@@ -149,3 +149,53 @@ func handleAssetLinks(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "public, max-age=3600")
 	_ = json.NewEncoder(w).Encode(body)
 }
+
+
+const privacyPolicyHTML = `<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Griffin 개인정보처리방침 · Privacy Policy</title>
+  <style>
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #0f0f12; color: #f4f4f5; margin: 0; padding: 32px 20px; line-height: 1.7; }
+    main { max-width: 720px; margin: 0 auto; }
+    h1 { font-size: 24px; margin-bottom: 8px; }
+    h2 { font-size: 17px; margin-top: 28px; color: #e4e4e7; }
+    p, li { color: #d4d4d8; font-size: 15px; }
+    a { color: #f472b6; }
+    hr { border: 0; border-top: 1px solid #27272a; margin: 32px 0; }
+    .meta { color: #a1a1aa; font-size: 13px; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Griffin 개인정보처리방침</h1>
+    <p class="meta">최종 수정일: 2026-12-07 · 프로젝트: <a href="https://github.com/Daechil/Griffin">github.com/Daechil/Griffin</a></p>
+    <h2>1. 수집하는 정보</h2>
+    <p>Griffin은 별도의 회원가입이나 광고·추적 SDK를 사용하지 않으며, 사용자의 개인정보를 외부 서버에 저장하거나 제3자에게 판매·공유하지 않습니다.</p>
+    <h2>2. Google Drive 백업 권한 (<code>drive.appdata</code>)</h2>
+    <ul>
+      <li>Google 드라이브 백업 기능은 사용자가 직접 연결했을 때만 동작하며, Google Drive의 <strong>앱 전용 비공개 폴더(<code>appDataFolder</code>)</strong>에만 접근합니다.</li>
+      <li>앱 설정과 감상 기록 백업 파일을 저장·복원하는 용도로만 사용하며, 사용자의 일반 Google Drive 파일에는 접근하지 않습니다.</li>
+      <li>YouTube 로그인 정보, Claude API 키, 무손실 인증 정보는 백업 파일에 포함되지 않습니다.</li>
+      <li>언제든지 앱 설정 또는 Google 계정 보안 설정에서 연결을 해제하고 백업을 삭제할 수 있습니다.</li>
+    </ul>
+    <h2>3. 함께 듣기(Listen Together) 서버</h2>
+    <p>함께 듣기 방에 참여할 때만 방 코드·재생 동기화 상태와 사용자가 입력한 표시 이름이 일시적으로 메모리에 유지되며, 방이 끝나면 자동으로 사라집니다.</p>
+    <h2>4. 문의</h2>
+    <p>문의 사항은 <a href="https://github.com/Daechil/Griffin/issues">GitHub Issues</a> 또는 개발자 이메일(rlaalswo7946@gmail.com)로 연락해 주세요.</p>
+    <hr>
+    <h1>Griffin Privacy Policy</h1>
+    <p>Griffin does not run ads, analytics, or tracking SDKs and does not store personal user data on external servers.</p>
+    <p>When you opt in to Google Drive backup, Griffin requests only the non-sensitive <code>https://www.googleapis.com/auth/drive.appdata</code> scope to read and write your own backup archive inside your private Google Drive app data folder. Login tokens and API keys are never included in backups. You can disconnect or delete your backup at any time.</p>
+    <p>Contact: <a href="https://github.com/Daechil/Griffin/issues">github.com/Daechil/Griffin/issues</a> (rlaalswo7946@gmail.com)</p>
+  </main>
+</body>
+</html>`
+
+func handlePrivacy(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "public, max-age=3600")
+	_, _ = w.Write([]byte(privacyPolicyHTML))
+}

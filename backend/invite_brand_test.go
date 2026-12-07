@@ -218,3 +218,17 @@ func TestInviteLandingMultiPackageFallback(t *testing.T) {
 		t.Errorf("noapp page invalid")
 	}
 }
+
+
+func TestPrivacyPolicy(t *testing.T) {
+	ts := setupTestServer()
+	defer ts.Close()
+	res, err := http.Get(ts.URL + "/privacy")
+	if err != nil || res.StatusCode != http.StatusOK {
+		t.Fatalf("GET /privacy: %v %v", err, res)
+	}
+	body, _ := io.ReadAll(res.Body)
+	if !strings.Contains(string(body), "drive.appdata") {
+		t.Errorf("privacy page missing drive.appdata explanation")
+	}
+}

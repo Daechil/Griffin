@@ -72,6 +72,7 @@ func main() {
 	// Web invite endpoint
 	mux.HandleFunc("GET /invite/{code}", handleInviteLanding)
 	mux.HandleFunc("GET /.well-known/assetlinks.json", handleAssetLinks)
+	mux.HandleFunc("GET /privacy", handlePrivacy)
 
 	// WebSocket endpoint
 	mux.HandleFunc("GET /ws/parties/{code}", handleWebSocket)
