@@ -6,16 +6,21 @@ import android.graphics.Bitmap
 import android.net.Uri
 import android.view.ViewGroup
 import android.webkit.JavascriptInterface
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Toast
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -24,6 +29,8 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -32,6 +39,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
@@ -73,7 +81,11 @@ internal fun CoroutineScope.exchangeGrant(context: Context, provider: LosslessPr
  * Android tries to open it, and handed to [onGrant] once.
  */
 @SuppressLint("SetJavaScriptEnabled")
-internal fun <V : WebView> V.loadVerification(url: String, onGrant: (String) -> Unit): V = apply {
+internal fun <V : WebView> V.loadVerification(
+    url: String,
+    onMainFrameError: (String?) -> Unit = {},
+    onGrant: (String) -> Unit,
+): V = apply {
     var granted = false
 
     /** True when [target] is not a web page this WebView should load. */
@@ -115,19 +127,35 @@ internal fun <V : WebView> V.loadVerification(url: String, onGrant: (String) -> 
         override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
             if (intercept(url, fromBridge = false)) view.stopLoading()
         }
+
+        override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
+            if (request.isForMainFrame && !granted) {
+                onMainFrameError(error.description?.toString())
+            }
+        }
     }
     loadUrl(url)
 }
 
 /** The broker's one-time check for [provider], on screen for the captcha. */
 @Composable
-fun LosslessVerifyDialog(provider: LosslessProvider, onDone: () -> Unit) {
+fun LosslessVerifyDialog(
+    provider: LosslessProvider,
+    initialUrl: String? = null,
+    onDone: () -> Unit,
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    var attempt by remember { mutableIntStateOf(0) }
     var url by remember { mutableStateOf<String?>(null) }
     var finishing by remember { mutableStateOf(false) }
+    var loadError by remember { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(provider) {
+    LaunchedEffect(provider, attempt) {
+        if (attempt == 0 && !initialUrl.isNullOrBlank()) {
+            url = initialUrl
+            return@LaunchedEffect
+        }
         runCatching { provider.session.verificationUrl() }
             .onSuccess { if (it.isEmpty()) onDone() else url = it }
             .onFailure {
@@ -149,24 +177,57 @@ fun LosslessVerifyDialog(provider: LosslessProvider, onDone: () -> Unit) {
                     TextButton(onClick = onDone, modifier = Modifier.align(Alignment.CenterEnd)) { Text(stringResource(R.string.cancel)) }
                 }
                 val current = url
-                if (current == null || finishing) {
-                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
-                } else {
-                    AndroidView(
-                        modifier = Modifier.fillMaxSize(),
-                        factory = { ctx ->
-                            WebView(ctx).apply {
-                                layoutParams = ViewGroup.LayoutParams(
-                                    ViewGroup.LayoutParams.MATCH_PARENT,
-                                    ViewGroup.LayoutParams.MATCH_PARENT,
-                                )
-                            }.loadVerification(current) { grant ->
-                                finishing = true
-                                scope.exchangeGrant(context, provider, grant, onDone)
+                when {
+                    loadError != null -> {
+                        Column(
+                            modifier = Modifier.fillMaxSize().padding(horizontal = 24.dp),
+                            verticalArrangement = Arrangement.Center,
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            Text(
+                                text = stringResource(R.string.lossless_verify_unreachable),
+                                style = MaterialTheme.typography.titleSmall,
+                                textAlign = TextAlign.Center,
+                            )
+                            Spacer(Modifier.height(16.dp))
+                            Button(
+                                onClick = {
+                                    loadError = null
+                                    url = null
+                                    attempt++
+                                },
+                            ) {
+                                Text(stringResource(R.string.try_again))
                             }
-                        },
-                        onRelease = { it.destroy() },
-                    )
+                        }
+                    }
+                    current == null || finishing -> {
+                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+                    }
+                    else -> {
+                        key(attempt, current) {
+                            AndroidView(
+                                modifier = Modifier.fillMaxSize(),
+                                factory = { ctx ->
+                                    WebView(ctx).apply {
+                                        layoutParams = ViewGroup.LayoutParams(
+                                            ViewGroup.LayoutParams.MATCH_PARENT,
+                                            ViewGroup.LayoutParams.MATCH_PARENT,
+                                        )
+                                    }.loadVerification(
+                                        url = current,
+                                        onMainFrameError = { message ->
+                                            loadError = message ?: context.getString(R.string.lossless_verify_unreachable)
+                                        },
+                                    ) { grant ->
+                                        finishing = true
+                                        scope.exchangeGrant(context, provider, grant, onDone)
+                                    }
+                                },
+                                onRelease = { it.destroy() },
+                            )
+                        }
+                    }
                 }
             }
         }

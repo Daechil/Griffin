@@ -44,11 +44,19 @@ fun LosslessAutoVerifyHost() {
     val provider = pending.firstOrNull() ?: return
     key(provider) {
         var needsPerson by remember { mutableStateOf(false) }
+        var challengeUrl by remember { mutableStateOf<String?>(null) }
         val done = { LosslessAutoVerify.finished(provider) }
         if (needsPerson) {
-            LosslessVerifyDialog(provider, done)
+            LosslessVerifyDialog(provider, initialUrl = challengeUrl, onDone = done)
         } else {
-            SilentLosslessVerify(provider, onDone = done, onNeedsPerson = { needsPerson = true })
+            SilentLosslessVerify(
+                provider,
+                onDone = done,
+                onNeedsPerson = { knownUrl ->
+                    challengeUrl = knownUrl
+                    needsPerson = true
+                },
+            )
         }
     }
 }
@@ -73,7 +81,7 @@ private class UnseenWebView(context: Context) : WebView(context) {
  * it stops at once, and starts over when the app is back.
  */
 @Composable
-private fun SilentLosslessVerify(provider: LosslessProvider, onDone: () -> Unit, onNeedsPerson: () -> Unit) {
+private fun SilentLosslessVerify(provider: LosslessProvider, onDone: () -> Unit, onNeedsPerson: (String?) -> Unit) {
     val context = LocalContext.current
     val root = LocalView.current.rootView as? ViewGroup
     val scope = rememberCoroutineScope()
@@ -126,7 +134,7 @@ private fun SilentLosslessVerify(provider: LosslessProvider, onDone: () -> Unit,
 
     val current = url ?: return
     if (root == null) {
-        LaunchedEffect(Unit) { onNeedsPerson() }
+        LaunchedEffect(Unit) { onNeedsPerson(current) }
         return
     }
     DisposableEffect(current, tries) {
@@ -143,7 +151,7 @@ private fun SilentLosslessVerify(provider: LosslessProvider, onDone: () -> Unit,
         delay(SILENT_MS)
         if (!exchanging && !stopped) {
             TrackLog.d(TAG, "Auto verify ${provider.label}: needs a person")
-            onNeedsPerson()
+            onNeedsPerson(current)
         }
     }
 }
