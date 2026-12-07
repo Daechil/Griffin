@@ -44,7 +44,7 @@ YouTube Music을 바탕으로, 가사를 자연스럽게 번역하고 FLAC으로
 
 | | 정식 | 베타 |
 |---|---|---|
-| 버전 이름 | `2.1.0` | `2.1.0-beta.5` |
+| 버전 이름 | `2.1.1` | `2.1.0-beta.5` |
 | GitHub | Latest 릴리스 | Pre-release |
 | 받는 방법 | 기본 | 설정 › 앱 정보·업데이트 › **베타 버전 받기** 켜기 |
 
@@ -60,7 +60,7 @@ YouTube Music을 바탕으로, 가사를 자연스럽게 번역하고 FLAC으로
 ## 최근 업데이트
 
 > [!TIP]
-> 정식 **2.1.0**까지의 내용이에요. 자세한 내용은 [Releases](https://github.com/Daechil/Griffin/releases)와 [KO_CHANGELOG.md](KO_CHANGELOG.md)에 있어요.
+> 정식 **2.1.1**까지의 내용이에요. 자세한 내용은 [Releases](https://github.com/Daechil/Griffin/releases)와 [KO_CHANGELOG.md](KO_CHANGELOG.md)에 있어요.
 
 | | 새로 생긴 것 |
 |---|---|
