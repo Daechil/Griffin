@@ -66,9 +66,10 @@ internal fun WhatsNewAlerts(hazeState: HazeState) {
     val onboarded by AppSettings.onboardingComplete.collectAsStateWithLifecycle()
     // KO: and after the first-use guide, which a new install sees first; the two never stack.
     val guide by AppSettings.welcomeGuideState.collectAsStateWithLifecycle()
+    val migrationVisible by LegacyAppMigration.visible.collectAsStateWithLifecycle()
     var notes by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(onboarded, guide) {
-        if (onboarded && guide == WelcomeGuide.DONE) notes = WhatsNew.pending(context)
+    LaunchedEffect(onboarded, guide, migrationVisible) {
+        if (onboarded && guide == WelcomeGuide.DONE && !migrationVisible) notes = WhatsNew.pending(context)
     }
     val shown = notes ?: return
     var never by remember { mutableStateOf(false) }

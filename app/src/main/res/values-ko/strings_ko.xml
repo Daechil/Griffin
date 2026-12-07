@@ -811,7 +811,8 @@
     <string name="auto_translation_claude_short">Claude만</string>
     <string name="auto_translation_any_short">안 되면 Google</string>
     <string name="guide_auto_translation_body">새 곡이 나오면 알아서 번역해요. 플로팅 가사에도 바로 나와요. Claude만 쓸지, 안 되면 Google로 할지 골라요.</string>
-    <string name="legacy_migration_title">예전 Griffin이 설치돼 있어요</string>
-    <string name="legacy_migration_body">예전 Griffin(이전 패키지)이 설치돼 있어요. 예전 앱의 설정 › 백업 및 복원 › 데이터 내보내기로 내보낸 뒤, 여기서 데이터 가져오기로 불러오면 설정과 감상 기록이 옮겨져요. Claude 키와 무손실 인증은 백업에 들어가지 않아서 다시 넣어야 해요. 다 옮겼으면 예전 앱은 지워도 돼요.</string>
+    <string name="legacy_migration_title">예전 Griffin이 아직 남아 있어요</string>
+    <string name="legacy_migration_body">예전 앱의 설정 › 백업 및 복원에서 Google 드라이브 백업으로 옮기거나, 데이터 내보내기로 저장한 파일을 이 앱에서 데이터 가져오기로 불러오면 설정과 감상 기록이 옮겨져요. YouTube 로그인, Claude API 키, 무손실 인증, 다운로드한 곡은 옮겨지지 않아서 다시 설정해 주세요. 다 옮겼으면 예전 앱은 지워 주세요.</string>
     <string name="legacy_migration_open_old">예전 앱 열기</string>
+    <string name="legacy_migration_open_failed">예전 앱을 열 수 없어요. 이미 지워졌을 수 있어요.</string>
 </resources>
