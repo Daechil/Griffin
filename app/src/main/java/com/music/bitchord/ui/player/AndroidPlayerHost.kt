@@ -113,6 +113,9 @@ class AndroidPlayerHost(context: Context) : PlayerHost {
         override val automixSummary get() = AppSettings.automixSummary
         override val lyricsHintsSeen get() = AppSettings.lyricsHintsSeen
         // autoClaudeTranslation stays at its default (off): AutoLyricsTranslation asks from the service instead.
+        override val autoTranslationEnabled: StateFlow<Boolean> = AppSettings.autoTranslation
+            .map { it != AppSettings.AUTO_TRANSLATE_OFF }
+            .stateIn(scope, SharingStarted.Eagerly, AppSettings.autoTranslation.value != AppSettings.AUTO_TRANSLATE_OFF)
         override fun markLyricsHintSeen(key: String) = AppSettings.markLyricsHintSeen(key)
         override val smartFadeEnabled get() = AppSettings.smartFadeEnabled
         override val autoMixArtwork get() = AppSettings.autoMixArtwork
