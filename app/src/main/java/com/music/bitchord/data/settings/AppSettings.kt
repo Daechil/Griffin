@@ -29,7 +29,7 @@ import kotlinx.coroutines.flow.asStateFlow
  * Asked per stream rather than written into
  * [SourceConfig.enabled][com.music.bitchord.data.sources.SourceConfig.enabled],
  * which is what this used to do — an `applyQualityPreset` call flipped the
- * module and JioSaavn switches the moment a rung was picked. Two things
+ * external source switches the moment a rung was picked. Two things
  * were wrong with that and both were reported together: picking a rung for
  * *mobile data* turned the sources off while sitting on Wi-Fi, and nothing
  * turned them back on when the connection changed, so a Wi-Fi ceiling of
@@ -45,8 +45,8 @@ fun AudioQuality.permits(kind: SourceKind): Boolean = when (this) {
     AudioQuality.LOSSLESS -> true
     // No lossless answer is wanted here, and a source that can serve one is
     // the slow half of the list: an addon fronting several catalogues walks
-    // all of them before it answers, which is seconds spent to land on a
-    // transcode JioSaavn already has at 320.
+    // all of them before it answers, which is seconds spent when only
+    // YouTube's best lossy stream is desired.
     AudioQuality.HIGH -> !kind.canServeLossless
     AudioQuality.MEDIUM, AudioQuality.LOW -> kind == SourceKind.YOUTUBE
 }
@@ -1136,7 +1136,7 @@ object AppSettings {
 
     /**
      * Whether Library's "On device" shelf carries the Cached songs folder —
-     * the YouTube and JioSaavn tracks the song cache is holding. Off by
+     * the YouTube tracks the song cache is holding. Off by
      * default: the cache is an implementation detail most people never need
      * to look inside.
      */

@@ -5,7 +5,7 @@ package com.music.bitchord.data.sources
  *
  * Fixed and small on purpose. **[rank] is the order sources are tried** — see
  * `SourceRegistry.active()`, which sorts on it — so the sources a user added
- * come first, then the legacy built-in module kind, then JioSaavn, then
+ * come first, then the legacy built-in module kind and lossless sources, then
  * YouTube Music. Adding a source means adding a [MusicSource]
  * implementation and an entry here, which is the point — every protocol the
  * app speaks is one someone can read in this repo, and a source can't teach
@@ -26,23 +26,17 @@ enum class SourceKind(
      * Whether this kind answers quickly enough to be worth asking *before* a
      * track is played, so its copy can be pinned and cached ahead of time.
      *
-     * Measured on this device, the gap is not close: JioSaavn answers a search
-     * and hands back a stream URL in about 0.4s, while a module index takes
-     * 7-13s to walk its backends — and read-ahead runs on the track *after* the
-     * one playing, so a lookup that slow is usually still going when the
-     * listener arrives. A wasted JioSaavn resolve costs one HTTP round trip; a
-     * wasted module resolve costs a QuickJS engine, an index fetch and several
-     * backend searches. The first is worth spending speculatively and the
-     * second is not.
+     * True for [TIDAL] and [QOBUZ]: their broker answers in a few seconds,
+     * well inside the track playing, and finding the next track's FLAC ahead is
+     * what lets it start lossless instead of swapping to it mid-song with a break.
+     * A module index takes 7-13s to walk its backends and costs a QuickJS engine,
+     * an index fetch and several backend searches — too slow for speculative
+     * read-ahead.
      *
      * False for [YOUTUBE] as well, though it *is* warmed ahead of time — that
      * happens through its own read-ahead in
      * [AudioCache][com.music.bitchord.playback.AudioCache], which speaks video
      * ids directly and needs no cross-source match to find the track.
-     *
-     * KO: true for [TIDAL] and [QOBUZ] too. Their broker answers in a few seconds,
-     * well inside the track playing, and finding the next track's FLAC ahead is what
-     * lets it start lossless instead of swapping to it mid-song with a break.
      */
     val worthPrefetching: Boolean = false,
     /**
@@ -156,19 +150,9 @@ enum class SourceKind(
         rank = 1,
     ),
 
-    JIOSAAVN(
-        label = "JioSaavn",
-        detail = "Optional JioSaavn streams up to 320kbps AAC/MP4. Catalogue matching can select the wrong song.",
-        labels = listOf("High Quality", "320kbps"),
-        needsServer = false,
-        canServeLossless = false,
-        worthPrefetching = true,
-        rank = 2,
-    ),
-
     /**
      * The source the app was built on, listed here so it always has a fixed
-     * place: second, behind the module source. It cannot be removed — see
+     * place: last, behind user addons and lossless sources. It cannot be removed — see
      * [SourceRegistry]. Nothing else in the app can supply a home feed, a
      * radio station or a related-tracks queue.
      */
@@ -179,7 +163,7 @@ enum class SourceKind(
         labels = listOf("Lossy", "Full catalogue", "Radio"),
         needsServer = false,
         canServeLossless = false,
-        rank = 3,
+        rank = 2,
     ),
     ;
 

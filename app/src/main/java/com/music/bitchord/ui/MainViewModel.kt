@@ -2751,7 +2751,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             }
         } ?: return
         // Direct Source Stream fetches nothing before it is played. Warming
-        // here would also pin JioSaavn's quick answer ahead of the addon.
+        // here would also pin a faster source ahead of a higher-ranked addon.
         if (DirectSourceGate.isActive()) return
         viewModelScope.launch {
             runCatching {
@@ -2760,7 +2760,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 // and never takes the YouTube path — warming either half of
                 // this for one would be work nothing asks for.
                 if (SourceRegistry.parseTrackKey(audio.videoId) != null) return@runCatching
-                // JioSaavn first, on the same reasoning as the queue's
+                // Prefer quick read-ahead sources first, on the same reasoning as the queue's
                 // read-ahead: it is the copy that will actually be played if it
                 // has the track, so warming YouTube's URL instead warms the one
                 // that loses. Pinned through [StreamChoice] so playback opens
@@ -3552,7 +3552,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /**
-     * The Cached songs folder: the YouTube and JioSaavn tracks the song cache
+     * The Cached songs folder: the YouTube tracks the song cache
      * is holding, most recently played first. See [AudioCache.cachedSongs].
      */
     private suspend fun cachedSongsState(): UiState<List<Song>> {
