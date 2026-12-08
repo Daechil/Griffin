@@ -497,8 +497,8 @@
     <string name="spotify_claude_match_subtitle">커버나 엉뚱한 곡 대신 같은 녹음을 Claude가 골라요. 규칙이 못 고를 때만 쓰고, 곡당 약 0.1~0.3원이 한 번만 들어요.</string>
     <string name="spotify_claude_match_purpose">Spotify 곡 찾기</string>
     <string name="folded_more">자세히</string>
-    <string name="folded_close">닫기</string>
-    <string name="folded_title">자세히 보기</string>
+    <string name="folded_state_collapsed">접혀 있어요</string>
+    <string name="folded_state_expanded">펼쳐져 있어요</string>
     <string name="lyrics_hints_reset">가사 버튼 안내 다시 보기</string>
     <string name="lyrics_hints_reset_subtitle">번역·발음·ふ 버튼 설명을 한 번씩 다시 보여줘요.</string>
     <string name="lyrics_hints_reset_done">다음에 가사를 열면 안내가 다시 나와요.</string>
@@ -833,4 +833,7 @@
     <string name="account_channel_brand">브랜드 채널</string>
     <string name="account_channel_personal">내 채널</string>
     <string name="account_channel_default">%1$s · 기본</string>
+    <string name="playlist_privacy_private">비공개</string>
+    <string name="playlist_privacy_unlisted">일부 공개</string>
+    <string name="playlist_privacy_public">공개</string>
 </resources>

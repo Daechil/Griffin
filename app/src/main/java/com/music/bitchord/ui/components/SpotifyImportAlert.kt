@@ -292,7 +292,13 @@ fun SpotifyImportAlert(
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Text(
-                                    text = option.label,
+                                    text = stringResource(
+                                        when (option) {
+                                            PlaylistPrivacy.PRIVATE -> R.string.playlist_privacy_private
+                                            PlaylistPrivacy.UNLISTED -> R.string.playlist_privacy_unlisted
+                                            PlaylistPrivacy.PUBLIC -> R.string.playlist_privacy_public
+                                        },
+                                    ),
                                     style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.sp),
                                     color = if (selected) MaterialTheme.colorScheme.onPrimary
                                     else MaterialTheme.colorScheme.onSurfaceVariant,

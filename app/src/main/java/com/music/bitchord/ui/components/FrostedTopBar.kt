@@ -67,6 +67,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.max
@@ -110,6 +111,9 @@ val TopBarContentGap = 12.dp
 private val BackInset = 54.dp
 private val WordmarkInset = 96.dp
 private val ActionsInset = 56.dp
+
+/** The largest system font scale the top bar honours; text beyond it is held here to keep the bar 56dp. */
+private const val TOP_BAR_MAX_FONT_SCALE = 1.3f
 
 /** Between a filling accessory and the actions pill. */
 private val ACCESSORY_GAP = 8.dp
@@ -213,132 +217,142 @@ fun FrostedTopBar(
                 } else Modifier,
             ),
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .windowInsetsPadding(stableStatusBarInsets())
-                .heightIn(min = TopBarContentHeight),
-        ) {
-            /* Temporarily hidden: keep the scrolling center-title implementation
-             * intact so it can be restored without rebuilding its transitions.
-             *
-            // Artwork pages keep their large in-page heading and never create a
-            // duplicate title in the status bar, including in accessibility.
-            if (!artworkPageChrome) {
-                AnimatedContent(
-                    targetState = trailingTitle,
-                    transitionSpec = {
-                        (fadeIn(animationSpec = tween(260)) + slideInHorizontally(animationSpec = tween(260)) { it / 3 }) togetherWith
-                            (fadeOut(animationSpec = tween(200)) + slideOutHorizontally(animationSpec = tween(200)) { -it / 3 })
-                    },
-                    label = "topBarTitleAnimation",
-                    modifier = Modifier
-                        .align(Alignment.Center)
-                        // Reserve room for whatever flanks the title — and reserve
-                        // the *same* room on both sides. Equal is the whole point:
-                        // the title is centered within this padded box, so an inset
-                        // that differs end to end moves it off the bar's centre by
-                        // half that difference. Reserving what each side actually
-                        // needs (96dp for the wordmark, 56dp for the actions) put
-                        // every root tab's title 20dp right of centre, which is
-                        // visible against a status bar clock that is not.
-                        .padding(horizontal = max(leadingInset(onBack != null), ActionsInset))
-                        .fillMaxWidth()
-                        .graphicsLayer { alpha = titleAlpha },
-                ) { trailing ->
-                    if (trailing != null) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
+        // The bar is exactly [TopBarContentHeight] tall, so every page that clears it by that
+        // constant really does clear it. At a large system font the accessory and the title
+        // used to grow the bar past 56dp (heightIn(min)) and slide it under the first row of
+        // content; instead the type inside the bar stops growing at [TOP_BAR_MAX_FONT_SCALE].
+        val barDensity = LocalDensity.current
+        val clampedDensity = remember(barDensity.density, barDensity.fontScale) {
+            Density(barDensity.density, barDensity.fontScale.coerceAtMost(TOP_BAR_MAX_FONT_SCALE))
+        }
+        CompositionLocalProvider(LocalDensity provides clampedDensity) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .windowInsetsPadding(stableStatusBarInsets())
+                    .height(TopBarContentHeight),
+            ) {
+                /* Temporarily hidden: keep the scrolling center-title implementation
+                 * intact so it can be restored without rebuilding its transitions.
+                 *
+                // Artwork pages keep their large in-page heading and never create a
+                // duplicate title in the status bar, including in accessibility.
+                if (!artworkPageChrome) {
+                    AnimatedContent(
+                        targetState = trailingTitle,
+                        transitionSpec = {
+                            (fadeIn(animationSpec = tween(260)) + slideInHorizontally(animationSpec = tween(260)) { it / 3 }) togetherWith
+                                (fadeOut(animationSpec = tween(200)) + slideOutHorizontally(animationSpec = tween(200)) { -it / 3 })
+                        },
+                        label = "topBarTitleAnimation",
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            // Reserve room for whatever flanks the title — and reserve
+                            // the *same* room on both sides. Equal is the whole point:
+                            // the title is centered within this padded box, so an inset
+                            // that differs end to end moves it off the bar's centre by
+                            // half that difference. Reserving what each side actually
+                            // needs (96dp for the wordmark, 56dp for the actions) put
+                            // every root tab's title 20dp right of centre, which is
+                            // visible against a status bar clock that is not.
+                            .padding(horizontal = max(leadingInset(onBack != null), ActionsInset))
+                            .fillMaxWidth()
+                            .graphicsLayer { alpha = titleAlpha },
+                    ) { trailing ->
+                        if (trailing != null) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = title,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false),
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = trailing,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Medium,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    textAlign = TextAlign.End,
+                                    modifier = Modifier.weight(1f, fill = false),
+                                )
+                            }
+                        } else {
                             Text(
                                 text = title,
                                 style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.SemiBold,
                                 color = MaterialTheme.colorScheme.onSurface,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f, fill = false),
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            Text(
-                                text = trailing,
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Medium,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                textAlign = TextAlign.End,
-                                modifier = Modifier.weight(1f, fill = false),
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.fillMaxWidth(),
                             )
                         }
+                    }
+                }
+                 */
+                // On a pushed page the back affordance is always visible, since
+                // there is no large in-list header to fall back on.
+                if (onBack != null) {
+                    if (useFloatingChrome) {
+                        ArtworkPageBackButton(
+                            onClick = onBack,
+                            hazeState = backButtonHazeState,
+                            // The surface edge aligns with the floating navbar. The
+                            // padding belongs outside the circle; its icon remains
+                            // centred in the same 44dp control in every material.
+                            modifier = Modifier
+                                .align(Alignment.CenterStart)
+                                .padding(start = BAR_GUTTER),
+                        )
                     } else {
-                        Text(
-                            text = title,
-                            style = MaterialTheme.typography.titleMedium,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
+                        IconButton(
+                            onClick = onBack,
+                            modifier = Modifier.align(Alignment.CenterStart).padding(start = 4.dp),
+                        ) {
+                            Icon(
+                                SfIcons.ArrowBack,
+                                contentDescription = stringResource(R.string.back),
+                                tint = MaterialTheme.colorScheme.onSurface,
+                            )
+                        }
                     }
                 }
-            }
-             */
-            // On a pushed page the back affordance is always visible, since
-            // there is no large in-list header to fall back on.
-            if (onBack != null) {
-                if (useFloatingChrome) {
-                    ArtworkPageBackButton(
-                        onClick = onBack,
-                        hazeState = backButtonHazeState,
-                        // The surface edge aligns with the floating navbar. The
-                        // padding belongs outside the circle; its icon remains
-                        // centred in the same 44dp control in every material.
-                        modifier = Modifier
-                            .align(Alignment.CenterStart)
-                            .padding(start = BAR_GUTTER),
-                    )
-                } else {
-                    IconButton(
-                        onClick = onBack,
-                        modifier = Modifier.align(Alignment.CenterStart).padding(start = 4.dp),
-                    ) {
-                        Icon(
-                            SfIcons.ArrowBack,
-                            contentDescription = stringResource(R.string.back),
-                            tint = MaterialTheme.colorScheme.onSurface,
-                        )
+                // No wordmark at the leading end: the root tabs carry it above
+                // their large heading instead (LargePageTitle in :sharedUi).
+                // The accessory takes everything from the leading gutter up to the
+                // actions, which keep their own width at the trailing end.
+                val edge = if (useFloatingChrome) BAR_GUTTER else 4.dp
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.CenterEnd)
+                        .then(if (accessory != null) Modifier.fillMaxWidth().padding(start = edge) else Modifier)
+                        // The page's gutter (the navbar keeps Apple's wider one);
+                        // the pill's inset below is internal padding around the
+                        // icons, not extra margin.
+                        .padding(end = edge),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (accessory != null) {
+                        Box(Modifier.weight(1f)) {
+                            AccessoryPill(content = accessory)
+                        }
+                        Spacer(Modifier.width(ACCESSORY_GAP))
                     }
-                }
-            }
-            // No wordmark at the leading end: the root tabs carry it above
-            // their large heading instead (LargePageTitle in :sharedUi).
-            // The accessory takes everything from the leading gutter up to the
-            // actions, which keep their own width at the trailing end.
-            val edge = if (useFloatingChrome) BAR_GUTTER else 4.dp
-            Row(
-                modifier = Modifier
-                    .align(Alignment.CenterEnd)
-                    .then(if (accessory != null) Modifier.fillMaxWidth().padding(start = edge) else Modifier)
-                    // The page's gutter (the navbar keeps Apple's wider one);
-                    // the pill's inset below is internal padding around the
-                    // icons, not extra margin.
-                    .padding(end = edge),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (accessory != null) {
-                    Box(Modifier.weight(1f)) {
-                        AccessoryPill(content = accessory)
+                    if (useFloatingChrome) {
+                        ArtworkPageActions(hazeState = backButtonHazeState, content = actions)
+                    } else {
+                        actions()
                     }
-                    Spacer(Modifier.width(ACCESSORY_GAP))
-                }
-                if (useFloatingChrome) {
-                    ArtworkPageActions(hazeState = backButtonHazeState, content = actions)
-                } else {
-                    actions()
                 }
             }
         }

@@ -26,7 +26,9 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
@@ -144,12 +146,21 @@ fun chartRows(onItemClick: (ShelfItem) -> Unit): LazyListScope.() -> Unit = {
 private fun ChartsHeading() {
     val context = androidx.compose.ui.platform.LocalContext.current
     val country by KoCharts.country.collectAsStateWithLifecycle()
-    val code = country ?: KoCharts.stored(context).also { KoCharts.country.value = it }
+    // The saved country is read from SharedPreferences off the main thread and published once,
+    // from an effect: writing the shared flow while composing re-entered every collector
+    // mid-composition. Until it lands the heading shows the default and nothing is fetched.
+    LaunchedEffect(country == null) {
+        if (KoCharts.country.value == null) {
+            val saved = withContext(Dispatchers.IO) { KoCharts.stored(context) }
+            if (KoCharts.country.value == null) KoCharts.country.value = saved
+        }
+    }
+    val code = country ?: KoCharts.DEFAULT_COUNTRY
     val countries by KoCharts.countries.collectAsStateWithLifecycle()
     val locale = LocalConfiguration.current.locales[0]
     val world = stringResource(R.string.ko_charts_world)
     val label = remember(code, countries, locale, world) { KoCharts.name(code, world, locale) }
-    LaunchedEffect(code) { KoCharts.load(code) }
+    LaunchedEffect(country) { country?.let { KoCharts.load(it) } }
     Row(
         modifier = Modifier
             .fillMaxWidth()

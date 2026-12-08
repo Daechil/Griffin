@@ -101,7 +101,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -118,6 +117,12 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.runtime.produceState
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
@@ -294,7 +299,7 @@ fun SettingsScreen(
     // Read again each time the sheet comes back to the front, which is how a
     // grant made in the system's own screen shows up here.
     val settingsLifecycle by LocalLifecycleOwner.current.lifecycle.currentStateFlow
-        .collectAsState()
+        .collectAsStateWithLifecycle()
     val canDrawOverlays = remember(settingsLifecycle) {
         com.music.bitchord.lockscreen.LockScreenLyrics.canShow(context)
     }
@@ -524,10 +529,14 @@ fun SettingsScreen(
     var showLastfmLoginDialog by remember { mutableStateOf(false) }
     val scrobbleScope = rememberCoroutineScope()
 
-    val version = remember(context) {
-        runCatching {
-            context.packageManager.getPackageInfo(context.packageName, 0).versionName
-        }.getOrNull() ?: "1.0"
+    // Read off the main thread: PackageManager is an IPC to system_server and was
+    // on the first frame of every Settings open.
+    val version by produceState("1.0", context) {
+        value = withContext(Dispatchers.IO) {
+            runCatching {
+                context.packageManager.getPackageInfo(context.packageName, 0).versionName
+            }.getOrNull()
+        } ?: "1.0"
     }
 
     // Made fresh on every pass rather than remembered: it tallies the rows
@@ -540,7 +549,10 @@ fun SettingsScreen(
     val search = SettingsSearch(if (section == null) searchQuery else "", inPage = section != null)
     val searching = section == null && searchQuery.isNotBlank()
     fun shows(category: SettingsCategory) = section == category || searching
-    val watchAvailable = remember { WatchInstaller.available(context) }
+    // An asset read, so off the main thread too; the watch rows simply arrive a beat later.
+    val watchAvailable by produceState(false, context) {
+        value = withContext(Dispatchers.IO) { WatchInstaller.available(context) }
+    }
 
     // What is left after a keystroke is a different list, and the offset the
     // last one was scrolled to means nothing in it.
@@ -2229,26 +2241,37 @@ fun SettingsScreen(
             }
             val appIconTitle = stringResource(R.string.app_icon)
             row(appIconTitle, "icon", "launcher", "logo") {
-                var selectedIcon by remember { mutableStateOf(AppIcon.current(context)) }
+                // Asked of PackageManager off the main thread; until it answers nothing is
+                // marked, and a tap marks its icon at once without waiting for the next read.
+                val currentIcon by produceState<AppIcon?>(null, context) {
+                    value = withContext(Dispatchers.IO) { AppIcon.current(context) }
+                }
+                var pickedIcon by remember { mutableStateOf<AppIcon?>(null) }
+                val selectedIcon = pickedIcon ?: currentIcon
                 SettingsRow(icon = SfIcons.Apps, title = appIconTitle)
                 val iconScroll = rememberScrollState()
                 val fadeColor = MaterialTheme.colorScheme.surfaceVariant
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        // A fade on the right edge says more icons lie past it.
-                        .drawWithContent {
-                            drawContent()
-                            if (iconScroll.canScrollForward) {
-                                val fade = 32.dp.toPx()
-                                drawRect(
-                                    brush = Brush.horizontalGradient(
-                                        listOf(Color.Transparent, fadeColor),
-                                        startX = size.width - fade,
-                                        endX = size.width,
-                                    ),
-                                    topLeft = Offset(size.width - fade, 0f),
-                                )
+                        // A fade on the end edge says more icons lie past it: the right edge in
+                        // LTR, the left in RTL. The brush is built once per size and direction,
+                        // not on every draw.
+                        .drawWithCache {
+                            val fade = 32.dp.toPx()
+                            val rtl = layoutDirection == LayoutDirection.Rtl
+                            val brush = Brush.horizontalGradient(
+                                listOf(Color.Transparent, fadeColor),
+                                startX = if (rtl) fade else size.width - fade,
+                                endX = if (rtl) 0f else size.width,
+                            )
+                            val topLeft = Offset(if (rtl) 0f else size.width - fade, 0f)
+                            val fadeSize = Size(fade, size.height)
+                            onDrawWithContent {
+                                drawContent()
+                                if (iconScroll.canScrollForward) {
+                                    drawRect(brush = brush, topLeft = topLeft, size = fadeSize)
+                                }
                             }
                         }
                         .horizontalScroll(iconScroll)
@@ -2262,7 +2285,7 @@ fun SettingsScreen(
                                 .width(84.dp)
                                 .clip(RoundedCornerShape(16.dp))
                                 .clickable {
-                                    selectedIcon = option
+                                    pickedIcon = option
                                     AppIcon.apply(context, option)
                                 }
                                 .padding(vertical = 6.dp),

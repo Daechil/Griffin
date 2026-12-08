@@ -19,6 +19,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -52,12 +54,17 @@ internal fun FoldedText(
             onTextLayout = { layout -> if (!expanded) overflows = layout.hasVisualOverflow },
         )
         if (overflows || expanded) {
+            val stateText = stringResource(
+                if (expanded) R.string.folded_state_expanded else R.string.folded_state_collapsed,
+            )
             Text(
                 text = stringResource(if (expanded) R.string.folded_less else R.string.folded_more),
                 style = style.copy(fontWeight = FontWeight.W600),
                 color = MaterialTheme.colorScheme.primary,
                 modifier = Modifier
                     .clickable(role = Role.Button) { expanded = !expanded }
+                    // TalkBack reads the label ("자세히"/"접기") and then which way the text is folded.
+                    .semantics { stateDescription = stateText }
                     .heightIn(min = 48.dp)
                     .wrapContentHeight(Alignment.CenterVertically)
                     .padding(end = 16.dp),

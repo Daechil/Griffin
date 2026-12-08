@@ -498,8 +498,8 @@ Adding: %4$s
     <string name="spotify_claude_match_subtitle">When the rules pick another singer’s cover or no song, Claude chooses the same recording on YouTube Music. About 0.1–0.3 won a song, once.</string>
     <string name="spotify_claude_match_purpose">Spotify song search</string>
     <string name="folded_more">More</string>
-    <string name="folded_close">Close</string>
-    <string name="folded_title">Details</string>
+    <string name="folded_state_collapsed">Collapsed</string>
+    <string name="folded_state_expanded">Expanded</string>
     <string name="lyrics_hints_reset">Show lyrics button hints again</string>
     <string name="lyrics_hints_reset_subtitle">The translate, reading and ふ buttons explain themselves once more, one at a time.</string>
     <string name="lyrics_hints_reset_done">The hints show next time you open the lyrics.</string>
@@ -834,4 +834,7 @@ Adding: %4$s
     <string name="account_channel_brand">Brand channel</string>
     <string name="account_channel_personal">Your channel</string>
     <string name="account_channel_default">%1$s · default</string>
+    <string name="playlist_privacy_private">Private</string>
+    <string name="playlist_privacy_unlisted">Unlisted</string>
+    <string name="playlist_privacy_public">Public</string>
 </resources>

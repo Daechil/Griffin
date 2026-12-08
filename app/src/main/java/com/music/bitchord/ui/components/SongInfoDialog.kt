@@ -65,43 +65,20 @@ internal fun SongInfoDialog(song: Song, onDismiss: () -> Unit) {
                 .clip(RoundedCornerShape(ALERT_CORNER))
                 .background(MaterialTheme.colorScheme.surface),
         ) {
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 19.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                Text(
-                    text = stringResource(R.string.song_info),
-                    style = MaterialTheme.typography.bodyLarge.copy(fontSize = 17.sp, fontWeight = FontWeight.W600),
-                    color = onSurface,
-                    textAlign = TextAlign.Center,
-                )
-                Text(
-                    text = song.title,
-                    modifier = Modifier.padding(top = 4.dp),
-                    style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp, lineHeight = 17.sp),
-                    color = onSurface,
-                    textAlign = TextAlign.Center,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (song.artist.isNotBlank()) {
-                    Text(
-                        text = song.artist,
-                        style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp, lineHeight = 17.sp),
-                        color = onSurface.copy(alpha = 0.6f),
-                        textAlign = TextAlign.Center,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-
-            AlertRule()
+            // The title block scrolls with the body, and only the action buttons below stay
+            // pinned: in landscape or at a large font the card is short, and a fixed header
+            // would leave the rows a sliver to scroll in.
             val surface = MaterialTheme.colorScheme.surface
             SubcomposeLayout(Modifier.fillMaxWidth().weight(1f, fill = false)) { constraints ->
-                val rowsHeight = subcompose("rows") { SongInfoStandardRows(info, song) }
+                // The card's natural height: title block + rule + the standard rows. Credits
+                // beyond that scroll inside it rather than stretching the card.
+                val rowsHeight = subcompose("rows") {
+                    Column {
+                        SongInfoHeader(song)
+                        AlertRule()
+                        SongInfoStandardRows(info, song)
+                    }
+                }
                     .first().measure(constraints.copy(minHeight = 0, maxHeight = Constraints.Infinity)).height
                     .coerceAtMost(constraints.maxHeight)
                 val body = subcompose("content") {
@@ -124,6 +101,8 @@ internal fun SongInfoDialog(song: Song, onDismiss: () -> Unit) {
                                     }
                                 },
                         ) {
+                            SongInfoHeader(song)
+                            AlertRule()
                             SongInfoStandardRows(info, song)
                             info?.credits?.takeIf { it.isNotEmpty() }?.forEach { credit ->
                                 AlertRule(Modifier.padding(start = 16.dp))
@@ -157,6 +136,43 @@ internal fun SongInfoDialog(song: Song, onDismiss: () -> Unit) {
                 AlertRule()
             }
             AlertAction(label = stringResource(R.string.done), emphasised = true, onClick = onDismiss)
+        }
+    }
+}
+
+@Composable
+private fun SongInfoHeader(song: Song) {
+    val onSurface = MaterialTheme.colorScheme.onSurface
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 19.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Text(
+            text = stringResource(R.string.song_info),
+            style = MaterialTheme.typography.bodyLarge.copy(fontSize = 17.sp, fontWeight = FontWeight.W600),
+            color = onSurface,
+            textAlign = TextAlign.Center,
+        )
+        Text(
+            text = song.title,
+            modifier = Modifier.padding(top = 4.dp),
+            style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp, lineHeight = 17.sp),
+            color = onSurface,
+            textAlign = TextAlign.Center,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (song.artist.isNotBlank()) {
+            Text(
+                text = song.artist,
+                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp, lineHeight = 17.sp),
+                color = onSurface.copy(alpha = 0.6f),
+                textAlign = TextAlign.Center,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }

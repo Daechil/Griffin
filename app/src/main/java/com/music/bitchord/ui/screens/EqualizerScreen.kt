@@ -9,7 +9,9 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -52,6 +54,7 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -516,61 +519,80 @@ private fun BandSliders(
     enabled: Boolean,
     onChange: (List<Float>) -> Unit,
 ) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = ROW_INSET - 4.dp, vertical = 14.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-    ) {
-        val labelStyle = MaterialTheme.typography.labelSmall
-        val labelAutoSize = TextAutoSize.StepBased(
-            minFontSize = 5.sp,
-            maxFontSize = labelStyle.fontSize,
-            stepSize = 0.5.sp,
-        )
-        EqLayout.MANUAL_BANDS_HZ.forEachIndexed { index, hz ->
-            val value = bands.getOrElse(index) { 0f }
-            val gainColor = if (abs(value) < 0.05f) {
-                MaterialTheme.colorScheme.onSurfaceVariant
-            } else {
-                MaterialTheme.colorScheme.primary
-            }
-            Column(
-                modifier = Modifier.weight(1f),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                BasicText(
-                    text = formatGain(value),
-                    style = labelStyle.copy(color = gainColor, textAlign = TextAlign.Center),
-                    maxLines = 1,
-                    softWrap = false,
-                    autoSize = labelAutoSize,
-                    modifier = Modifier.padding(horizontal = 1.dp),
+    val labelStyle = MaterialTheme.typography.labelSmall
+    // Never shrink a label below 8sp: at 5sp the frequencies were a smudge. Instead of
+    // shrinking further, a row too narrow for eight-sp labels scrolls sideways.
+    val labelAutoSize = TextAutoSize.StepBased(
+        minFontSize = EQ_LABEL_MIN_SP.sp,
+        maxFontSize = labelStyle.fontSize.takeIf { it.value >= EQ_LABEL_MIN_SP } ?: EQ_LABEL_MIN_SP.sp,
+        stepSize = 0.5.sp,
+    )
+    // Room one band needs for its widest label ("+12.5", "12.5k") at the smallest size. Built
+    // from sp, so a larger system font asks for more room.
+    val minSlot = with(LocalDensity.current) { (EQ_LABEL_MIN_SP.sp * EQ_LABEL_CHARS).toDp() }
+        .coerceAtLeast(FADER_WIDTH + 6.dp)
+    val sidePadding = ROW_INSET - 4.dp
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val slot = (maxWidth - sidePadding * 2) / EqLayout.MANUAL_BANDS_HZ.size
+        val scrolls = slot < minSlot
+        Row(
+            modifier = Modifier
+                .then(
+                    if (scrolls) Modifier.horizontalScroll(rememberScrollState()) else Modifier.fillMaxWidth(),
                 )
-                Spacer(Modifier.height(8.dp))
-                BandFader(
-                    enabled = enabled,
-                    value = value,
-                    onChange = { updated ->
-                        onChange(bands.toMutableList().also { it[index] = updated })
-                    },
-                )
-                Spacer(Modifier.height(8.dp))
-                BasicText(
-                    text = formatFrequency(hz),
-                    style = labelStyle.copy(
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        textAlign = TextAlign.Center,
-                    ),
-                    maxLines = 1,
-                    softWrap = false,
-                    autoSize = labelAutoSize,
-                    modifier = Modifier.padding(horizontal = 1.dp),
-                )
+                .padding(horizontal = sidePadding, vertical = 14.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            EqLayout.MANUAL_BANDS_HZ.forEachIndexed { index, hz ->
+                val value = bands.getOrElse(index) { 0f }
+                val gainColor = if (abs(value) < 0.05f) {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                } else {
+                    MaterialTheme.colorScheme.primary
+                }
+                Column(
+                    modifier = if (scrolls) Modifier.width(minSlot) else Modifier.weight(1f),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    BasicText(
+                        text = formatGain(value),
+                        style = labelStyle.copy(color = gainColor, textAlign = TextAlign.Center),
+                        maxLines = 1,
+                        softWrap = false,
+                        autoSize = labelAutoSize,
+                        modifier = Modifier.padding(horizontal = 1.dp),
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    BandFader(
+                        enabled = enabled,
+                        value = value,
+                        onChange = { updated ->
+                            onChange(bands.toMutableList().also { it[index] = updated })
+                        },
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    BasicText(
+                        text = formatFrequency(hz),
+                        style = labelStyle.copy(
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center,
+                        ),
+                        maxLines = 1,
+                        softWrap = false,
+                        autoSize = labelAutoSize,
+                        modifier = Modifier.padding(horizontal = 1.dp),
+                    )
+                }
             }
         }
     }
 }
+
+/** Smallest size, in sp, a fader's gain or frequency label may shrink to. */
+private const val EQ_LABEL_MIN_SP = 8f
+
+/** Characters the widest label ("+12.5", "12.5k") needs, with a little air. */
+private const val EQ_LABEL_CHARS = 5.6f
 
 @Composable
 private fun BandFader(

@@ -8,6 +8,8 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
@@ -812,7 +814,9 @@ private fun CodeCell(
             // A caret, and only in the empty cell being typed into — once there
             // is a character to show, the character already answers "where am I".
             val blink = rememberInfiniteTransition(label = "party code caret")
-            val alpha by blink.animateFloat(
+            // Held as a State and read only inside drawBehind: the blink redraws the caret
+            // each frame without recomposing the cell.
+            val alpha = blink.animateFloat(
                 initialValue = 1f,
                 targetValue = 0f,
                 animationSpec = infiniteRepeatable(
@@ -821,13 +825,16 @@ private fun CodeCell(
                 ),
                 label = "party code caret alpha",
             )
+            val caretColor = MaterialTheme.colorScheme.primary
             Box(
                 Modifier
                     .size(width = 2.dp, height = 22.dp)
-                    .background(
-                        MaterialTheme.colorScheme.primary.copy(alpha = alpha),
-                        RoundedCornerShape(1.dp),
-                    ),
+                    .drawBehind {
+                        drawRoundRect(
+                            color = caretColor.copy(alpha = alpha.value),
+                            cornerRadius = CornerRadius(1.dp.toPx()),
+                        )
+                    },
             )
         }
     }

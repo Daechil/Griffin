@@ -35,6 +35,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -165,20 +167,23 @@ private fun JumpChipRow(
         modifier = modifier
             .fillMaxWidth()
             // A fade at the end while more chips lie past it, whatever the bar or page behind is.
+            // The end is the left edge in RTL, where the row scrolls the other way. The brush is
+            // built once per size and direction, not on every draw.
             .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-            .drawWithContent {
-                drawContent()
-                if (chipsScroll.canScrollForward) {
-                    val fade = 28.dp.toPx()
-                    drawRect(
-                        brush = Brush.horizontalGradient(
-                            0f to Color.Black,
-                            1f to Color.Transparent,
-                            startX = size.width - fade,
-                            endX = size.width,
-                        ),
-                        blendMode = BlendMode.DstIn,
-                    )
+            .drawWithCache {
+                val fade = 28.dp.toPx()
+                val rtl = layoutDirection == LayoutDirection.Rtl
+                val brush = Brush.horizontalGradient(
+                    0f to Color.Black,
+                    1f to Color.Transparent,
+                    startX = if (rtl) fade else size.width - fade,
+                    endX = if (rtl) 0f else size.width,
+                )
+                onDrawWithContent {
+                    drawContent()
+                    if (chipsScroll.canScrollForward) {
+                        drawRect(brush = brush, blendMode = BlendMode.DstIn)
+                    }
                 }
             }
             .horizontalScroll(chipsScroll)

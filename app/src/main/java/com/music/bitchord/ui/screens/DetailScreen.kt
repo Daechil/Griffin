@@ -748,7 +748,12 @@ fun DetailScreen(
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                                 flingBehavior = rememberSnapFlingBehavior(lazyListState = topSongsState),
                             ) {
-                                items(top.chunked(SONGS_PER_COLUMN)) { column ->
+                                // Keyed by the column's first song and its place, so a repeated
+                                // videoId can never hand Lazy a duplicate key.
+                                itemsIndexed(
+                                    items = top.chunked(SONGS_PER_COLUMN),
+                                    key = { index, column -> "${column.firstOrNull()?.videoId.orEmpty()}:$index" },
+                                ) { _, column ->
                                     Column(Modifier.width(columnWidth)) {
                                         column.forEach { song ->
                                             CompactSongRow(
@@ -776,7 +781,7 @@ fun DetailScreen(
                     // already the largest thing on the page — Apple Music
                     // numbers those rows instead, and so does this.
                     val numbered = page.type == BrowseType.ALBUM
-                    val isCurrentRow = playingRowMatcher(matches.map { it.value }, currentSong)
+                    val isCurrentRow = playingRowMatcher(queue, currentSong)
                     if (collab.active) {
                         item(key = "ko-collab-bar") {
                             com.music.bitchord.ui.components.CollabBar(collab, textColor = palette.onBackgroundVariant)
@@ -831,7 +836,10 @@ fun DetailScreen(
             }
 
             // Albums / Singles & EPs carousels (artist pages).
-            items(page.sections) { shelf ->
+            itemsIndexed(
+                items = page.sections,
+                key = { index, shelf -> "shelf:${shelf.title}:$index" },
+            ) { _, shelf ->
                 val canShowAll = shelf.items.size > ARTIST_ROW_MAX_ITEMS
                 val displayItems = remember(shelf.items) {
                     if (canShowAll) shelf.items.take(ARTIST_ROW_MAX_ITEMS) else shelf.items
@@ -850,7 +858,10 @@ fun DetailScreen(
                         horizontalArrangement = Arrangement.spacedBy(14.dp),
                         flingBehavior = rememberSnapFlingBehavior(lazyListState = carouselState),
                     ) {
-                        items(displayItems) { item ->
+                        itemsIndexed(
+                            items = displayItems,
+                            key = { index, item -> "${item.browseId ?: item.videoId ?: item.title}:$index" },
+                        ) { _, item ->
                             SectionCard(
                                 item = item,
                                 palette = palette,
