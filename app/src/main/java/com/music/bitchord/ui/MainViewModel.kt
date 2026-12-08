@@ -2779,6 +2779,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         album = audio.albumName,
                         isExplicit = audio.isExplicit,
                         isVideo = audio.isVideo,
+                        videoId = audio.videoId.takeIf { it.isNotBlank() },
                     ),
                 )
                 if (warmed != null) {

@@ -3,6 +3,7 @@ package com.music.bitchord.data.sources
 import android.net.Uri
 import android.util.Log
 import com.music.bitchord.data.TrackLog
+import com.music.bitchord.data.lyrics.OriginalNames
 import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.settings.AppSettings
 import com.music.bitchord.data.settings.AudioQuality
@@ -180,13 +181,17 @@ object SourceResolver {
      * loader thread with nothing but a DataSpec in hand — see
      * [toMediaItem][com.music.bitchord.playback.toMediaItem].
      */
-    fun targetIn(uri: Uri) = TrackMatcher.Target(
-        title = uri.getQueryParameter("n").orEmpty(),
-        artist = uri.getQueryParameter("a").orEmpty(),
-        durationSec = uri.getQueryParameter("d")?.toIntOrNull(),
-        album = uri.getQueryParameter("l"),
-        isExplicit = uri.getQueryParameter("e")?.let { it == "1" },
-        isVideo = uri.getQueryParameter("m") == "1",
+    fun targetIn(uri: Uri) = targetFromParams { uri.getQueryParameter(it) }
+
+    /** [targetIn] without the framework's Uri, so it can be tested. */
+    internal fun targetFromParams(param: (String) -> String?) = TrackMatcher.Target(
+        title = param("n").orEmpty(),
+        artist = param("a").orEmpty(),
+        durationSec = param("d")?.toIntOrNull(),
+        album = param("l"),
+        isExplicit = param("e")?.let { it == "1" },
+        isVideo = param("m") == "1",
+        videoId = param("v")?.takeIf { it.isNotBlank() },
     )
 
     /**
@@ -1113,6 +1118,10 @@ object SourceResolver {
      * @param checkFileLength measures each opened stream's file before
      *   accepting it — see [cutShort]. Only for a caller with no audition
      *   behind it.
+     *
+     * A catalogue that answered and had nothing is asked again under the song's
+     * other-language names — see [OriginalNames.forCrossCatalogue]. Those
+     * retries are always length-checked when a runtime is known.
      */
     private suspend fun matchAndStream(
         source: MusicSource,
@@ -1125,6 +1134,83 @@ object SourceResolver {
         lengthLater: (suspend () -> Int?)? = null,
         checkFileLength: Boolean = false,
     ): SourceStream? {
+        // Kept across attempts: a runtime looked up for the first one holds for the rest.
+        var matchOn = target
+        suspend fun attemptAs(asked: TrackMatcher.Target, strict: Boolean, drift: Int): Attempt = matchTarget(
+            source,
+            asked,
+            request,
+            waitForAll,
+            strict,
+            requireSharedArtist,
+            drift,
+            lengthLater?.let { later -> suspend { later().also { matchOn = matchOn.copy(durationSec = it) } } },
+            checkFileLength,
+        )
+
+        when (val first = attemptAs(target, strictLength, driftSec)) {
+            is Attempt.Found -> return first.stream
+            Attempt.Failed -> return null
+            Attempt.Missed -> Unit
+        }
+        // YouTube files the track under the names it was queued with.
+        if (source.kind == SourceKind.YOUTUBE) return null
+        var found: SourceStream? = null
+        otherNames(matchOn) { alt ->
+            val renamed = matchOn.copy(title = alt.title, artist = alt.artist)
+            // A name from elsewhere is only as good as the runtime agreeing with it.
+            val drift = if (strictLength) driftSec else SAME_RECORDING_SEC
+            when (val retry = attemptAs(renamed, strict = true, drift = drift)) {
+                is Attempt.Found -> {
+                    found = retry.stream
+                    TrackLog.d(
+                        TAG,
+                        "${source.displayName}: 영문명 폴백 매칭 '${matchOn.title}' -> '${alt.title}' / '${alt.artist}'",
+                    )
+                    true
+                }
+                // A server in trouble is not asked under yet another name.
+                Attempt.Failed -> true
+                Attempt.Missed -> false
+            }
+        }
+        return found
+    }
+
+    /** Where a missed song's other-language names come from; replaced in tests. */
+    @Volatile
+    internal var otherNames: suspend (TrackMatcher.Target, suspend (OriginalNames.Name) -> Boolean) -> Unit =
+        { target, onCandidate ->
+            OriginalNames.forCrossCatalogue(
+                target.videoId,
+                target.title,
+                target.artist,
+                target.durationSec,
+                onCandidate = onCandidate,
+            )
+        }
+
+    /** What one source answered for one set of names. */
+    private sealed interface Attempt {
+        data class Found(val stream: SourceStream) : Attempt
+        /** It answered, and nothing it holds is the recording. */
+        data object Missed : Attempt
+        /** Its search or its stream threw. */
+        data object Failed : Attempt
+    }
+
+    /** [matchAndStream] for one set of names. */
+    private suspend fun matchTarget(
+        source: MusicSource,
+        target: TrackMatcher.Target,
+        request: StreamRequest,
+        waitForAll: Boolean,
+        strictLength: Boolean,
+        requireSharedArtist: Boolean,
+        driftSec: Int,
+        lengthLater: (suspend () -> Int?)?,
+        checkFileLength: Boolean,
+    ): Attempt {
         var matchOn = target
         for (query in TrackMatcher.queries(target)) {
             val candidates = attempt(source) {
@@ -1138,7 +1224,7 @@ object SourceResolver {
                     request = request,
                     target = target,
                 )
-            } ?: return null
+            } ?: return Attempt.Failed
             // A runtime the queue row never carried, looked up beside the
             // search by the caller and asked for only now that the search has
             // answered — so waiting on it costs the difference, if any, and
@@ -1177,7 +1263,7 @@ object SourceResolver {
                 matches = sameLength
             }
             if (matches.isEmpty()) continue
-            return streamBest(
+            val stream = streamBest(
                 source,
                 matches,
                 matchOn,
@@ -1190,8 +1276,10 @@ object SourceResolver {
                 compareRows = waitForAll,
                 checkFileLength = checkFileLength,
             )
+            // The recording was found, so another name would only find it again.
+            return stream?.let { Attempt.Found(it) } ?: Attempt.Failed
         }
-        return null
+        return Attempt.Missed
     }
 
     /**
