@@ -10,6 +10,7 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import com.music.bitchord.data.DebugLog as Log
 import com.music.bitchord.data.Http
+import com.music.bitchord.data.runCatchingCancellable
 import com.music.bitchord.data.settings.AppSettings
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -60,6 +61,9 @@ object SpotifyToken {
 
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
     private val harvestMutex = Mutex()
+    private val clientTokenMutex = Mutex()
+    private val SP_T_COOKIE_REGEX = Regex("""sp_t=([^;]+)""")
+    private val APP_SERVER_CONFIG_REGEX = Regex("""<script id="appServerConfig" type="text/plain">([^<]+)</script>""")
 
     @Volatile private var appContext: Context? = null
 
@@ -169,39 +173,40 @@ object SpotifyToken {
         val pageUrl = java.util.concurrent.atomic.AtomicReference<String?>(null)
         var webView: WebView? = null
         return try {
-            webView = WebView(context).apply {
-                settings.javaScriptEnabled = true
-                settings.domStorageEnabled = true
-                settings.userAgentString = CANVAS_UA
-                cookieManager.setAcceptThirdPartyCookies(this, true)
-                addJavascriptInterface(TokenBridge(deferred) { pageUrl.get() }, BRIDGE_NAME)
-                webChromeClient = QuietWebChromeClient()
+            runCatchingCancellable {
+                webView = WebView(context).apply {
+                    settings.javaScriptEnabled = true
+                    settings.domStorageEnabled = true
+                    settings.userAgentString = CANVAS_UA
+                    cookieManager.setAcceptThirdPartyCookies(this, true)
+                    addJavascriptInterface(TokenBridge(deferred) { pageUrl.get() }, BRIDGE_NAME)
+                    webChromeClient = QuietWebChromeClient()
 
-                webViewClient = object : WebViewClient() {
-                    override fun shouldOverrideUrlLoading(view: WebView, url: String): Boolean =
-                        !isAllowedSpotifyWebUrl(url)
+                    webViewClient = object : WebViewClient() {
+                        override fun shouldOverrideUrlLoading(view: WebView, url: String): Boolean =
+                            !isAllowedSpotifyWebUrl(url)
 
-                    override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
-                        super.onPageStarted(view, url, favicon)
-                        pageUrl.set(url)
-                        view.evaluateJavascript(HOOK_SCRIPT, null)
+                        override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
+                            super.onPageStarted(view, url, favicon)
+                            pageUrl.set(url)
+                            view.evaluateJavascript(HOOK_SCRIPT, null)
+                        }
+
+                        override fun onPageFinished(view: WebView, url: String?) {
+                            super.onPageFinished(view, url)
+                            pageUrl.set(url)
+                            // Re-assert in case the player navigated client-side
+                            // after the onPageStarted injection ran.
+                            view.evaluateJavascript(HOOK_SCRIPT, null)
+                        }
                     }
-
-                    override fun onPageFinished(view: WebView, url: String?) {
-                        super.onPageFinished(view, url)
-                        pageUrl.set(url)
-                        // Re-assert in case the player navigated client-side
-                        // after the onPageStarted injection ran.
-                        view.evaluateJavascript(HOOK_SCRIPT, null)
-                    }
+                    loadUrl("https://open.spotify.com/")
                 }
-                loadUrl("https://open.spotify.com/")
-            }
 
-            withTimeoutOrNull(HARVEST_TIMEOUT_MS) { deferred.await() }
-        } catch (e: Exception) {
-            Log.w(TAG, "token harvest threw: ${e.message}")
-            null
+                withTimeoutOrNull(HARVEST_TIMEOUT_MS) { deferred.await() }
+            }.onFailure { e ->
+                Log.w(TAG, "token harvest threw: ${e.message}")
+            }.getOrNull()
         } finally {
             runCatching {
                 webView?.removeJavascriptInterface(BRIDGE_NAME)
@@ -293,80 +298,86 @@ object SpotifyToken {
      * endpoint does with that. Requires [accessToken] to have already
      * succeeded once, since the client id it needs comes off that response.
      */
-    @Synchronized
-    fun clientToken(): String? {
+    suspend fun clientToken(): String? {
         val now = System.currentTimeMillis()
         cachedClientToken?.let { if (now < clientTokenExpiresAtMs - 30_000) return it }
 
-        val clientId = cachedClientId
-        if (clientId == null) {
-            Log.w(TAG, "no client id yet (access token not minted); skipping client token")
-            return null
-        }
-        val session = session() ?: return null
+        return clientTokenMutex.withLock {
+            val stillNow = System.currentTimeMillis()
+            cachedClientToken?.let { if (stillNow < clientTokenExpiresAtMs - 30_000) return@withLock it }
 
-        val payload = buildJsonObject {
-            putJsonObject("client_data") {
-                put("client_version", session.clientVersion)
-                put("client_id", clientId)
-                putJsonObject("js_sdk_data") {
-                    put("device_brand", "unknown")
-                    put("device_model", "unknown")
-                    put("os", "android")
-                    put("os_version", android.os.Build.VERSION.RELEASE.orEmpty())
-                    put("device_id", session.deviceId)
-                    put("device_type", "smartphone")
+            val clientId = cachedClientId
+            if (clientId == null) {
+                Log.w(TAG, "no client id yet (access token not minted); skipping client token")
+                return@withLock null
+            }
+            val session = session() ?: return@withLock null
+
+            val payload = buildJsonObject {
+                putJsonObject("client_data") {
+                    put("client_version", session.clientVersion)
+                    put("client_id", clientId)
+                    putJsonObject("js_sdk_data") {
+                        put("device_brand", "unknown")
+                        put("device_model", "unknown")
+                        put("os", "android")
+                        put("os_version", android.os.Build.VERSION.RELEASE.orEmpty())
+                        put("device_id", session.deviceId)
+                        put("device_type", "smartphone")
+                    }
                 }
             }
-        }
 
-        // The ByteArray overload, deliberately: the String overload of
-        // toRequestBody rewrites a charset-less MediaType to
-        // "application/json; charset=utf-8", and clienttoken 400s on that
-        // exact header rather than the bare "application/json" the real web
-        // player sends.
-        val request = Request.Builder()
-            .url("https://clienttoken.spotify.com/v1/clienttoken")
-            .post(payload.toString().toByteArray(Charsets.UTF_8).toRequestBody("application/json".toMediaType()))
-            .header("Accept", "application/json")
-            .header("User-Agent", CANVAS_UA)
-            .build()
+            // The ByteArray overload, deliberately: the String overload of
+            // toRequestBody rewrites a charset-less MediaType to
+            // "application/json; charset=utf-8", and clienttoken 400s on that
+            // exact header rather than the bare "application/json" the real web
+            // player sends.
+            val request = Request.Builder()
+                .url("https://clienttoken.spotify.com/v1/clienttoken")
+                .post(payload.toString().toByteArray(Charsets.UTF_8).toRequestBody("application/json".toMediaType()))
+                .header("Accept", "application/json")
+                .header("User-Agent", CANVAS_UA)
+                .build()
 
-        var lastCode = -1
-        val body = runCatching {
-            Http.client.newCall(request).execute().use { response ->
-                lastCode = response.code
-                if (response.isSuccessful) response.body?.string() else null
+            var lastCode = -1
+            val body = withContext(Dispatchers.IO) {
+                runCatchingCancellable {
+                    Http.client.newCall(request).execute().use { response ->
+                        lastCode = response.code
+                        if (response.isSuccessful) response.body.string() else null
+                    }
+                }.onFailure { Log.w(TAG, "client-token request threw: ${it.message}") }.getOrNull()
             }
-        }.onFailure { Log.w(TAG, "client-token request threw: ${it.message}") }.getOrNull()
-        if (body == null) {
-            Log.w(TAG, "client-token request failed, http $lastCode")
-            return null
-        }
+            if (body == null) {
+                Log.w(TAG, "client-token request failed, http $lastCode")
+                return@withLock null
+            }
 
-        val root = runCatching { json.parseToJsonElement(body).jsonObject }.getOrNull()
-        if (root == null) {
-            Log.w(TAG, "client-token response wasn't JSON")
-            return null
-        }
-        val responseType = root["response_type"]?.jsonPrimitive?.contentOrNull
-        if (responseType != "RESPONSE_GRANTED_TOKEN_RESPONSE") {
-            Log.w(TAG, "client-token request rejected: $responseType")
-            return null
-        }
-        val granted = root["granted_token"]?.jsonObject
-        val token = granted?.get("token")?.jsonPrimitive?.contentOrNull
-        if (token == null) {
-            Log.w(TAG, "client-token response had no granted_token.token")
-            return null
-        }
-        val ttlSeconds = granted["expires_after_seconds"]?.jsonPrimitive?.contentOrNull
-            ?.toLongOrNull() ?: 3600L
+            val root = runCatching { json.parseToJsonElement(body).jsonObject }.getOrNull()
+            if (root == null) {
+                Log.w(TAG, "client-token response wasn't JSON")
+                return@withLock null
+            }
+            val responseType = root["response_type"]?.jsonPrimitive?.contentOrNull
+            if (responseType != "RESPONSE_GRANTED_TOKEN_RESPONSE") {
+                Log.w(TAG, "client-token request rejected: $responseType")
+                return@withLock null
+            }
+            val granted = root["granted_token"]?.jsonObject
+            val token = granted?.get("token")?.jsonPrimitive?.contentOrNull
+            if (token == null) {
+                Log.w(TAG, "client-token response had no granted_token.token")
+                return@withLock null
+            }
+            val ttlSeconds = granted["expires_after_seconds"]?.jsonPrimitive?.contentOrNull
+                ?.toLongOrNull() ?: 3600L
 
-        cachedClientToken = token
-        clientTokenExpiresAtMs = now + ttlSeconds * 1000
-        Log.d(TAG, "minted client token, good for ${ttlSeconds}s")
-        return token
+            cachedClientToken = token
+            clientTokenExpiresAtMs = System.currentTimeMillis() + ttlSeconds * 1000
+            Log.d(TAG, "minted client token, good for ${ttlSeconds}s")
+            token
+        }
     }
 
     /**
@@ -376,29 +387,30 @@ object SpotifyToken {
      * out to every visitor. Fetched once and held for the process: neither
      * changes inside a session.
      */
-    private fun session(): SessionInfo? {
+    private suspend fun session(): SessionInfo? {
         cachedSession?.let { return it }
 
         val request = Request.Builder()
             .url("https://open.spotify.com")
             .header("User-Agent", CANVAS_UA)
             .build()
-        val (html, deviceId) = runCatching {
-            Http.client.newCall(request).execute().use { response ->
-                val body = response.body?.string()
-                val spT = response.headers("Set-Cookie").firstNotNullOfOrNull { header ->
-                    Regex("""sp_t=([^;]+)""").find(header)?.groupValues?.get(1)
+        val (html, deviceId) = withContext(Dispatchers.IO) {
+            runCatchingCancellable {
+                Http.client.newCall(request).execute().use { response ->
+                    val body = response.body.string()
+                    val spT = response.headers("Set-Cookie").firstNotNullOfOrNull { header ->
+                        SP_T_COOKIE_REGEX.find(header)?.groupValues?.get(1)
+                    }
+                    body to spT
                 }
-                body to spT
-            }
-        }.getOrNull() ?: (null to null)
+            }.getOrNull() ?: (null to null)
+        }
         if (html == null) {
             Log.w(TAG, "couldn't load the web player page for session info")
             return null
         }
 
-        val configB64 = Regex("""<script id="appServerConfig" type="text/plain">([^<]+)</script>""")
-            .find(html)?.groupValues?.get(1)
+        val configB64 = APP_SERVER_CONFIG_REGEX.find(html)?.groupValues?.get(1)
         if (configB64 == null) {
             Log.w(TAG, "web player page had no appServerConfig block")
             return null

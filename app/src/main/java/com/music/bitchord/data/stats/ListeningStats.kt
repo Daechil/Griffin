@@ -3,8 +3,11 @@ package com.music.bitchord.data.stats
 import android.content.Context
 import android.util.Log
 import com.music.bitchord.data.model.Song
+import com.music.bitchord.data.runCatchingCancellable
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -80,6 +83,12 @@ object ListeningStats {
     /** Set when [open] has changes not yet on disk. */
     private var dirty = false
 
+    /** Monotonic counter invalidated on rollover/import so stale hydrations are discarded. */
+    private var bucketGeneration = 0L
+
+    /** Set when [flush] arrived while the newly opened bucket was still hydrating from disk. */
+    private var flushRequestedWhileHydrating = false
+
     /**
      * Where every write to this folder happens.
      *
@@ -91,6 +100,12 @@ object ListeningStats {
     private val writer = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val writeLock = Mutex()
 
+    /** In-flight background hydration for [open], guarded by [lock]. */
+    private var hydrateJob: Job? = null
+
+    /** Latest queued disk write job (chained FIFO), guarded by [lock]. */
+    private var lastWriteJob: Job? = null
+
     /**
      * Bumped by every completed write and every import, so [summary] can tell
      * whether the answer it already has is still the answer.
@@ -99,6 +114,7 @@ object ListeningStats {
     private var version = 0L
 
     /** The last summary handed out, and what it was computed from. */
+    @Volatile
     private var cached: Cached? = null
 
     private class Cached(
@@ -115,9 +131,26 @@ object ListeningStats {
         PeerListening.init(context)
         // Opening a month means reading and parsing it, and the first thing to
         // ask for one is the playback sampler — on the main thread, a few
-        // seconds into the first track. Done here instead, it has happened long
-        // before anything is playing.
-        writer.launch { synchronized(lock) { bucketFor(YearMonth.now()) } }
+        // seconds into the first track. Done here instead, off [lock] on IO,
+        // so it never blocks callers waiting on [lock].
+        synchronized(lock) {
+            startHydrateLocked(YearMonth.now().toString())
+        }
+    }
+
+    /** JVM test hook: binds [directory] without Android [Context] and resets in-memory state. */
+    internal fun initDirectoryForTest(dir: File) {
+        synchronized(lock) {
+            directory = dir
+            bucketGeneration++
+            open = null
+            dirty = false
+            flushRequestedWhileHydrating = false
+            hydrateJob = null
+            lastWriteJob = null
+            version++
+            cached = null
+        }
     }
 
     private val ready: Boolean get() = this::directory.isInitialized
@@ -141,7 +174,7 @@ object ListeningStats {
         val at = Instant.ofEpochMilli(now).atZone(ZoneId.systemDefault())
         val dayKey = "${at.year}-${"%02d".format(at.monthValue)}-${"%02d".format(at.dayOfMonth)}"
         synchronized(lock) {
-            val bucket = bucketFor(YearMonth.from(at))
+            val bucket = bucketForLocked(YearMonth.from(at))
             val track = bucket.tracks.getOrPut(song.videoId) {
                 TrackEntry(
                     id = song.videoId,
@@ -249,23 +282,87 @@ object ListeningStats {
      * than re-serialising a month every time a track ticks over.
      */
     fun flush() {
-        pending()?.let { (key, snapshot) -> writer.launch { write(key, snapshot) } }
+        if (!ready) return
+        synchronized(lock) {
+            val bucket = open ?: return
+            if (!dirty) return
+            if (!bucket.hydrated) {
+                flushRequestedWhileHydrating = true
+                return
+            }
+            dirty = false
+            enqueueWriteLocked(bucket.key, bucket.snapshot())
+        }
     }
 
     /** As [flush], for a caller that is about to read back what it wrote. */
-    private suspend fun flushAndAwait() {
-        pending()?.let { (key, snapshot) -> writer.launch { write(key, snapshot) }.join() }
+    internal suspend fun flushAndAwait() {
+        if (!ready) return
+        // Wait for any in-flight hydration before deciding whether to write so
+        // an unhydrated bucket can never clobber existing on-disk history.
+        while (true) {
+            val pendingHydrate = synchronized(lock) { hydrateJob } ?: break
+            pendingHydrate.join()
+        }
+        val job = synchronized(lock) {
+            val bucket = open
+            if (dirty && bucket != null && bucket.hydrated) {
+                dirty = false
+                flushRequestedWhileHydrating = false
+                enqueueWriteLocked(bucket.key, bucket.snapshot())
+            } else {
+                lastWriteJob
+            }
+        }
+        job?.join()
     }
 
-    /** The open month as bytes-to-be, or null when nothing has changed. */
-    private fun pending(): Pair<String, StoredBucket>? {
-        if (!ready) return null
-        return synchronized(lock) {
-            if (!dirty) return null
-            val bucket = open ?: return null
-            dirty = false
-            bucket.key to bucket.snapshot()
+    /**
+     * Enqueues a disk write on [writer] (`Dispatchers.IO`), chained after any
+     * earlier queued write so snapshots always hit disk in FIFO order and
+     * [lastWriteJob] represents completion of every queued write.
+     */
+    private fun enqueueWriteLocked(key: String, snapshot: StoredBucket): Job {
+        val previous = lastWriteJob
+        val job = writer.launch(start = CoroutineStart.LAZY) {
+            previous?.join()
+            write(key, snapshot)
         }
+        lastWriteJob = job
+        job.invokeOnCompletion {
+            synchronized(lock) {
+                if (lastWriteJob === job) lastWriteJob = null
+            }
+        }
+        job.start()
+        return job
+    }
+
+    /**
+     * Fallback for retiring a bucket that rolled over before its initial disk
+     * hydration finished: reads any existing on-disk copy off-lock, merges the
+     * in-memory samples into it, and writes the combined result.
+     */
+    private fun enqueueMergeAndWriteLocked(key: String, partial: StoredBucket): Job {
+        val previous = lastWriteJob
+        val job = writer.launch(start = CoroutineStart.LAZY) {
+            previous?.join()
+            val merged = read(key)?.let { existing ->
+                OpenBucket.of(key, existing, hydrated = true).apply {
+                    mergeFrom(partial)
+                    trimInMemory()
+                }.snapshot()
+            } ?: partial
+            write(key, merged)
+        }
+        lastWriteJob = job
+        job.invokeOnCompletion {
+            synchronized(lock) {
+                if (lastWriteJob === job) lastWriteJob = null
+            }
+        }
+        job.start()
+        return job
     }
 
     /**
@@ -281,7 +378,7 @@ object ListeningStats {
      * month rather than a truncated one.
      */
     private suspend fun write(key: String, snapshot: StoredBucket) = writeLock.withLock {
-        runCatching {
+        runCatchingCancellable {
             directory.mkdirs()
             val file = File(directory, "$key.json")
             val temporary = File(directory, "$key.json.tmp")
@@ -295,21 +392,68 @@ object ListeningStats {
         }.onFailure { Log.w(TAG, "Could not write listening bucket $key", it) }
     }
 
-    /** The bucket for [month], loading or creating it and retiring the last one. */
-    private fun bucketFor(month: YearMonth): OpenBucket {
+    /**
+     * Returns the open bucket for [month] without performing any disk I/O
+     * while holding [lock]. If the month is not yet loaded (cold start or
+     * rollover), an empty in-memory bucket is installed immediately and
+     * hydrated asynchronously on [Dispatchers.IO].
+     */
+    private fun bucketForLocked(month: YearMonth): OpenBucket {
         val key = month.toString()
         open?.takeIf { it.key == key }?.let { return it }
         // The month rolled over mid-session. Whatever the last one still held
         // has to reach disk before it is dropped on the floor.
         open?.let { previous ->
             val stale = previous.snapshot()
-            writer.launch { write(previous.key, stale) }
+            if (previous.hydrated) {
+                enqueueWriteLocked(previous.key, stale)
+            } else {
+                enqueueMergeAndWriteLocked(previous.key, stale)
+            }
         }
-        val loaded = read(key) ?: StoredBucket(month = key)
-        return OpenBucket.of(key, loaded).also {
-            open = it
-            prune()
+        bucketGeneration++
+        flushRequestedWhileHydrating = false
+        val fresh = OpenBucket.of(key, StoredBucket(month = key), hydrated = false)
+        open = fresh
+        startHydrateLocked(key)
+        return fresh
+    }
+
+    /** Loads [key] from disk on [Dispatchers.IO] outside [lock], then merges it into [open]. */
+    private fun startHydrateLocked(key: String): Job {
+        val expectedGen = bucketGeneration
+        val previousWrite = lastWriteJob
+        val job = writer.launch(start = CoroutineStart.LAZY) {
+            previousWrite?.join()
+            val loaded = read(key)
+            synchronized(lock) {
+                if (bucketGeneration != expectedGen) return@synchronized
+                val current = open
+                if (current == null) {
+                    open = OpenBucket.of(key, loaded ?: StoredBucket(month = key), hydrated = true).apply {
+                        trimInMemory()
+                    }
+                } else if (current.key == key && !current.hydrated) {
+                    if (loaded != null) current.mergeFrom(loaded)
+                    current.hydrated = true
+                    current.trimInMemory()
+                    if (flushRequestedWhileHydrating && dirty) {
+                        flushRequestedWhileHydrating = false
+                        dirty = false
+                        enqueueWriteLocked(current.key, current.snapshot())
+                    }
+                }
+            }
+            pruneFilesOnDisk()
         }
+        hydrateJob = job
+        job.invokeOnCompletion {
+            synchronized(lock) {
+                if (hydrateJob === job) hydrateJob = null
+            }
+        }
+        job.start()
+        return job
     }
 
     // ── Reading ─────────────────────────────────────────────────────────────
@@ -508,17 +652,13 @@ object ListeningStats {
      * passing is the first thing out of a full bucket, and it was never going to
      * appear on any page this data exists to draw.
      */
-    private fun prune() {
+    private fun pruneFilesOnDisk() {
         val existing = months()
         if (existing.size > KEEP_MONTHS) {
             existing.take(existing.size - KEEP_MONTHS).forEach {
                 File(directory, "$it.json").delete()
             }
         }
-        val bucket = open ?: return
-        bucket.tracks.trimTo(MAX_TRACKS) { it.ms }
-        bucket.artists.trimTo(MAX_NAMES) { it.ms }
-        bucket.albums.trimTo(MAX_NAMES) { it.ms }
     }
 
     /**
@@ -573,21 +713,25 @@ object ListeningStats {
     fun importAll(buckets: List<StoredBucket>) {
         if (!ready) return
         synchronized(lock) {
+            bucketGeneration++
             open = null
             dirty = false
-            directory.listFiles()?.forEach { it.delete() }
-            directory.mkdirs()
+            flushRequestedWhileHydrating = false
             version++
             cached = null
-            buckets.forEach { bucket ->
-                val key = runCatching { YearMonth.parse(bucket.month).toString() }.getOrNull()
-                    ?: return@forEach
-                runCatching {
-                    File(directory, "$key.json")
-                        .writeText(json.encodeToString(StoredBucket.serializer(), bucket))
-                }.onFailure { Log.w(TAG, "Could not import bucket $key", it) }
-            }
         }
+        directory.listFiles()?.forEach { it.delete() }
+        directory.mkdirs()
+        buckets.forEach { bucket ->
+            val key = runCatching { YearMonth.parse(bucket.month).toString() }.getOrNull()
+                ?: return@forEach
+            runCatching {
+                File(directory, "$key.json")
+                    .writeText(json.encodeToString(StoredBucket.serializer(), bucket))
+            }.onFailure { Log.w(TAG, "Could not import bucket $key", it) }
+        }
+        version++
+        cached = null
     }
 
     // ── Shapes ──────────────────────────────────────────────────────────────
@@ -611,21 +755,70 @@ object ListeningStats {
         val trackDays: MutableMap<String, DayStats> = mutableMapOf(),
         val artistDays: MutableMap<String, DayStats> = mutableMapOf(),
         val albumDays: MutableMap<String, DayStats> = mutableMapOf(),
+        var hydrated: Boolean = true,
     ) {
         fun snapshot() = StoredBucket(
             month = key,
-            tracks = tracks.values.toList(),
-            artists = artists.map { (key, entry) -> entry.copy(key = key) },
-            albums = albums.map { (key, entry) -> entry.copy(key = key) },
+            tracks = tracks.values.map { entry ->
+                entry.copy(days = entry.days.mapValuesTo(mutableMapOf()) { it.value.copy() })
+            },
+            artists = artists.map { (key, entry) ->
+                entry.copy(key = key, days = entry.days.mapValuesTo(mutableMapOf()) { it.value.copy() })
+            },
+            albums = albums.map { (key, entry) ->
+                entry.copy(key = key, days = entry.days.mapValuesTo(mutableMapOf()) { it.value.copy() })
+            },
             hours = hours.toList(),
             days = days.toMap(),
-            trackDays = trackDays.mapValues { it.value },
-            artistDays = artistDays.mapValues { it.value },
-            albumDays = albumDays.mapValues { it.value },
+            trackDays = trackDays.mapValues { it.value.copy() },
+            artistDays = artistDays.mapValues { it.value.copy() },
+            albumDays = albumDays.mapValues { it.value.copy() },
         )
 
+        fun mergeFrom(stored: StoredBucket) {
+            val loaded = of(key, stored, hydrated = true)
+            loaded.tracks.forEach { (id, entry) ->
+                val existing = tracks[id]
+                if (existing == null) tracks[id] = entry else existing.absorb(entry)
+            }
+            loaded.artists.forEach { (k, entry) ->
+                val existing = artists[k]
+                if (existing == null) artists[k] = entry else existing.absorb(entry)
+            }
+            loaded.albums.forEach { (k, entry) ->
+                val existing = albums[k]
+                if (existing == null) albums[k] = entry else existing.absorb(entry)
+            }
+            repeat(24) { hours[it] += loaded.hours[it] }
+            loaded.days.forEach { (day, ms) -> days[day] = (days[day] ?: 0L) + ms }
+            loaded.trackDays.forEach { (d, s) ->
+                trackDays.computeIfAbsent(d) { DayStats() }.also {
+                    it.ms += s.ms
+                    it.plays += s.plays
+                }
+            }
+            loaded.artistDays.forEach { (d, s) ->
+                artistDays.computeIfAbsent(d) { DayStats() }.also {
+                    it.ms += s.ms
+                    it.plays += s.plays
+                }
+            }
+            loaded.albumDays.forEach { (d, s) ->
+                albumDays.computeIfAbsent(d) { DayStats() }.also {
+                    it.ms += s.ms
+                    it.plays += s.plays
+                }
+            }
+        }
+
+        fun trimInMemory() {
+            tracks.trimTo(MAX_TRACKS) { it.ms }
+            artists.trimTo(MAX_NAMES) { it.ms }
+            albums.trimTo(MAX_NAMES) { it.ms }
+        }
+
         companion object {
-            fun of(key: String, stored: StoredBucket) = OpenBucket(
+            fun of(key: String, stored: StoredBucket, hydrated: Boolean = true) = OpenBucket(
                 key = key,
                 tracks = stored.tracks.associateByTo(LinkedHashMap()) { it.id },
                 // Re-keyed on the lead artist, so entries a previous build
@@ -637,9 +830,10 @@ object ListeningStats {
                 albums = stored.albums.mergedBy(LinkedHashMap()) { albumKey(it.id, it.name, it.sub.orEmpty()) },
                 hours = LongArray(24) { stored.hours.getOrElse(it) { 0L } },
                 days = stored.days.toMutableMap(),
-                trackDays = stored.trackDays?.toMutableMap() ?: mutableMapOf(),
-                artistDays = stored.artistDays?.toMutableMap() ?: mutableMapOf(),
-                albumDays = stored.albumDays?.toMutableMap() ?: mutableMapOf(),
+                trackDays = stored.trackDays?.mapValuesTo(mutableMapOf()) { it.value.copy() } ?: mutableMapOf(),
+                artistDays = stored.artistDays?.mapValuesTo(mutableMapOf()) { it.value.copy() } ?: mutableMapOf(),
+                albumDays = stored.albumDays?.mapValuesTo(mutableMapOf()) { it.value.copy() } ?: mutableMapOf(),
+                hydrated = hydrated,
             )
         }
     }

@@ -9,6 +9,8 @@ import com.music.bitchord.BitChordApplication
 import com.music.bitchord.BuildConfig
 import com.music.bitchord.auth.EncryptedPrefs
 import com.music.bitchord.data.DebugLog as Log
+import com.music.bitchord.data.Http
+import com.music.bitchord.data.runCatchingCancellable
 import com.music.bitchord.data.settings.AppSettings
 import io.ktor.client.HttpClient
 import io.ktor.client.call.body
@@ -57,10 +59,12 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.async
 import java.net.URI
 import java.util.UUID
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 
 sealed interface ServerUrlError {
     data object Whitespace : ServerUrlError
@@ -214,6 +218,9 @@ object ListenTogether {
         data class TargetFailedNoParty(val targetError: String) : SwitchPartyResult
     }
 
+    private val HOST_LABEL_REGEX = Regex("^[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?$")
+    private val ABSOLUTE_URL = Regex("""(?:https?|wss?)://[^\s,;)\]}'\"]+""", RegexOption.IGNORE_CASE)
+
     private val json = Json {
         ignoreUnknownKeys = true
         encodeDefaults = true
@@ -222,17 +229,16 @@ object ListenTogether {
 
     private val http = HttpClient(OkHttp) {
         engine {
-            config {
-                // Not the shared [Http.client]: that one is tuned for streaming
-                // media, and its read timeout would take down a socket that is
-                // merely quiet. A party can sit paused for ten minutes and the
-                // connection is not in trouble — the server's own heartbeat and
-                // the ping below are what say whether it is.
-                readTimeout(0, TimeUnit.MILLISECONDS)
-                connectTimeout(15, TimeUnit.SECONDS)
-                pingInterval(20, TimeUnit.SECONDS)
-                retryOnConnectionFailure(true)
-            }
+            // Shares the connection pool, dispatcher and DNS with [Http.transportClient]
+            // (never [Http.client], so WebDAV credentials cannot leak to party servers).
+            // The read timeout is lifted to 0 so a quiet party WebSocket stays open —
+            // the server's own heartbeat and pingInterval below detect dead sockets.
+            preconfigured = Http.transportClient.newBuilder()
+                .readTimeout(0, TimeUnit.MILLISECONDS)
+                .connectTimeout(15, TimeUnit.SECONDS)
+                .pingInterval(20, TimeUnit.SECONDS)
+                .retryOnConnectionFailure(true)
+                .build()
         }
         install(ContentNegotiation) { json(json) }
         // Installed with no defaults so it changes nothing on its own — the
@@ -345,9 +351,8 @@ object ListenTogether {
                 }
                 val labels = rawHost.split('.')
                 if (labels.size < 2) return ServerUrlValidationResult.Invalid(ServerUrlError.InvalidHost)
-                val labelRegex = Regex("^[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?$")
                 for (label in labels) {
-                    if (label.isEmpty() || label.length > 63 || !label.matches(labelRegex)) {
+                    if (label.isEmpty() || label.length > 63 || !label.matches(HOST_LABEL_REGEX)) {
                         return ServerUrlValidationResult.Invalid(ServerUrlError.InvalidHost)
                     }
                 }
@@ -449,12 +454,13 @@ object ListenTogether {
     const val CUSTOM_SERVER_TIMEOUT_MS = 6_000L
     const val DEFAULT_SERVER_TIMEOUT_MS = 30_000L
 
-    private var isScreenActive: Boolean = false
-    private var healthMonitorJob: Job? = null
-    private var lastHealthProbeMs = 0L
+    @Volatile private var isScreenActive: Boolean = false
+    @Volatile private var healthMonitorJob: Job? = null
+    private val lastHealthProbeMs = AtomicLong(0L)
     private val resolutionMutex = Mutex()
     private var activeResolutionJob: Job? = null
     private var resolutionGeneration = 0L
+    private val socketLock = Any()
 
     fun setScreenActive(active: Boolean) {
         isScreenActive = active
@@ -462,7 +468,7 @@ object ListenTogether {
                 screenActive = true,
                 connectionLive = _state.value.connection == Connection.LIVE,
                 inParty = _state.value.code != null,
-                metered = runCatching { AppSettings.meteredConnection.value }.getOrNull(),
+                metered = runCatchingCancellable { AppSettings.meteredConnection.value }.getOrNull(),
             )
         ) {
             refreshServerHealth(showChecking = false)
@@ -503,7 +509,7 @@ object ListenTogether {
                         screenActive = isScreenActive,
                         connectionLive = snapshot.connection == Connection.LIVE,
                         inParty = snapshot.code != null,
-                        metered = runCatching { AppSettings.meteredConnection.value }.getOrNull(),
+                        metered = runCatchingCancellable { AppSettings.meteredConnection.value }.getOrNull(),
                     )
                 ) {
                     refreshServerHealth(showChecking = false)
@@ -584,32 +590,42 @@ object ListenTogether {
 
     fun refreshServerHealth(showChecking: Boolean = false) {
         val now = clock.nowMs()
-        if (!showChecking && now - lastHealthProbeMs < HEALTH_MIN_GAP_MS) return
-        lastHealthProbeMs = now
-        scope.launch {
-            val (job, _) = resolutionMutex.withLock {
-                activeResolutionJob?.cancel()
-                val nextGen = ++resolutionGeneration
-                val newJob = scope.async(start = CoroutineStart.LAZY) {
-                    resolveServerConnectionSerialized(showChecking = showChecking, targetGeneration = nextGen)
-                }
-                activeResolutionJob = newJob
-                Pair(newJob, nextGen)
-            }
-            job.start()
+        if (showChecking) {
+            lastHealthProbeMs.set(now)
+        } else {
+            val prev = lastHealthProbeMs.get()
+            if (now - prev < HEALTH_MIN_GAP_MS) return
+            if (!lastHealthProbeMs.compareAndSet(prev, now)) return
         }
+        scope.launch {
+            scheduleServerResolution(showChecking = showChecking)
+        }
+    }
+
+    private suspend fun scheduleServerResolution(showChecking: Boolean): Deferred<ServerConnectionState> {
+        val job = resolutionMutex.withLock {
+            activeResolutionJob?.cancel()
+            val nextGen = ++resolutionGeneration
+            val newJob = scope.async(start = CoroutineStart.LAZY) {
+                resolveServerConnectionSerialized(showChecking = showChecking, targetGeneration = nextGen)
+            }
+            activeResolutionJob = newJob
+            newJob
+        }
+        job.start()
+        return job
     }
 
     suspend fun probeHealthWithLatency(serverUrl: String, timeoutMs: Long): ProbeResult {
         val raw = resolveHttpBase(serverUrl)
         if (raw.isBlank()) return ProbeResult(isOnline = false, latencyMs = 0L)
         val start = clock.nowMs()
-        val isOnline = runCatching {
+        val isOnline = runCatchingCancellable {
             val response = http.get("$raw/healthz") {
                 timeout { requestTimeoutMillis = timeoutMs }
             }
-            if (!response.status.isSuccess()) return@runCatching false
-            val body = runCatching { response.bodyAsText() }.getOrDefault("")
+            if (!response.status.isSuccess()) return@runCatchingCancellable false
+            val body = runCatchingCancellable { response.bodyAsText() }.getOrDefault("")
             body.contains("\"ok\":true")
         }.getOrElse {
             Log.w(TAG, "health check failed for ${redact(raw)}: ${redact(it.message)}")
@@ -654,7 +670,21 @@ object ListenTogether {
 
     private lateinit var prefs: SharedPreferences
     private lateinit var appContext: Context
+    @Volatile
     private var token: String? = null
+    @Volatile
+    private var cachedSecurePrefs: SharedPreferences? = null
+    private val securePrefsLock = Any()
+
+    /** Lazily opens and caches the encrypted prefs handle; failures are not cached. */
+    private fun securePrefs(): SharedPreferences? {
+        cachedSecurePrefs?.let { return it }
+        return synchronized(securePrefsLock) {
+            cachedSecurePrefs ?: EncryptedPrefs.openSecure(appContext, SECRET_PREFS)?.also {
+                cachedSecurePrefs = it
+            }
+        }
+    }
 
     /**
      * The party token is a bearer credential — presenting it is what rejoins a
@@ -668,7 +698,7 @@ object ListenTogether {
      */
     private fun readStoredToken(): String? {
         val legacy = prefs.getString(KEY_TOKEN, null)
-        val secure = EncryptedPrefs.openSecure(appContext, SECRET_PREFS)
+        val secure = securePrefs()
         if (legacy != null) {
             prefs.edit().remove(KEY_TOKEN).apply()
             secure?.edit()?.putString(KEY_TOKEN, legacy)?.apply()
@@ -678,7 +708,7 @@ object ListenTogether {
     }
 
     private fun writeStoredToken(value: String?) {
-        val secure = EncryptedPrefs.openSecure(appContext, SECRET_PREFS) ?: return
+        val secure = securePrefs() ?: return
         if (value == null) {
             secure.edit().remove(KEY_TOKEN).apply()
         } else if (!secure.edit().putString(KEY_TOKEN, value).commit()) {
@@ -688,6 +718,7 @@ object ListenTogether {
 
     @Volatile
     private var session: DefaultClientWebSocketSession? = null
+    @Volatile
     private var socketJob: Job? = null
 
     fun init(context: Context) {
@@ -715,7 +746,7 @@ object ListenTogether {
 
         val manager = context.getSystemService(ConnectivityManager::class.java)
         if (manager != null) {
-            runCatching {
+            runCatchingCancellable {
                 manager.registerDefaultNetworkCallback(
                     object : ConnectivityManager.NetworkCallback() {
                         override fun onAvailable(network: Network) {
@@ -726,7 +757,7 @@ object ListenTogether {
                                     screenActive = isScreenActive,
                                     connectionLive = snapshot.connection == Connection.LIVE,
                                     inParty = snapshot.code != null,
-                                    metered = runCatching { AppSettings.meteredConnection.value }.getOrNull(),
+                                    metered = runCatchingCancellable { AppSettings.meteredConnection.value }.getOrNull(),
                                 )
                             ) {
                                 refreshServerHealth(showChecking = false)
@@ -758,7 +789,7 @@ object ListenTogether {
     private fun releaseStaleSlotOnServer(serverBase: String, code: String, held: String) {
         if (serverBase.isBlank() || code.isBlank() || held.isBlank()) return
         scope.launch {
-            runCatching {
+            runCatchingCancellable {
                 http.post("$serverBase/api/parties/$code/leave") {
                     header("Authorization", "Bearer $held")
                 }
@@ -782,17 +813,7 @@ object ListenTogether {
         prefs.edit().putString(KEY_SERVER, normalizedUrl).apply()
         _customServer.value = normalizedUrl
 
-        val (job, _) = resolutionMutex.withLock {
-            activeResolutionJob?.cancel()
-            val nextGen = ++resolutionGeneration
-            val newJob = scope.async(start = CoroutineStart.LAZY) {
-                resolveServerConnectionSerialized(showChecking = true, targetGeneration = nextGen)
-            }
-            activeResolutionJob = newJob
-            Pair(newJob, nextGen)
-        }
-        job.start()
-        return job.await()
+        return scheduleServerResolution(showChecking = true).await()
     }
 
     /** Whether this device has an account it can jam as. */
@@ -818,7 +839,7 @@ object ListenTogether {
     suspend fun createParty(nickname: String = nickname(), maxMembers: Int = 5): Result<String> = switchMutex.withLock {
         val primary = effectiveIdleServerBase()
         val primaryNormalized = resolveHttpBase(primary)
-        val attempt = runCatching {
+        val attempt = runCatchingCancellable {
             doCreateOnServer(primaryNormalized, nickname, maxMembers)
         }
 
@@ -831,7 +852,7 @@ object ListenTogether {
         if (normalizeServerBase(primary) != defaultServer && isEligibleForFallback(failure)) {
             Log.w(TAG, "createParty failed on custom server, falling back to default: ${redact(failure.message)}")
             val fallbackNormalized = resolveHttpBase(defaultServer)
-            val fallbackAttempt = runCatching {
+            val fallbackAttempt = runCatchingCancellable {
                 doCreateOnServer(fallbackNormalized, nickname, maxMembers)
             }
             if (fallbackAttempt.isSuccess) {
@@ -891,7 +912,7 @@ object ListenTogether {
      */
     suspend fun joinParty(code: String, nickname: String = nickname()): Result<String> = switchMutex.withLock {
         val targetServer = resolveHttpBase(effectiveIdleServerBase())
-        runCatching {
+        runCatchingCancellable {
             doJoinOnServer(targetServer, code, nickname)
         }.onFailure { failure ->
             Log.w(TAG, "could not enter a party: ${redact(failure.message)}")
@@ -961,115 +982,123 @@ object ListenTogether {
         targetCustomServer: String,
         targetCode: String,
         nickname: String = nickname(),
-    ): SwitchPartyResult = switchMutex.withLock {
-        withContext(Dispatchers.IO) {
-            val normTarget = when (val res = parseAndNormalizeServerUrl(targetCustomServer)) {
-                is ServerUrlValidationResult.Valid -> res.normalizedUrl
-                is ServerUrlValidationResult.Invalid -> return@withContext if (_state.value.inParty) {
-                    SwitchPartyResult.TargetFailedRecovered(_state.value.code.orEmpty(), "Target server address is invalid.")
-                } else {
-                    SwitchPartyResult.TargetFailedNoParty("Target server address is invalid.")
-                }
-            }
-
-            val targetBase = resolveHttpBase(normTarget)
-            if (targetBase.isBlank()) {
-                return@withContext if (_state.value.inParty) {
-                    SwitchPartyResult.TargetFailedRecovered(_state.value.code.orEmpty(), "Target server address is invalid or missing.")
-                } else {
-                    SwitchPartyResult.TargetFailedNoParty("Target server address is invalid or missing.")
-                }
-            }
-
-            val who = identity(nickname, targetBase)
-                ?: return@withContext if (_state.value.inParty) {
-                    SwitchPartyResult.TargetFailedRecovered(_state.value.code.orEmpty(), "Sign in to listen together.")
-                } else {
-                    SwitchPartyResult.TargetFailedNoParty("Sign in to listen together.")
+    ): SwitchPartyResult {
+        val result = switchMutex.withLock {
+            withContext(Dispatchers.IO) {
+                val normTarget = when (val res = parseAndNormalizeServerUrl(targetCustomServer)) {
+                    is ServerUrlValidationResult.Valid -> res.normalizedUrl
+                    is ServerUrlValidationResult.Invalid -> return@withContext if (_state.value.inParty) {
+                        SwitchPartyResult.TargetFailedRecovered(_state.value.code.orEmpty(), "Target server address is invalid.")
+                    } else {
+                        SwitchPartyResult.TargetFailedNoParty("Target server address is invalid.")
+                    }
                 }
 
-            val cleanedTargetCode = targetCode.filter { it.isLetterOrDigit() }.uppercase()
-            if (cleanedTargetCode.length != CODE_LENGTH) {
-                return@withContext if (_state.value.inParty) {
-                    SwitchPartyResult.TargetFailedRecovered(_state.value.code.orEmpty(), "A party code is six letters or digits.")
-                } else {
-                    SwitchPartyResult.TargetFailedNoParty("A party code is six letters or digits.")
-                }
-            }
-
-            if (recentKicks().containsKey(cleanedTargetCode)) {
-                val refusal = "Couldn’t let you in — you’ve recently been kicked out of this party."
-                return@withContext if (_state.value.inParty) {
-                    SwitchPartyResult.TargetFailedRecovered(_state.value.code.orEmpty(), refusal)
-                } else {
-                    SwitchPartyResult.TargetFailedNoParty(refusal)
-                }
-            }
-
-            val oldServerBase = activePartyServerBase ?: resolveHttpBase(_customServer.value)
-            val oldCode = _state.value.code
-            val oldToken = token
-
-            // Step 1: Join Target First while old party stays connected & playing
-            val targetJoinResult = runCatching {
-                post(
-                    "$targetBase/api/parties/$cleanedTargetCode/join",
-                    JoinRequest(who.userId, who.deviceId, who.name, who.avatar),
-                    storedTokenFor(cleanedTargetCode),
-                )
-            }
-
-            val membership = targetJoinResult.getOrElse { failure ->
-                Log.w(TAG, "failed to join target party: ${redact(failure.message)}")
-                val errorMsg = failure.displayMessage()
-                return@withContext if (oldCode != null) {
-                    SwitchPartyResult.TargetFailedRecovered(oldCode, errorMsg)
-                } else {
-                    SwitchPartyResult.TargetFailedNoParty(errorMsg)
-                }
-            }
-
-            // Step 2: Target join succeeded! Commit switch & leave old party inside NonCancellable
-            withContext(NonCancellable) {
-                // Asynchronously release old party slot on old server
-                if (!oldCode.isNullOrBlank() && !oldToken.isNullOrBlank() &&
-                    (oldServerBase != targetBase || !oldCode.equals(membership.code, ignoreCase = true))
-                ) {
-                    releaseStaleSlotOnServer(oldServerBase, oldCode, oldToken)
+                val targetBase = resolveHttpBase(normTarget)
+                if (targetBase.isBlank()) {
+                    return@withContext if (_state.value.inParty) {
+                        SwitchPartyResult.TargetFailedRecovered(_state.value.code.orEmpty(), "Target server address is invalid or missing.")
+                    } else {
+                        SwitchPartyResult.TargetFailedNoParty("Target server address is invalid or missing.")
+                    }
                 }
 
-                // Stop old socket
-                socketJob?.cancel()
-                socketJob = null
-                session = null
+                val who = identity(nickname, targetBase)
+                    ?: return@withContext if (_state.value.inParty) {
+                        SwitchPartyResult.TargetFailedRecovered(_state.value.code.orEmpty(), "Sign in to listen together.")
+                    } else {
+                        SwitchPartyResult.TargetFailedNoParty("Sign in to listen together.")
+                    }
 
-                // Commit active party server authority
-                activePartyServerBase = targetBase
+                val cleanedTargetCode = targetCode.filter { it.isLetterOrDigit() }.uppercase()
+                if (cleanedTargetCode.length != CODE_LENGTH) {
+                    return@withContext if (_state.value.inParty) {
+                        SwitchPartyResult.TargetFailedRecovered(_state.value.code.orEmpty(), "A party code is six letters or digits.")
+                    } else {
+                        SwitchPartyResult.TargetFailedNoParty("A party code is six letters or digits.")
+                    }
+                }
 
-                // Commit new server URL setting
-                setCustomServerUrl(normTarget)
+                if (recentKicks().containsKey(cleanedTargetCode)) {
+                    val refusal = "Couldn’t let you in — you’ve recently been kicked out of this party."
+                    return@withContext if (_state.value.inParty) {
+                        SwitchPartyResult.TargetFailedRecovered(_state.value.code.orEmpty(), refusal)
+                    } else {
+                        SwitchPartyResult.TargetFailedNoParty(refusal)
+                    }
+                }
 
-                // Commit new party session
-                token = membership.token
-                prefs.edit().putString(KEY_CODE, membership.code).apply()
-                writeStoredToken(membership.token)
-                clock.reset()
-                _state.value = State(
-                    code = membership.code,
-                    you = membership.you,
-                    members = membership.party.members,
-                    maxMembers = membership.party.maxMembers,
-                    playback = membership.party.playback,
-                    queue = membership.party.queue,
-                    connection = Connection.CONNECTING,
-                )
+                val oldServerBase = activePartyServerBase ?: resolveHttpBase(_customServer.value)
+                val oldCode = _state.value.code
+                val oldToken = token
+
+                // Step 1: Join Target First while old party stays connected & playing
+                val targetJoinResult = runCatchingCancellable {
+                    post(
+                        "$targetBase/api/parties/$cleanedTargetCode/join",
+                        JoinRequest(who.userId, who.deviceId, who.name, who.avatar),
+                        storedTokenFor(cleanedTargetCode),
+                    )
+                }
+
+                val membership = targetJoinResult.getOrElse { failure ->
+                    Log.w(TAG, "failed to join target party: ${redact(failure.message)}")
+                    val errorMsg = failure.displayMessage()
+                    return@withContext if (oldCode != null) {
+                        SwitchPartyResult.TargetFailedRecovered(oldCode, errorMsg)
+                    } else {
+                        SwitchPartyResult.TargetFailedNoParty(errorMsg)
+                    }
+                }
+
+                // Step 2: Target join succeeded! Commit switch & leave old party inside NonCancellable
+                withContext(NonCancellable) {
+                    // Asynchronously release old party slot on old server
+                    if (!oldCode.isNullOrBlank() && !oldToken.isNullOrBlank() &&
+                        (oldServerBase != targetBase || !oldCode.equals(membership.code, ignoreCase = true))
+                    ) {
+                        releaseStaleSlotOnServer(oldServerBase, oldCode, oldToken)
+                    }
+
+                    // Stop old socket
+                    cancelSocket()
+
+                    // Commit active party server authority
+                    activePartyServerBase = targetBase
+
+                    // Commit new server URL preference immediately; /healthz resolution runs
+                    // asynchronously outside NonCancellable and switchMutex so a slow server
+                    // cannot hold the lock non-cancellably for up to 36s.
+                    prefs.edit().putString(KEY_SERVER, normTarget).apply()
+                    _customServer.value = normTarget
+                    _effectiveIdleServer.value = normTarget.ifBlank { defaultServer }
+
+                    // Commit new party session
+                    token = membership.token
+                    prefs.edit().putString(KEY_CODE, membership.code).apply()
+                    writeStoredToken(membership.token)
+                    clock.reset()
+                    _state.value = State(
+                        code = membership.code,
+                        you = membership.you,
+                        members = membership.party.members,
+                        maxMembers = membership.party.maxMembers,
+                        playback = membership.party.playback,
+                        queue = membership.party.queue,
+                        connection = Connection.CONNECTING,
+                    )
+                }
+
+                // Outside NonCancellable: establish socket connection
+                connect()
+
+                SwitchPartyResult.Success(membership.code)
             }
-
-            // Outside NonCancellable: establish socket connection
-            connect()
-
-            SwitchPartyResult.Success(membership.code)
         }
+        if (result is SwitchPartyResult.Success) {
+            scope.launch { scheduleServerResolution(showChecking = false) }
+        }
+        return result
     }
 
     /** Give up this device's slot. The party carries on without it. */
@@ -1078,9 +1107,7 @@ object ListenTogether {
             val code = _state.value.code
             val held = token
             val currentServer = activePartyServerBase ?: resolveHttpBase(effectiveIdleServerBase())
-            socketJob?.cancel()
-            socketJob = null
-            session = null
+            cancelSocket()
             clock.reset()
             token = null
             activePartyServerBase = null
@@ -1161,7 +1188,7 @@ object ListenTogether {
     private fun send(frame: JsonObject) {
         val live = session ?: return
         scope.launch {
-            runCatching { live.send(Frame.Text(frame.toString())) }
+            runCatchingCancellable { live.send(Frame.Text(frame.toString())) }
                 .onFailure { Log.w(TAG, "control not sent: ${redact(it.message)}") }
         }
     }
@@ -1226,9 +1253,19 @@ object ListenTogether {
 
     // ------------------------------------------------------------- socket --
 
+    private fun cancelSocket() {
+        synchronized(socketLock) {
+            socketJob?.cancel()
+            socketJob = null
+            session = null
+        }
+    }
+
     private fun connect() {
-        socketJob?.cancel()
-        socketJob = scope.launch { runSocketLoop() }
+        synchronized(socketLock) {
+            socketJob?.cancel()
+            socketJob = scope.launch { runSocketLoop() }
+        }
     }
 
     /**
@@ -1312,7 +1349,7 @@ object ListenTogether {
             put("type", "ping")
             put("clientMs", sentAt)
         }
-        runCatching { send(Frame.Text(frame.toString())) }
+        runCatchingCancellable { send(Frame.Text(frame.toString())) }
     }
 
     /**
@@ -1332,20 +1369,20 @@ object ListenTogether {
                 put("positionMs", position)
                 put("isPlaying", _state.value.playback.isPlaying)
             }
-            runCatching { send(Frame.Text(frame.toString())) }
+            runCatchingCancellable { send(Frame.Text(frame.toString())) }
         }
     }
 
     private fun onFrame(text: String) {
         val received = clock.nowMs()
-        val frame = runCatching { json.parseToJsonElement(text).jsonObject }.getOrNull() ?: return
+        val frame = runCatchingCancellable { json.parseToJsonElement(text).jsonObject }.getOrNull() ?: return
         when (frame["type"]?.jsonPrimitive?.content) {
             "welcome" -> {
                 val party = frame["party"]?.let {
-                    runCatching { json.decodeFromJsonElement(PartySnapshot.serializer(), it) }.getOrNull()
+                    runCatchingCancellable { json.decodeFromJsonElement(PartySnapshot.serializer(), it) }.getOrNull()
                 } ?: return
                 val you = frame["you"]?.let {
-                    runCatching { json.decodeFromJsonElement(PartyMember.serializer(), it) }.getOrNull()
+                    runCatchingCancellable { json.decodeFromJsonElement(PartyMember.serializer(), it) }.getOrNull()
                 }
                 _state.update { it.copy(
                     code = party.code,
@@ -1375,7 +1412,7 @@ object ListenTogether {
 
             "state" -> {
                 val playback = frame["playback"]?.let {
-                    runCatching { json.decodeFromJsonElement(PartyPlayback.serializer(), it) }.getOrNull()
+                    runCatchingCancellable { json.decodeFromJsonElement(PartyPlayback.serializer(), it) }.getOrNull()
                 } ?: return
                 // Older than what is already applied, so it says nothing. This
                 // is the guard that keeps two simultaneous controllers from
@@ -1394,7 +1431,7 @@ object ListenTogether {
 
             "queue" -> {
                 val queue = frame["queue"]?.let {
-                    runCatching { json.decodeFromJsonElement(PartyQueue.serializer(), it) }.getOrNull()
+                    runCatchingCancellable { json.decodeFromJsonElement(PartyQueue.serializer(), it) }.getOrNull()
                 } ?: return
                 if (queue.seq < _state.value.queue.seq) return
                 _state.update { it.copy(queue = queue) }
@@ -1402,7 +1439,7 @@ object ListenTogether {
 
             "members" -> {
                 val members = frame["members"]?.let {
-                    runCatching {
+                    runCatchingCancellable {
                         json.decodeFromJsonElement(
                             kotlinx.serialization.builtins.ListSerializer(PartyMember.serializer()),
                             it,
@@ -1540,7 +1577,7 @@ object ListenTogether {
      */
     private fun recentKicks(): Map<String, Long> {
         val raw = prefs.getString(KEY_KICKED, null) ?: return emptyMap()
-        val stored = runCatching {
+        val stored = runCatchingCancellable {
             json.decodeFromString(MapSerializer(String.serializer(), Long.serializer()), raw)
         }.getOrNull() ?: return emptyMap()
         val now = System.currentTimeMillis()
@@ -1624,7 +1661,7 @@ object ListenTogether {
         // store was a Keystore round trip, some of them during composition.
         return synchronized(pseudonymSecretLock) {
             cachedPseudonymSecret ?: run {
-                val secure = EncryptedPrefs.openSecure(appContext, SECRET_PREFS) ?: return@run null
+                val secure = securePrefs() ?: return@run null
                 PartySecretStore(
                     readSecure = { secure.getString(KEY_PSEUDONYM_SECRET, null) },
                     writeSecureVerified = { value ->
@@ -1643,8 +1680,7 @@ object ListenTogether {
     private val pseudonymSecretLock = Any()
 
     private fun recordActivity(entry: PartyActivity) {
-        val next = (listOf(entry) + _activity.value).take(100)
-        _activity.value = next
+        _activity.update { (listOf(entry) + it).take(100) }
     }
 
     /**
@@ -1661,7 +1697,7 @@ object ListenTogether {
         if (cleaned.length != CODE_LENGTH) {
             return Result.failure(PartyException("bad_code", "A party code is six letters or digits."))
         }
-        return runCatching {
+        return runCatchingCancellable {
             refuseIfRecentlyKicked(cleaned)
             val base = resolveHttpBase(server ?: effectiveIdleServerBase())
             if (base.isBlank()) throw PartyException("no_server", "Set the party server address first.")
@@ -1681,7 +1717,7 @@ object ListenTogether {
                 // party that cannot be joined. Without a face to show, the
                 // confirmation is still a confirmation.
                 if (problem.statusCode == 404 && problem.code == "http_404") {
-                    return@runCatching PartyPreview(code = cleaned)
+                    return@runCatchingCancellable PartyPreview(code = cleaned)
                 }
                 throw problem
             }
@@ -1722,8 +1758,8 @@ object ListenTogether {
     }
 
     private suspend fun HttpResponse.toPartyException(): PartyException {
-        val body = runCatching { bodyAsText() }.getOrDefault("")
-        val parsed = runCatching { json.decodeFromString(ApiError.serializer(), body) }.getOrNull()
+        val body = runCatchingCancellable { bodyAsText() }.getOrDefault("")
+        val parsed = runCatchingCancellable { json.decodeFromString(ApiError.serializer(), body) }.getOrNull()
         return PartyException(
             code = parsed?.code.orEmpty().ifBlank { "http_${status.value}" },
             message = parsed?.message?.takeIf { it.isNotBlank() }
@@ -1793,7 +1829,6 @@ object ListenTogether {
 
     private const val UNREACHABLE = "Couldn’t reach the party server."
 
-    private val ABSOLUTE_URL = Regex("""(?:https?|wss?)://[^\s,;)\]}'\"]+""", RegexOption.IGNORE_CASE)
     private const val KEY_CODE = "party_code"
     private const val KEY_TOKEN = "party_token"
     private const val KEY_DEVICE = "device_id"

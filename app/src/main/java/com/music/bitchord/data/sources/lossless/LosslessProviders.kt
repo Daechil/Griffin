@@ -3,6 +3,7 @@ package com.music.bitchord.data.sources.lossless
 import com.music.bitchord.BuildConfig
 import com.music.bitchord.data.Http
 import com.music.bitchord.data.TrackLog
+import com.music.bitchord.data.runCatchingCancellable
 import com.music.bitchord.data.sources.StreamFormat
 import com.music.bitchord.data.sources.lossless.ZarzSession.Companion.urlEncoded
 import kotlinx.coroutines.Dispatchers
@@ -176,7 +177,7 @@ sealed class LosslessProvider(val id: String, val label: String, appVersion: Str
          */
         override suspend fun search(query: String, limit: Int): List<LosslessTrack> {
             val params = "query=${query.urlEncoded()}&limit=$limit&offset=0"
-            val body = runCatching { session.get("/qbz/track/search?$params&app_id=$APP_ID") }
+            val body = runCatchingCancellable { session.get("/qbz/track/search?$params&app_id=$APP_ID") }
                 .onFailure { if (it is VerificationRequired) throw it; TrackLog.w(TAG, "Qobuz: signed search failed: ${it.message}") }
                 .getOrNull()
                 ?: http("https://www.qobuz.com/api.json/0.2/track/search?$params", headers = mapOf("X-App-Id" to WIDGET_APP_ID)).second?.jsonObject

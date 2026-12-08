@@ -1,8 +1,10 @@
 package com.music.bitchord.data.smb
 
+import com.hierynomus.mssmb2.SMBApiException
 import com.hierynomus.smbj.SMBClient
 import com.hierynomus.smbj.SmbConfig
 import com.hierynomus.smbj.auth.AuthenticationContext
+import com.hierynomus.smbj.common.SMBRuntimeException
 import com.hierynomus.smbj.connection.Connection
 import com.hierynomus.smbj.session.Session
 import com.hierynomus.smbj.share.DiskShare
@@ -41,9 +43,24 @@ object SmbConnection {
             block(open())
         } catch (e: IOException) {
             invalidate()
-            block(open())
+            retryWithShare(block)
+        } catch (e: SMBRuntimeException) {
+            invalidate()
+            if (e is SMBApiException) throw e
+            retryWithShare(block)
         }
     }
+
+    private fun <T> retryWithShare(block: (DiskShare) -> T): T =
+        try {
+            block(open())
+        } catch (e: IOException) {
+            invalidate()
+            throw e
+        } catch (e: SMBRuntimeException) {
+            invalidate()
+            throw e
+        }
 
     @Synchronized
     private fun open(): DiskShare {

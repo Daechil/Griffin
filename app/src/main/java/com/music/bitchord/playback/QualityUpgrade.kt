@@ -4,6 +4,7 @@ import android.net.Uri
 import android.util.Log
 import com.music.bitchord.data.TrackLog
 import com.music.bitchord.data.NerdStats
+import com.music.bitchord.data.runCatchingCancellable
 import com.music.bitchord.data.sources.SourceResolver
 import com.music.bitchord.data.sources.SourceStream
 import com.music.bitchord.data.sources.StreamFormat
@@ -476,7 +477,7 @@ object QualityUpgrade {
             // difference was a 189-second cut swapped into a 163-second song,
             // which played for five seconds of silence and was then put back.
             waiting.inFlight?.let { lookup ->
-                val late = runCatching { lookup.await() }.getOrNull()
+                val late = runCatchingCancellable { lookup.await() }.getOrNull()
                 val slack = SourceResolver.upgradeSlackSec()
                 val sameLength = late != null &&
                     SourceResolver.sameRecordingAs(late.durationSec, effectiveDurationSec, slack)

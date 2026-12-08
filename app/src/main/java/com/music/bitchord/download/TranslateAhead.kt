@@ -22,19 +22,25 @@ import com.music.bitchord.data.lyrics.LyricsRepository
 import com.music.bitchord.data.lyrics.LyricsTranslation
 import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.model.durationMillis
+import com.music.bitchord.data.runCatchingCancellable
 import com.music.bitchord.data.settings.AppSettings
 import java.io.File
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
@@ -68,6 +74,7 @@ object TranslateAhead {
     private const val PERIODIC_WORK = "translate_ahead_poll"
     private const val WATCH_WORK = "translate_ahead_watch"
     private const val WATCHES_FILE = "watches.json"
+    private const val PERSIST_DEBOUNCE_MS = 150L
     /** A song's whole lyrics lookup, the second try under its original name included. */
     private const val LYRICS_TIMEOUT_MS = 60_000L
     private const val DURATION_TIMEOUT_MS = 10_000L
@@ -201,8 +208,102 @@ object TranslateAhead {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val working = Mutex()
     private val lock = Any()
+    @Volatile
     private var context: Context? = null
     private val loaded = CompletableDeferred<Unit>()
+
+    /**
+     * Debounces and coalesces rapid state mutations off the caller thread and
+     * outside [lock], serialising disk writes on [ioDispatcher].
+     */
+    internal class CoalescingDiskWriter<T>(
+        private val scope: CoroutineScope,
+        private val debounceMs: Long = PERSIST_DEBOUNCE_MS,
+        private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+        private val write: (T) -> Unit,
+    ) {
+        private val stateLock = Any()
+        private val writeMutex = Mutex()
+        private var hasPending = false
+        private var latest: T? = null
+        private var scheduledJob: kotlinx.coroutines.Job? = null
+
+        fun schedule(value: T) {
+            synchronized(stateLock) {
+                latest = value
+                hasPending = true
+                if (scheduledJob?.isActive != true) {
+                    val job = scope.launch(start = CoroutineStart.LAZY) { drainLoop() }
+                    scheduledJob = job
+                    job.start()
+                }
+            }
+        }
+
+        suspend fun flush() {
+            while (true) {
+                var wrote = false
+                writeMutex.withLock {
+                    val snapshot = takePending()
+                    if (snapshot != null) {
+                        withContext(ioDispatcher) {
+                            runCatchingCancellable { write(snapshot) }
+                        }
+                        wrote = true
+                    }
+                }
+                val stillPending = synchronized(stateLock) { hasPending }
+                if (!stillPending && !wrote) break
+            }
+        }
+
+        private suspend fun drainLoop() {
+            try {
+                while (true) {
+                    if (debounceMs > 0L) {
+                        delay(debounceMs)
+                    }
+                    writeMutex.withLock {
+                        val snapshot = takePending()
+                        if (snapshot != null) {
+                            withContext(ioDispatcher) {
+                                runCatchingCancellable { write(snapshot) }
+                            }
+                        }
+                    }
+                    val continueLoop = synchronized(stateLock) {
+                        if (hasPending) {
+                            true
+                        } else {
+                            scheduledJob = null
+                            false
+                        }
+                    }
+                    if (!continueLoop) return
+                }
+            } catch (cancelled: CancellationException) {
+                synchronized(stateLock) { scheduledJob = null }
+                throw cancelled
+            }
+        }
+
+        @Suppress("UNCHECKED_CAST")
+        private fun takePending(): T? = synchronized(stateLock) {
+            if (!hasPending) return null
+            hasPending = false
+            val value = latest as T
+            latest = null
+            value
+        }
+    }
+
+    private val jobsWriter = CoalescingDiskWriter<Pair<Context, List<Job>>>(scope) { (app, list) ->
+        writeAtomic(app, JOBS_FILE, json.encodeToString(jobsSerializer, list))
+    }
+
+    private val watchesWriter = CoalescingDiskWriter<Pair<Context, List<Watch>>>(scope) { (app, list) ->
+        writeAtomic(app, WATCHES_FILE, json.encodeToString(watchesSerializer, list))
+    }
 
     private val _jobs = MutableStateFlow<List<Job>>(emptyList())
 
@@ -375,6 +476,7 @@ object TranslateAhead {
         }
     }
 
+    @Volatile
     private var lastManualCheck = 0L
 
     /** Waits, at most [timeoutMs], for the jobs on disk to be read, so a question about them right after launch is not answered from an empty list. */
@@ -605,6 +707,9 @@ object TranslateAhead {
                 setWatches(app, _watches.value.map { if (it.browseId == watch.browseId) updated else it })
             }
         } finally {
+            withContext(NonCancellable) {
+                watchesWriter.flush()
+            }
             watching.unlock()
         }
     }
@@ -644,17 +749,7 @@ object TranslateAhead {
     private fun setWatches(app: Context, list: List<Watch>) {
         synchronized(lock) {
             _watches.value = list
-            runCatching {
-                val folder = directory(app)
-                folder.mkdirs()
-                val temporary = File(folder, "$WATCHES_FILE.tmp")
-                temporary.writeText(json.encodeToString(watchesSerializer, list))
-                val destination = File(folder, WATCHES_FILE)
-                if (!temporary.renameTo(destination)) {
-                    temporary.copyTo(destination, overwrite = true)
-                    temporary.delete()
-                }
-            }
+            watchesWriter.schedule(app to list)
         }
     }
 
@@ -722,6 +817,9 @@ object TranslateAhead {
                 }
             }
         } finally {
+            withContext(NonCancellable) {
+                jobsWriter.flush()
+            }
             working.unlock()
             schedulePolling(app)
         }
@@ -1219,17 +1317,21 @@ object TranslateAhead {
             }
             _jobs.value = kept
             if (save) {
-                runCatching {
-                    val folder = directory(app)
-                    folder.mkdirs()
-                    val temporary = File(folder, "$JOBS_FILE.tmp")
-                    temporary.writeText(json.encodeToString(jobsSerializer, kept))
-                    val destination = File(folder, JOBS_FILE)
-                    if (!temporary.renameTo(destination)) {
-                        temporary.copyTo(destination, overwrite = true)
-                        temporary.delete()
-                    }
-                }
+                jobsWriter.schedule(app to kept)
+            }
+        }
+    }
+
+    private fun writeAtomic(app: Context, fileName: String, content: String) {
+        runCatching {
+            val folder = directory(app)
+            folder.mkdirs()
+            val temporary = File(folder, "$fileName.tmp")
+            temporary.writeText(content)
+            val destination = File(folder, fileName)
+            if (!temporary.renameTo(destination)) {
+                temporary.copyTo(destination, overwrite = true)
+                temporary.delete()
             }
         }
     }

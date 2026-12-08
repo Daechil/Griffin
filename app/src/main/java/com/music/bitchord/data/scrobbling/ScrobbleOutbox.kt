@@ -1,6 +1,8 @@
 package com.music.bitchord.data.scrobbling
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -213,55 +215,63 @@ class ScrobbleOutbox(
         var sent = 0
         var dropped = 0
         var retrying = 0
+        var changed = false
 
-        for (event in due) {
-            val outcome =
-                try {
-                    send(event)
-                } catch (cancellation: CancellationException) {
-                    throw cancellation
-                } catch (failure: Throwable) {
-                    ScrobbleDelivery.Transient(failure.message ?: failure::class.java.simpleName)
-                }
-
-            synchronized(lock) {
-                val index = events.indexOfFirst { it.key == event.key }
-                if (index < 0) return@synchronized
-                when (outcome) {
-                    ScrobbleDelivery.Sent -> {
-                        events.removeAt(index)
-                        sent++
+        try {
+            for (event in due) {
+                val outcome =
+                    try {
+                        send(event)
+                    } catch (cancellation: CancellationException) {
+                        throw cancellation
+                    } catch (failure: Throwable) {
+                        ScrobbleDelivery.Transient(failure.message ?: failure::class.java.simpleName)
                     }
 
-                    is ScrobbleDelivery.Permanent -> {
-                        events.removeAt(index)
-                        dropped++
-                    }
+                synchronized(lock) {
+                    val index = events.indexOfFirst { it.key == event.key }
+                    if (index < 0) return@synchronized
+                    when (outcome) {
+                        ScrobbleDelivery.Sent -> {
+                            events.removeAt(index)
+                            sent++
+                            changed = true
+                        }
 
-                    is ScrobbleDelivery.Transient -> {
-                        val attempts = events[index].attempts + 1
-                        if (attempts >= maxAttempts) {
-                            // Out of attempts. Keeping it would grow the queue
-                            // forever on a service that is never coming back.
+                        is ScrobbleDelivery.Permanent -> {
                             events.removeAt(index)
                             dropped++
-                        } else {
-                            events[index] =
-                                events[index].copy(
-                                    attempts = attempts,
-                                    lastError = outcome.reason,
-                                    nextAttemptAtMs =
-                                        clock() + backoffMs(attempts, outcome.retryAfterMs),
-                                )
-                            retrying++
+                            changed = true
+                        }
+
+                        is ScrobbleDelivery.Transient -> {
+                            val attempts = events[index].attempts + 1
+                            if (attempts >= maxAttempts) {
+                                // Out of attempts. Keeping it would grow the queue
+                                // forever on a service that is never coming back.
+                                events.removeAt(index)
+                                dropped++
+                            } else {
+                                events[index] =
+                                    events[index].copy(
+                                        attempts = attempts,
+                                        lastError = outcome.reason,
+                                        nextAttemptAtMs =
+                                            clock() + backoffMs(attempts, outcome.retryAfterMs),
+                                    )
+                                retrying++
+                            }
+                            changed = true
                         }
                     }
                 }
             }
-        }
-
-        if (due.isNotEmpty()) {
-            synchronized(lock) { persistLocked() }
+        } finally {
+            if (changed) {
+                withContext(NonCancellable) {
+                    synchronized(lock) { persistLocked() }
+                }
+            }
         }
 
         return DrainResult(

@@ -2,6 +2,7 @@ package com.music.bitchord.data.backup
 
 import android.content.Context
 import com.music.bitchord.BuildConfig
+import com.music.bitchord.data.runCatchingCancellable
 import com.music.bitchord.data.settings.AppSettings
 import com.music.bitchord.data.settings.SearchHistory
 import com.music.bitchord.data.stats.Backup
@@ -9,13 +10,20 @@ import com.music.bitchord.data.stats.BucketMath
 import com.music.bitchord.data.stats.ListeningStats
 import com.music.bitchord.data.stats.PeerListening
 import com.music.bitchord.data.stats.StoredBucket
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.zip.GZIPInputStream
 import java.util.zip.GZIPOutputStream
 
@@ -130,10 +138,53 @@ object ReplaySync {
     private const val DEVICE_ID = "deviceId"
     private const val MONTH = "month"
     private const val SYNCED_DIR = "listening-synced"
+    private const val MAX_PARALLEL_DOWNLOADS = 4
+
+    private val downloadDispatcher = Dispatchers.IO.limitedParallelism(MAX_PARALLEL_DOWNLOADS)
 
     private val json = Json {
         ignoreUnknownKeys = true
         encodeDefaults = true
+    }
+
+    /**
+     * Distinguishes a genuinely absent remote manifest (not listed, or 404 on
+     * download) from a transient network, auth or parse failure so a failed
+     * check never silently overwrites another device's newer remote state.
+     */
+    internal sealed interface ManifestLookup {
+        data class Found(val manifest: DeviceManifest) : ManifestLookup
+        data object Missing : ManifestLookup
+        data class Failed(val cause: Throwable) : ManifestLookup
+    }
+
+    internal suspend fun resolveOwnManifest(
+        manifestFile: DriveApi.DriveFile?,
+        fetch: suspend (DriveApi.DriveFile) -> DeviceManifest,
+    ): ManifestLookup {
+        if (manifestFile == null) return ManifestLookup.Missing
+        return try {
+            ManifestLookup.Found(fetch(manifestFile))
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: DriveApi.DriveError) {
+            if (error.code == 404) ManifestLookup.Missing else ManifestLookup.Failed(error)
+        } catch (error: Throwable) {
+            ManifestLookup.Failed(error)
+        }
+    }
+
+    internal suspend fun <T, R> mapBoundedParallel(
+        items: List<T>,
+        maxParallelism: Int = MAX_PARALLEL_DOWNLOADS,
+        block: suspend (T) -> R,
+    ): List<R> = coroutineScope {
+        val gate = Semaphore(maxParallelism.coerceAtLeast(1))
+        items.map { item ->
+            async(downloadDispatcher) {
+                gate.withPermit { block(item) }
+            }
+        }.awaitAll()
     }
 
     sealed interface Step {
@@ -155,18 +206,38 @@ object ReplaySync {
     // ---- Listing ------------------------------------------------------------
 
     /** What Drive holds, sorted into devices. */
-    private class Listing(files: List<DriveApi.DriveFile>) {
-        val manifests: Map<String, DriveApi.DriveFile> = files
-            .filter { it.properties[KIND] == KIND_DEVICE }
-            .mapNotNull { file -> file.properties[DEVICE_ID]?.let { it to file } }
-            .toMap()
-
+    internal class Listing private constructor(
+        val manifests: Map<String, DriveApi.DriveFile>,
         /** Device → month → file. */
-        val months: Map<String, Map<String, DriveApi.DriveFile>> = files
-            .filter { it.properties[KIND] == KIND_REPLAY }
-            .groupBy { it.properties[DEVICE_ID].orEmpty() }
-            .filterKeys { it.isNotEmpty() }
-            .mapValues { (_, list) -> list.mapNotNull { f -> f.properties[MONTH]?.let { it to f } }.toMap() }
+        val months: Map<String, Map<String, DriveApi.DriveFile>>,
+    ) {
+        constructor(files: List<DriveApi.DriveFile>) : this(
+            manifests = files
+                .filter { it.properties[KIND] == KIND_DEVICE }
+                .mapNotNull { file -> file.properties[DEVICE_ID]?.let { it to file } }
+                .toMap(),
+            months = files
+                .filter { it.properties[KIND] == KIND_REPLAY }
+                .groupBy { it.properties[DEVICE_ID].orEmpty() }
+                .filterKeys { it.isNotEmpty() }
+                .mapValues { (_, list) -> list.mapNotNull { f -> f.properties[MONTH]?.let { it to f } }.toMap() },
+        )
+
+        /** Applies this device's push results in memory so [sync] avoids a redundant [DriveApi.listAll]. */
+        fun withDeviceUpdate(
+            deviceId: String,
+            manifestFile: DriveApi.DriveFile,
+            uploadedMonths: Map<String, DriveApi.DriveFile>,
+            deletedMonths: Collection<String>,
+        ): Listing {
+            val nextManifests = manifests + (deviceId to manifestFile)
+            val nextDeviceMonths = months[deviceId].orEmpty().toMutableMap().apply {
+                putAll(uploadedMonths)
+                deletedMonths.forEach { remove(it) }
+            }
+            val nextMonths = months + (deviceId to nextDeviceMonths)
+            return Listing(nextManifests, nextMonths)
+        }
     }
 
     private suspend fun readManifest(token: String, file: DriveApi.DriveFile): DeviceManifest =
@@ -178,9 +249,15 @@ object ReplaySync {
         return devicesOf(token, listing)
     }
 
-    private suspend fun devicesOf(token: String, listing: Listing): List<RemoteDevice> =
-        listing.manifests.mapNotNull { (id, file) ->
-            val manifest = runCatching { readManifest(token, file) }.getOrNull() ?: return@mapNotNull null
+    private suspend fun devicesOf(
+        token: String,
+        listing: Listing,
+        knownManifests: Map<String, DeviceManifest> = emptyMap(),
+    ): List<RemoteDevice> =
+        mapBoundedParallel(listing.manifests.entries.toList()) { (id, file) ->
+            val manifest = knownManifests[id]
+                ?: runCatchingCancellable { readManifest(token, file) }.getOrNull()
+                ?: return@mapBoundedParallel null
             val files = listing.months[id].orEmpty()
             RemoteDevice(
                 deviceId = id,
@@ -190,7 +267,7 @@ object ReplaySync {
                 sizeBytes = files.values.sumOf { it.sizeBytes } + file.sizeBytes,
                 manifest = manifest,
             )
-        }.sortedByDescending { it.updatedAt }
+        }.filterNotNull().sortedByDescending { it.updatedAt }
 
     // ---- Sync ---------------------------------------------------------------
 
@@ -216,7 +293,15 @@ object ReplaySync {
         // phone's alone, so it carries on as a device of its own with exactly
         // that — not the whole history, which is now the other phone's.
         val ownManifestFile = listing.manifests[deviceId]
-        val ownManifest = ownManifestFile?.let { runCatching { readManifest(token, it) }.getOrNull() }
+        val ownManifest = when (val lookup = resolveOwnManifest(ownManifestFile) { readManifest(token, it) }) {
+            is ManifestLookup.Found -> lookup.manifest
+            ManifestLookup.Missing -> null
+            is ManifestLookup.Failed -> throw lookup.cause
+        }
+        val knownManifests = LinkedHashMap<String, DeviceManifest>()
+        if (ownManifest != null) {
+            knownManifests[deviceId] = ownManifest
+        }
         if (SyncPlanner.supersededBy(me, ownManifest, ownManifestFile?.modifiedAt)) {
             val unsynced = ListeningStats.exportAll().mapNotNull { month ->
                 val before = synced(context, month.month)
@@ -242,15 +327,17 @@ object ReplaySync {
                 synced = hashes.keys.mapNotNull { m -> syncedHash(context, m)?.let { m to it } }.toMap(),
                 remote = remoteOwn.keys,
             )
+            val uploadedFiles = LinkedHashMap<String, DriveApi.DriveFile>(plan.upload.size)
             plan.upload.forEachIndexed { index, month ->
                 onStep(Step.Uploading(index, plan.upload.size))
-                DriveApi.put(
+                val uploadedFile = DriveApi.put(
                     token = token,
                     name = "replay-$myId-$month.json.gz",
                     bytes = gzip(bytes.getValue(month)),
                     properties = mapOf(KIND to KIND_REPLAY, DEVICE_ID to myId, MONTH to month),
                     existingId = remoteOwn[month]?.id,
                 )
+                uploadedFiles[month] = uploadedFile
                 writeSynced(context, month, bytes.getValue(month))
                 uploaded++
             }
@@ -278,10 +365,11 @@ object ReplaySync {
             )
             // This install now owns the manifest outright.
             me = me.copy(adoptedManifestAt = written.modifiedAt)
-            listing = Listing(DriveApi.listAll(token))
+            knownManifests[myId] = manifest
+            listing = listing.withDeviceUpdate(myId, written, uploadedFiles, plan.delete)
         }
 
-        val devices = devicesOf(token, listing)
+        val devices = devicesOf(token, listing, knownManifests)
         val downloaded = pull(context, token, listing, devices, myId, onStep)
         Report(identity = me, uploaded = uploaded, downloaded = downloaded, devices = devices, forkedTo = forkedTo)
     }
@@ -311,14 +399,21 @@ object ReplaySync {
                 held = held[device.deviceId]?.months.orEmpty(),
             )
             PeerListening.touch(device.deviceId, device.name, device.updatedAt)
-            plan.download.forEachIndexed { index, month ->
-                onStep(Step.Downloading(device.name, index, plan.download.size))
-                val file = files.getValue(month)
-                val bytes = gunzip(DriveApi.download(token, file.id, file.sizeBytes))
-                // Parsed before it is kept: a month this build can't read is
-                // left out rather than breaking the Replay it would be added to.
-                if (runCatching { BucketMath.decode(bytes) }.isSuccess) {
-                    PeerListening.putMonth(device.deviceId, device.name, device.updatedAt, month, bytes, file.md5.orEmpty())
+            if (plan.download.isNotEmpty()) {
+                val total = plan.download.size
+                val completed = AtomicInteger(0)
+                onStep(Step.Downloading(device.name, 0, total))
+                val fetched = mapBoundedParallel(plan.download) { month ->
+                    val file = files.getValue(month)
+                    val bytes = gunzip(DriveApi.download(token, file.id, file.sizeBytes))
+                    // Parsed before it is kept: a month this build can't read is
+                    // left out rather than breaking the Replay it would be added to.
+                    val valid = runCatchingCancellable { BucketMath.decode(bytes) }.isSuccess
+                    onStep(Step.Downloading(device.name, completed.incrementAndGet(), total))
+                    if (valid) Triple(month, bytes, file.md5.orEmpty()) else null
+                }
+                fetched.filterNotNull().forEach { (month, bytes, md5) ->
+                    PeerListening.putMonth(device.deviceId, device.name, device.updatedAt, month, bytes, md5)
                     downloaded++
                     changed = true
                 }
@@ -358,11 +453,19 @@ object ReplaySync {
         val files = listing.months[device.deviceId].orEmpty()
         val months = manifest.months.keys.filter { it in files }.sorted()
 
-        val remote = months.mapIndexed { index, month ->
-            onStep(Step.Downloading(manifest.name, index, months.size))
-            val bytes = gunzip(DriveApi.download(token, files.getValue(month).id))
-            month to BucketMath.decode(bytes)
-        }.toMap()
+        val remote = if (months.isEmpty()) {
+            emptyMap()
+        } else {
+            val total = months.size
+            val completed = AtomicInteger(0)
+            onStep(Step.Downloading(manifest.name, 0, total))
+            mapBoundedParallel(months) { month ->
+                val bytes = gunzip(DriveApi.download(token, files.getValue(month).id))
+                val decoded = BucketMath.decode(bytes)
+                onStep(Step.Downloading(manifest.name, completed.incrementAndGet(), total))
+                month to decoded
+            }.toMap()
+        }
         onStep(Step.Restoring)
 
         val local = if (keepLocal) ListeningStats.exportAll().associateBy { it.month } else emptyMap()
@@ -429,7 +532,7 @@ object ReplaySync {
 
     private fun synced(context: Context, month: String): StoredBucket? =
         File(syncedDir(context), "$month.json").takeIf { it.exists() }
-            ?.let { runCatching { BucketMath.decode(it.readBytes()) }.getOrNull() }
+            ?.let { runCatchingCancellable { BucketMath.decode(it.readBytes()) }.getOrNull() }
 
     private fun syncedHash(context: Context, month: String): String? =
         File(syncedDir(context), "$month.json").takeIf { it.exists() }?.let { BucketMath.hash(it.readBytes()) }

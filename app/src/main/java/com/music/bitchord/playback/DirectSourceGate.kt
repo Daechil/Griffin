@@ -5,6 +5,7 @@ import com.music.bitchord.data.TrackLog
 import com.music.bitchord.data.YtMusicRepository
 import com.music.bitchord.data.listentogether.ListenTogether
 import com.music.bitchord.data.settings.AppSettings
+import com.music.bitchord.data.sources.SourceRegistry
 import com.music.bitchord.data.sources.SourceResolver
 import com.music.bitchord.data.sources.SourceStream
 import com.music.bitchord.data.sources.StreamFormat
@@ -125,8 +126,13 @@ object DirectSourceGate {
     suspend fun awaitOpen(mediaId: String) {
         if (bypass.get() == true || !isActive() || open.value.admits(mediaId)) return
         TrackLog.d(TAG, "holding $mediaId until it is within ${WINDOW_MS / 1000}s of playing", about = mediaId)
-        combine(open, AppSettings.directSourceStream, ListenTogether.state) { state, on, party ->
-            !on || party.inParty || state.admits(mediaId)
+        combine(
+            open,
+            AppSettings.directSourceStream,
+            ListenTogether.state,
+            SourceRegistry.configs,
+        ) { state, on, party, _ ->
+            !on || party.inParty || SourceResolver.directAddons().isEmpty() || state.admits(mediaId)
         }
             .first { it }
         TrackLog.d(TAG, "released $mediaId", about = mediaId)
@@ -179,9 +185,13 @@ object DirectSourceGate {
         try {
             return block()
         } finally {
-            bypass.set(was)
+            if (was == null) bypass.remove() else bypass.set(was)
         }
     }
+
+    /** Test seam: supplies monotonic clock readings for [lookup] deadlines. */
+    @Volatile
+    internal var clockMs: () -> Long = android.os.SystemClock::elapsedRealtime
 
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
 
@@ -203,7 +213,7 @@ object DirectSourceGate {
             work = scope.async(TrackLog.about(videoId), start = CoroutineStart.LAZY) {
                 SourceResolver.directStream(target, lengthOf = { youTubeLength(videoId) })
             },
-            startedAtMs = android.os.SystemClock.elapsedRealtime(),
+            startedAtMs = clockMs(),
         )
         val running = lookups.putIfAbsent(videoId, fresh)
         if (running != null) {
@@ -213,8 +223,18 @@ object DirectSourceGate {
             fresh.work.start()
         }
         val lookup = running ?: fresh
-        val waited = android.os.SystemClock.elapsedRealtime() - lookup.startedAtMs
-        return withTimeoutOrNull(LOOKUP_TIMEOUT_MS - waited) { lookup.work.await() }
+        return awaitLookup(lookup.work, lookup.startedAtMs)
+    }
+
+    internal suspend fun awaitLookup(
+        work: Deferred<SourceStream?>,
+        startedAtMs: Long,
+        timeoutMs: Long = LOOKUP_TIMEOUT_MS,
+    ): SourceStream? {
+        if (work.isCompleted) return work.await()
+        val remaining = timeoutMs - (clockMs() - startedAtMs)
+        if (remaining <= 0L) return if (work.isCompleted) work.await() else null
+        return withTimeoutOrNull(remaining) { work.await() }
     }
 
     /**

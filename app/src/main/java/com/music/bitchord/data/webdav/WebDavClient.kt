@@ -1,7 +1,10 @@
 package com.music.bitchord.data.webdav
 
 import com.music.bitchord.data.Http
+import com.music.bitchord.data.runCatchingCancellable
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType
 import okhttp3.MediaType.Companion.toMediaType
@@ -9,9 +12,6 @@ import okhttp3.Request
 import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import okio.BufferedSink
-import okio.Source
-import okio.buffer
-import okio.source
 import org.w3c.dom.Element
 import java.io.IOException
 import java.io.InputStream
@@ -51,7 +51,7 @@ object WebDavClient {
 
     suspend fun testConnection(url: String, username: String, password: String): Result<Unit> =
         withContext(Dispatchers.IO) {
-            runCatching {
+            runCatchingCancellable {
                 val target = WebDavConfig.normalizeUrl(url)
                 require(WebDavConfig.isConfigured(target)) { "Enter a http(s) server URL" }
                 WebDavConfig.cleartextRefusal(target, cleartextAllowed = com.music.bitchord.data.sources.cleartextPermitted(target))?.let { error(it) }
@@ -79,7 +79,7 @@ object WebDavClient {
         password: String,
         maxFiles: Int = 10_000,
     ): Result<Listing> = withContext(Dispatchers.IO) {
-        runCatching {
+        runCatchingCancellable {
             val root = WebDavConfig.normalizeUrl(baseUrl)
             require(WebDavConfig.isConfigured(root)) { "WebDAV is not configured" }
             WebDavConfig.cleartextRefusal(root, cleartextAllowed = com.music.bitchord.data.sources.cleartextPermitted(root))?.let { error(it) }
@@ -89,6 +89,7 @@ object WebDavClient {
             dirs.add(root)
             val visited = HashSet<String>()
             while (dirs.isNotEmpty() && foundAudio.size < maxFiles) {
+                currentCoroutineContext().ensureActive()
                 val dir = dirs.removeFirst()
                 if (!visited.add(dir.lowercase())) continue
                 val entries = propfind(dir, username, password).getOrThrow()
@@ -141,7 +142,7 @@ object WebDavClient {
      */
     suspend fun exists(fileUrl: String, username: String, password: String): Result<Boolean> =
         withContext(Dispatchers.IO) {
-            runCatching {
+            runCatchingCancellable {
                 val builder = Request.Builder().url(fileUrl).head()
                 WebDavConfig.basicAuthHeader(username, password)?.let { builder.header("Authorization", it) }
                 Http.client.newCall(builder.build()).execute().use { response ->
@@ -183,7 +184,7 @@ object WebDavClient {
         overwrite: Boolean,
         onProgress: ((bytesWritten: Long) -> Unit)? = null,
     ): Result<PutResult> = withContext(Dispatchers.IO) {
-        runCatching {
+        runCatchingCancellable {
             val body = StreamBody(stream, contentLength, mimeType.toMediaType(), onProgress)
             val builder = Request.Builder().url(fileUrl).put(body)
             if (!overwrite) builder.header("If-None-Match", "*")
@@ -205,7 +206,7 @@ object WebDavClient {
      */
     suspend fun ensureCollection(dirUrl: String, username: String, password: String): Result<Unit> =
         withContext(Dispatchers.IO) {
-            runCatching {
+            runCatchingCancellable {
                 val builder = Request.Builder().url(dirUrl).method("MKCOL", null)
                 WebDavConfig.basicAuthHeader(username, password)?.let { builder.header("Authorization", it) }
                 Http.client.newCall(builder.build()).execute().use { response ->
@@ -217,14 +218,14 @@ object WebDavClient {
         }
 
     private fun propfind(dirUrl: String, username: String, password: String): Result<List<Entry>> {
-        return runCatching {
+        return runCatchingCancellable {
             val request = propfindRequest(dirUrl, depth = "1", username, password)
             Http.client.newCall(request).execute().use { response ->
                 if (response.code != 207 && response.code !in 200..299) {
                     throw WebDavException("Listing failed with ${response.code}")
                 }
-                val body = response.body?.string().orEmpty()
-                if (body.isBlank()) return@runCatching emptyList()
+                val body = response.body.string()
+                if (body.isBlank()) return@runCatchingCancellable emptyList()
                 parseMultistatus(body, dirUrl)
             }
         }
@@ -282,7 +283,14 @@ object WebDavClient {
      * every parser; where one is unsupported the rest still apply, and the
      * entity-resolution ones below are the ones that matter.
      */
-    private fun xmlFactory(): DocumentBuilderFactory = DocumentBuilderFactory.newInstance().apply {
+    private val xmlFactoryHolder: ThreadLocal<DocumentBuilderFactory> =
+        object : ThreadLocal<DocumentBuilderFactory>() {
+            override fun initialValue(): DocumentBuilderFactory = createXmlFactory()
+        }
+
+    private fun xmlFactory(): DocumentBuilderFactory = xmlFactoryHolder.get() ?: createXmlFactory()
+
+    private fun createXmlFactory(): DocumentBuilderFactory = DocumentBuilderFactory.newInstance().apply {
         isNamespaceAware = true
         isXIncludeAware = false
         isExpandEntityReferences = false
@@ -370,7 +378,9 @@ object WebDavClient {
 
     class WebDavException(message: String) : Exception(message)
 
-    private class StreamBody(
+    private const val UPLOAD_BUFFER_SIZE = 64 * 1024
+
+    internal class StreamBody(
         private val stream: InputStream,
         private val length: Long,
         private val mime: MediaType?,
@@ -381,17 +391,17 @@ object WebDavClient {
 
         override fun writeTo(sink: BufferedSink) {
             var written = 0L
+            val buffer = ByteArray(UPLOAD_BUFFER_SIZE)
             stream.use { input ->
-                val source: Source = input.source()
-                source.buffer().use { buffered ->
-                    var read: Long
-                    while (buffered.read(sink.buffer, 8192).also { read = it } != -1L) {
-                        written += read
-                        sink.flush()
-                        onProgress?.invoke(written)
-                    }
+                while (true) {
+                    val read = input.read(buffer)
+                    if (read == -1) break
+                    sink.write(buffer, 0, read)
+                    written += read
+                    onProgress?.invoke(written)
                 }
             }
+            sink.flush()
             if (length >= 0 && written != length) {
                 throw IOException("Short upload: wrote $written of $length bytes")
             }

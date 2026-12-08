@@ -136,6 +136,9 @@ object SourceRegistry {
     /** Every configured source, enabled or not. */
     val configs = MutableStateFlow<List<SourceConfig>>(emptyList())
 
+    /** Serializes config read-modify-write mutations and [publishLocked]. */
+    private val lock = Any()
+
     /**
      * Built instances, keyed by config id, rebuilt whenever [configs] changes.
      *
@@ -143,21 +146,25 @@ object SourceRegistry {
      * state — a module whose index has already been fetched — keeps it across
      * tracks instead of re-probing on every resolve.
      */
+    @Volatile
     private var instances: Map<String, MusicSource> = emptyMap()
 
     fun init(context: Context) {
         // Same repair and degradation as AuthStore; see EncryptedPrefs.
-        prefs = EncryptedPrefs.open(context, "bitchord_sources", "bitchord_sources_plain")
-
-        val stored = prefs.getString(KEY_SOURCES, null)?.let(::decodeStored) ?: emptyList()
-        val after = sourcesForInit(stored)
-
-        publish(after, persist = false)
-        if (after != stored) {
-            prefs.edit()
-                .putString(KEY_SOURCES, json.encodeToString(ListSerializer(SourceConfig.serializer()), after))
-                .apply()
+        val opened = EncryptedPrefs.open(context, "bitchord_sources", "bitchord_sources_plain")
+        val evicted = synchronized(lock) {
+            prefs = opened
+            val stored = opened.getString(KEY_SOURCES, null)?.let(::decodeStored) ?: emptyList()
+            val after = sourcesForInit(stored)
+            val dropped = publishLocked(after, persist = false)
+            if (after != stored) {
+                opened.edit()
+                    .putString(KEY_SOURCES, json.encodeToString(ListSerializer(SourceConfig.serializer()), after))
+                    .apply()
+            }
+            dropped
         }
+        evicted.forEach { it.release() }
     }
 
     /** Built-in seeding and one-time source migrations, kept pure for tests. */
@@ -269,34 +276,38 @@ object SourceRegistry {
         qualityOptions: List<AddonQualityOption>,
         bitchordAuth: Boolean,
     ) {
-        val current = config(configId) ?: return
-        if (current.allowDownloads == allowDownloads &&
-            current.checkValidLossless == checkValidLossless &&
-            current.qualityOptions == qualityOptions &&
-            current.bitchordAuth == bitchordAuth
-        ) {
-            return
+        val evicted = synchronized(lock) {
+            val currentList = configs.value
+            val current = currentList.firstOrNull { it.id == configId } ?: return
+            if (current.allowDownloads == allowDownloads &&
+                current.checkValidLossless == checkValidLossless &&
+                current.qualityOptions == qualityOptions &&
+                current.bitchordAuth == bitchordAuth
+            ) {
+                return
+            }
+            TrackLog.d(
+                TAG,
+                "${current.displayName}: manifest now says allowDownloads=$allowDownloads " +
+                    "checkValidLossless=$checkValidLossless qualityOptions=${qualityOptions.map { it.value }} " +
+                    "bitchordAuth=$bitchordAuth",
+            )
+            publishLocked(
+                currentList.map {
+                    if (it.id == configId) {
+                        it.copy(
+                            allowDownloads = allowDownloads,
+                            checkValidLossless = checkValidLossless,
+                            qualityOptions = qualityOptions,
+                            bitchordAuth = bitchordAuth,
+                        )
+                    } else {
+                        it
+                    }
+                },
+            )
         }
-        TrackLog.d(
-            TAG,
-            "${current.displayName}: manifest now says allowDownloads=$allowDownloads " +
-                "checkValidLossless=$checkValidLossless qualityOptions=${qualityOptions.map { it.value }} " +
-                "bitchordAuth=$bitchordAuth",
-        )
-        publish(
-            configs.value.map {
-                if (it.id == configId) {
-                    it.copy(
-                        allowDownloads = allowDownloads,
-                        checkValidLossless = checkValidLossless,
-                        qualityOptions = qualityOptions,
-                        bitchordAuth = bitchordAuth,
-                    )
-                } else {
-                    it
-                }
-            },
-        )
+        evicted.forEach { it.release() }
     }
 
     /**
@@ -305,10 +316,14 @@ object SourceRegistry {
      * it was: there is nothing new to replace it with.
      */
     fun markAddonOutdated(configId: String) {
-        val current = config(configId) ?: return
-        if (current.bitchordAuth == false) return
-        TrackLog.d(TAG, "${current.displayName}: no usable manifest, so it can't declare bitchordAuth")
-        publish(configs.value.map { if (it.id == configId) it.copy(bitchordAuth = false) else it })
+        val evicted = synchronized(lock) {
+            val currentList = configs.value
+            val current = currentList.firstOrNull { it.id == configId } ?: return
+            if (current.bitchordAuth == false) return
+            TrackLog.d(TAG, "${current.displayName}: no usable manifest, so it can't declare bitchordAuth")
+            publishLocked(currentList.map { if (it.id == configId) it.copy(bitchordAuth = false) else it })
+        }
+        evicted.forEach { it.release() }
     }
 
     /** The common eligibility gate used by playback and download source walks. */
@@ -370,12 +385,19 @@ object SourceRegistry {
 
     // ── Editing ─────────────────────────────────────────────────────────
 
-    fun add(config: SourceConfig) = publish(configs.value + config.tidied())
+    fun add(config: SourceConfig) {
+        val tidied = config.tidied()
+        val evicted = synchronized(lock) { publishLocked(configs.value + tidied) }
+        evicted.forEach { it.release() }
+    }
 
-    fun update(config: SourceConfig) =
-        config.tidied().let { tidied ->
-            publish(configs.value.map { if (it.id == tidied.id) tidied else it })
+    fun update(config: SourceConfig) {
+        val tidied = config.tidied()
+        val evicted = synchronized(lock) {
+            publishLocked(configs.value.map { if (it.id == tidied.id) tidied else it })
         }
+        evicted.forEach { it.release() }
+    }
 
     /**
      * The config as it should be stored, rather than as it was typed.
@@ -392,9 +414,13 @@ object SourceRegistry {
         if (kind == SourceKind.ADDON) copy(baseUrl = AddonClient.normalizeBase(baseUrl)) else this
 
     fun remove(configId: String) {
-        val target = config(configId) ?: return
-        if (target.kind in BUILT_IN_KINDS) return
-        publish(configs.value.filterNot { it.id == configId })
+        val evicted = synchronized(lock) {
+            val current = configs.value
+            val target = current.firstOrNull { it.id == configId } ?: return
+            if (target.kind in BUILT_IN_KINDS) return
+            publishLocked(current.filterNot { it.id == configId })
+        }
+        evicted.forEach { it.release() }
     }
 
     /**
@@ -409,8 +435,12 @@ object SourceRegistry {
      * see [SourcesScreen][com.music.bitchord.ui.screens.SourcesScreen].
      */
     fun setEnabled(configId: String, enabled: Boolean) {
-        if (!enabled && config(configId)?.kind == SourceKind.YOUTUBE) return
-        publish(configs.value.map { if (it.id == configId) it.copy(enabled = enabled) else it })
+        val evicted = synchronized(lock) {
+            val current = configs.value
+            if (!enabled && current.firstOrNull { it.id == configId }?.kind == SourceKind.YOUTUBE) return
+            publishLocked(current.map { if (it.id == configId) it.copy(enabled = enabled) else it })
+        }
+        evicted.forEach { it.release() }
     }
 
     /**
@@ -430,26 +460,32 @@ object SourceRegistry {
      * its rank is decided by its kind and is not the user's to set.
      */
     fun reorderAddons(orderedIds: List<String>) {
-        val addons = configs.value.filter { it.kind.isUserAdded }
-        if (addons.size < 2) return
-        val byId = addons.associateBy { it.id }
-        val moved = orderedIds.mapNotNull(byId::get)
-        val missed = addons.filterNot { config -> moved.any { it.id == config.id } }
-        val reordered = moved + missed
-        if (reordered.map { it.id } == addons.map { it.id }) return
-        publish(reordered + configs.value.filterNot { it.kind.isUserAdded })
+        val evicted = synchronized(lock) {
+            val current = configs.value
+            val addons = current.filter { it.kind.isUserAdded }
+            if (addons.size < 2) return
+            val byId = addons.associateBy { it.id }
+            val moved = orderedIds.mapNotNull(byId::get)
+            val missed = addons.filterNot { config -> moved.any { it.id == config.id } }
+            val reordered = moved + missed
+            if (reordered.map { it.id } == addons.map { it.id }) return
+            publishLocked(reordered + current.filterNot { it.kind.isUserAdded })
+        }
+        evicted.forEach { it.release() }
     }
 
-    private fun publish(next: List<SourceConfig>, persist: Boolean = true) {
-        configs.value = next
+    /** Must be called while holding [lock]. Returns evicted [AddonSource] instances to release outside [lock]. */
+    private fun publishLocked(next: List<SourceConfig>, persist: Boolean = true): List<AddonSource> {
         // Rebuilt against the previous map so that an untouched source keeps
         // the instance it already had, rather than being replaced by an
         // identical-but-cold one every time an unrelated row is toggled.
         val previous = instances
-        instances = next.associate { config ->
+        val nextInstances = next.associate { config ->
             val existing = previous[config.id]?.takeIf { it.configuredBy(config) }
             config.id to (existing ?: build(config))
         }
+        instances = nextInstances
+        configs.value = next
         // Whatever the rebuild above left behind, told so. An addon that was
         // edited or removed is holding a manifest, a set of search answers and
         // a handful of stream URLs that all describe the server it used to
@@ -457,14 +493,15 @@ object SourceRegistry {
         // anything still references the source. Serving one of those afterwards
         // would be answering a question about the old address with the new one
         // selected.
-        previous.values.filterNot { it in instances.values }
+        val kept = nextInstances.values
+        val evicted = previous.values.filterNot { it in kept }
             .filterIsInstance<AddonSource>()
-            .forEach { it.release() }
         if (persist && ::prefs.isInitialized) {
             prefs.edit()
                 .putString(KEY_SOURCES, json.encodeToString(ListSerializer(SourceConfig.serializer()), next))
                 .apply()
         }
+        return evicted
     }
 
     /**
@@ -568,7 +605,14 @@ object SourceRegistry {
      * old address, which is precisely the state the user is in the middle of
      * correcting.
      */
-    suspend fun probeCandidate(config: SourceConfig): SourceHealth = build(config).health()
+    suspend fun probeCandidate(config: SourceConfig): SourceHealth {
+        val source = build(config)
+        return try {
+            source.health()
+        } finally {
+            if (source is AddonSource) source.release()
+        }
+    }
 
     private fun build(config: SourceConfig): MusicSource = when (config.kind) {
         SourceKind.ADDON -> AddonSource(config)

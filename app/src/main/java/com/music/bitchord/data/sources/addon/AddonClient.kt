@@ -2,13 +2,14 @@ package com.music.bitchord.data.sources.addon
 
 import com.music.bitchord.data.Http
 import com.music.bitchord.data.TrackLog
+import com.music.bitchord.data.runCatchingCancellable
 import com.music.bitchord.data.settings.AppSettings
 import com.music.bitchord.data.sources.DeviceCodecs
 import com.music.bitchord.data.sources.module.SharedCalls
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -357,9 +358,8 @@ class AddonClient(
     }
 
     private suspend inline fun <reified T> fetch(url: String): Result<T> =
-        runCatching { json.decodeFromString<T>(body(url)) }
+        runCatchingCancellable { json.decodeFromString<T>(body(url)) }
             .onFailure { failure ->
-                if (failure is CancellationException) throw failure
                 // A miss is not worth a line. Everything else is: this is the
                 // only place that knows why an addon didn't answer.
                 if (failure !is AddonNotFound) {
@@ -421,7 +421,7 @@ class AddonClient(
                         ?.takeIf { it.trimStart().startsWith("BitChord", ignoreCase = true) }
                     when {
                         response.isSuccessful ->
-                            return@withContext response.body?.string()?.takeIf { it.isNotBlank() }
+                            return@withContext response.body.string().takeIf { it.isNotBlank() }
                                 ?: throw AddonException("Empty response")
                         authChallenge != null -> {
                             if (!authAllowed) {
@@ -482,8 +482,7 @@ class AddonClient(
      * will let this phone in (an unlocked bootloader, a revoked keybox).
      */
     suspend fun checkAuth(): Result<Unit> =
-        runCatching { authHeaders(baseUrl, rejectedToken = null); Unit }
-            .onFailure { if (it is CancellationException) throw it }
+        runCatchingCancellable { authHeaders(baseUrl, rejectedToken = null); Unit }
 
     /** How long to wait after a 429, from the header when it sent one. */
     private fun retryAfterMs(header: String?, attempt: Int): Long {
@@ -504,6 +503,7 @@ class AddonClient(
         manifests.clear()
         searches.clear()
         streams.clear()
+        calls.cancel()
         quietUntilMs = 0L
         authRequired = false
     }

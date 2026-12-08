@@ -5,6 +5,7 @@ import com.hierynomus.msfscc.FileAttributes
 import com.hierynomus.mssmb2.SMB2CreateDisposition
 import com.hierynomus.mssmb2.SMB2ShareAccess
 import com.hierynomus.smbj.share.DiskShare
+import com.music.bitchord.data.runCatchingCancellable
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.util.EnumSet
@@ -34,7 +35,7 @@ object SmbClient {
         username: String,
         password: String,
     ): Result<Unit> = withContext(Dispatchers.IO) {
-        runCatching {
+        runCatchingCancellable {
             require(SmbConfig.isConfigured(host, share)) { "Enter a server and a share" }
             SmbAuth.update(host, share, basePath, username, password)
             SmbConnection.withShare { diskShare ->
@@ -44,7 +45,7 @@ object SmbClient {
     }
 
     suspend fun listLibrary(maxFiles: Int = 10_000): Result<Listing> = withContext(Dispatchers.IO) {
-        runCatching {
+        runCatchingCancellable {
             require(SmbAuth.isConfigured()) { "SMB is not configured" }
             val audio = ArrayList<Entry>()
             val images = ArrayList<Entry>()

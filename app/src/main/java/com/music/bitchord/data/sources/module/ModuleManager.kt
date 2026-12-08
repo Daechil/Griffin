@@ -2,21 +2,17 @@ package com.music.bitchord.data.sources.module
 
 import android.util.Log
 import com.music.bitchord.data.TrackLog
+import com.music.bitchord.data.runCatchingCancellable
 import com.music.bitchord.data.sources.readBounded
 import com.music.bitchord.data.Http
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.put
-import kotlinx.serialization.json.putJsonObject
 import okhttp3.Request
 
 /**
@@ -136,14 +132,13 @@ class ModuleManager {
                 }
 
                 TrackLog.d(TAG, "▶ fetchIndex(${redactModuleUrl(sourceUrl)})")
-                runCatching {
+                runCatchingCancellable {
                     val request = Request.Builder().url(sourceUrl).build()
                     Http.transportClient.newCall(request).execute().use { resp ->
                         if (!resp.isSuccessful) {
                             throw Exception("HTTP ${resp.code} from ${redactModuleUrl(sourceUrl)}")
                         }
-                        val body = resp.body?.string()
-                            ?: throw Exception("Empty body from ${redactModuleUrl(sourceUrl)}")
+                        val body = resp.body.string()
                         val modules = ModuleIndex.parseModules(json, body)
                         TrackLog.d(TAG, "  Parsed ${modules.size} modules")
                         modules
@@ -212,7 +207,7 @@ class ModuleManager {
         }
 
         TrackLog.d(TAG, "▶ loadModule(${module.id}) download=${module.download}")
-        runCatching {
+        runCatchingCancellable {
             val downloadUrl = if (module.download.startsWith("http")) {
                 module.download
             } else {
@@ -235,8 +230,7 @@ class ModuleManager {
                 if (!resp.isSuccessful) {
                     throw Exception("HTTP ${resp.code} downloading module ${module.id}")
                 }
-                val body = resp.body ?: throw Exception("Empty body for module ${module.id}")
-                val bytes = body.byteStream().use { readBounded(it, ModuleSandboxPolicy.MAX_MODULE_BYTES) }
+                val bytes = resp.body.byteStream().use { readBounded(it, ModuleSandboxPolicy.MAX_MODULE_BYTES) }
                 bytes.toString(Charsets.UTF_8)
             }
             val baseUrl = downloadUrl.substringBeforeLast("/")
@@ -278,7 +272,7 @@ class ModuleManager {
     ): Result<ModuleSearchResponse> = withContext(Dispatchers.IO) {
         val contextArg = contextArg(settings)
         TrackLog.d(TAG, "▶ searchTracks() module=${loaded.module.id} query=\"$query\" limit=$limit")
-        runCatching {
+        runCatchingCancellable {
             val result = QuickJsExecutor.callExport(
                 moduleId = loaded.module.id,
                 functionName = "searchTracks",
@@ -287,7 +281,7 @@ class ModuleManager {
             json.decodeFromString<ModuleSearchResponse>(result).also {
                 TrackLog.d(TAG, "  ✓ Parsed ${it.tracks.size} tracks (total=${it.total})")
             }
-        }.onCancellation().onFailure {
+        }.onFailure {
             TrackLog.e(TAG, "  ✗ searchTracks FAILED for ${loaded.module.id} query='$query': ${it.message}", it)
         }
     }
@@ -324,7 +318,7 @@ class ModuleManager {
     ): Result<ModuleStreamResponse> = withContext(Dispatchers.IO) {
         val contextArg = contextArg(settings)
         TrackLog.d(TAG, "▶ getStreamUrl() module=${loaded.module.id} trackId=$trackId quality=$quality")
-        runCatching {
+        runCatchingCancellable {
             val result = QuickJsExecutor.callExport(
                 moduleId = loaded.module.id,
                 functionName = "getTrackStreamUrl",
@@ -333,27 +327,9 @@ class ModuleManager {
             json.decodeFromString<ModuleStreamResponse>(result).also {
                 TrackLog.d(TAG, "  ✓ streamUrl=${it.streamUrl?.take(100) ?: "<none>"} quality=${it.track?.audioQuality}")
             }
-        }.onCancellation().onFailure {
+        }.onFailure {
             TrackLog.e(TAG, "  ✗ getStreamUrl FAILED for ${loaded.module.id} trackId=$trackId: ${it.message}", it)
         }
-    }
-
-    // ── Failure handling ──────────────────────────────────────────────────
-
-    /**
-     * Re-throws a cancellation that [runCatching] caught.
-     *
-     * `runCatching` catches `Throwable`, which includes the
-     * `CancellationException` a coroutine is cancelled with — so a caller
-     * giving up on a lookup came back through here as a *module failure*,
-     * logged with a stack trace as though somebody's server had misbehaved.
-     * It sent debugging in the wrong direction more than once: a lookup
-     * abandoned 66ms short of its answer reads identically to one the server
-     * refused. Worse, it lets the rest of the block carry on doing work for a
-     * coroutine that is already dead.
-     */
-    private fun <T> Result<T>.onCancellation(): Result<T> = also {
-        (exceptionOrNull() as? CancellationException)?.let { throw it }
     }
 
     // ── Context ───────────────────────────────────────────────────────────
@@ -395,6 +371,7 @@ class ModuleManager {
         loads.clear()
         searches.clear()
         streams.clear()
+        calls.cancel()
         QuickJsExecutor.unloadAll()
     }
 

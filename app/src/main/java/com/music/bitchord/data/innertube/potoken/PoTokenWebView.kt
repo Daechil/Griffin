@@ -9,9 +9,9 @@ import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.annotation.MainThread
-import androidx.collection.ArrayMap
 import com.music.bitchord.data.Http
 import com.music.bitchord.BuildConfig
+import kotlinx.coroutines.CancellableContinuation
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.Dispatchers
@@ -29,7 +29,6 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import com.music.bitchord.data.TrackLog
 import java.time.Instant
 import java.time.temporal.ChronoUnit
-import java.util.Collections
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.Continuation
 import kotlin.coroutines.resume
@@ -59,8 +58,7 @@ class PoTokenWebView private constructor(
     @Volatile
     override var isDead: Boolean = false
         private set
-    private val poTokenContinuations =
-        Collections.synchronizedMap(ArrayMap<String, Continuation<String>>())
+    private val poTokenContinuations = ContinuationRegistry<String>()
     // Makes each generatePoToken call's continuation key unique (see generatePoToken).
     private val requestCounter = java.util.concurrent.atomic.AtomicLong()
     private val exceptionHandler = CoroutineExceptionHandler { _, t ->
@@ -80,17 +78,17 @@ class PoTokenWebView private constructor(
         webView.addJavascriptInterface(this, JS_INTERFACE)
 
         webView.webChromeClient = object : QuietWebChromeClient() {
-            override fun onConsoleMessage(m: ConsoleMessage): Boolean {
-                val msg = m.message()
+            override fun onConsoleMessage(consoleMessage: ConsoleMessage): Boolean {
+                val msg = consoleMessage.message()
                 // Log all console messages for debugging
-                when (m.messageLevel()) {
+                when (consoleMessage.messageLevel()) {
                     ConsoleMessage.MessageLevel.ERROR -> TrackLog.e(TAG, "JS: $msg")
                     ConsoleMessage.MessageLevel.WARNING -> TrackLog.w(TAG, "JS: $msg")
                     else -> TrackLog.d(TAG, "JS: $msg")
                 }
 
                 if (msg.contains("Uncaught")) {
-                    val fmt = "\"$msg\", source: ${m.sourceId()} (${m.lineNumber()})"
+                    val fmt = "\"$msg\", source: ${consoleMessage.sourceId()} (${consoleMessage.lineNumber()})"
                     if (initResumed.get()) {
                         // Post-init: our static HTML already executed fine, so an uncaught error
                         // here comes from Google's remotely-served botguard/minter JS — transient,
@@ -286,7 +284,7 @@ class PoTokenWebView private constructor(
         return withContext(Dispatchers.Main) {
             suspendCancellableCoroutine { cont ->
                 TrackLog.d(TAG, "PO-token generation requested")
-                addPoTokenEmitter(requestKey, cont)
+                poTokenContinuations.registerCancellable(requestKey, cont)
                 // The IIFE keeps requestKey/u8Identifier lexically captured per call: bare globals
                 // here would let a concurrent call reassign them before this call's promise
                 // resolves, delivering this token to the other call's continuation.
@@ -349,18 +347,40 @@ class PoTokenWebView private constructor(
     //endregion
 
     //region Handling multiple emitters
-    private fun addPoTokenEmitter(identifier: String, continuation: Continuation<String>) {
-        poTokenContinuations[identifier] = continuation
-    }
-
     private fun popPoTokenContinuation(identifier: String): Continuation<String>? {
-        return poTokenContinuations.remove(identifier)
+        return poTokenContinuations.pop(identifier)
     }
 
     private fun popAllPoTokenContinuations(): Map<String, Continuation<String>> {
-        val result = poTokenContinuations.toMap()
-        poTokenContinuations.clear()
-        return result
+        return poTokenContinuations.popAll()
+    }
+
+    internal class ContinuationRegistry<T> {
+        private val map = HashMap<String, Continuation<T>>()
+
+        fun put(key: String, continuation: Continuation<T>) {
+            synchronized(map) {
+                map[key] = continuation
+            }
+        }
+
+        fun registerCancellable(key: String, continuation: CancellableContinuation<T>) {
+            put(key, continuation)
+            continuation.invokeOnCancellation { pop(key) }
+        }
+
+        fun pop(key: String): Continuation<T>? = synchronized(map) {
+            map.remove(key)
+        }
+
+        fun popAll(): Map<String, Continuation<T>> = synchronized(map) {
+            if (map.isEmpty()) return emptyMap()
+            val snapshot = HashMap(map)
+            map.clear()
+            snapshot
+        }
+
+        fun size(): Int = synchronized(map) { map.size }
     }
     //endregion
 
@@ -385,7 +405,7 @@ class PoTokenWebView private constructor(
             // otherwise strand its connection).
             val (httpCode, body) = withContext(Dispatchers.IO) {
                 httpClient.newCall(requestBuilder.build()).execute().use { response ->
-                    response.code to if (response.code == 200) response.body?.string() else null
+                    response.code to if (response.code == 200) response.body.string() else null
                 }
             }
             // Treat an empty 200 body as a failure too: handleResponseBody would otherwise pass
@@ -453,7 +473,7 @@ class PoTokenWebView private constructor(
         // A live renderer mints a poToken in well under a second.
         private const val GENERATE_TIMEOUT_MS = 15_000L
 
-        private val httpClient: OkHttpClient get() = Http.client
+        internal val httpClient: OkHttpClient get() = Http.transportClient
 
         suspend fun getNewPoTokenGenerator(context: Context): PoTokenWebView {
             var created: PoTokenWebView? = null

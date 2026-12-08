@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
 import com.music.bitchord.data.model.Song
+import com.music.bitchord.data.runCatchingCancellable
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -104,7 +105,7 @@ object WebDavUploads {
             set(song.videoId, TrackState.Queued)
             val remaining = queue.size - index - 1
             WebDavUploadNotifications.postProgress(appContext, song, 1, remaining, null)
-            runCatching {
+            runCatchingCancellable {
                 uploadOne(appContext, song, root, username, password, taken, remaining) { req ->
                     standing?.let { return@uploadOne it }
                     _conflict.value = req
@@ -162,7 +163,62 @@ object WebDavUploads {
         }
     }
 
-    private data class Sendable(val source: UploadSource, val discard: () -> Unit)
+    internal data class Sendable(val source: UploadSource, val discard: () -> Unit)
+
+    internal fun directSendable(source: UploadSource): Sendable =
+        Sendable(source) { runCatching { source.stream.close() } }
+
+    internal inline fun stageToTempFile(
+        cacheDir: File,
+        original: UploadSource,
+        embed: (File) -> Unit,
+    ): File? {
+        val tmp = runCatchingCancellable {
+            File.createTempFile("webdav-upload", ".tmp", cacheDir)
+        }.getOrNull() ?: run {
+            runCatching { original.stream.close() }
+            return null
+        }
+        return runCatchingCancellable {
+            try {
+                original.stream.use { input -> tmp.outputStream().use { input.copyTo(it) } }
+                embed(tmp)
+                tmp
+            } catch (t: Throwable) {
+                runCatching { original.stream.close() }
+                runCatching { tmp.delete() }
+                throw t
+            }
+        }.getOrNull()
+    }
+
+    internal class ProgressThrottle(
+        private val minIntervalMs: Long = PROGRESS_EMIT_INTERVAL_MS,
+        private val minDelta: Float = PROGRESS_EMIT_MIN_DELTA,
+    ) {
+        private var lastEmitMs = Long.MIN_VALUE
+        private var lastFraction = -1f
+
+        fun shouldEmit(fraction: Float, nowMs: Long): Boolean {
+            val clamped = fraction.coerceIn(0f, 1f)
+            if (clamped >= 1f && lastFraction < 1f) {
+                lastEmitMs = nowMs
+                lastFraction = clamped
+                return true
+            }
+            val elapsedEnough = lastEmitMs == Long.MIN_VALUE || (nowMs - lastEmitMs) >= minIntervalMs
+            val changedEnough = lastFraction < 0f || kotlin.math.abs(clamped - lastFraction) >= minDelta
+            if (elapsedEnough || changedEnough) {
+                lastEmitMs = nowMs
+                lastFraction = clamped
+                return true
+            }
+            return false
+        }
+    }
+
+    private const val PROGRESS_EMIT_INTERVAL_MS = 100L
+    private const val PROGRESS_EMIT_MIN_DELTA = 0.01f
 
     /**
      * What actually goes up the wire: the file itself, or — when it is one of
@@ -179,35 +235,42 @@ object WebDavUploads {
      * because a missing cover must never fail an upload.
      */
     private suspend fun prepareUpload(context: Context, song: Song, ext: String): Sendable {
-        val direct = { source: UploadSource -> Sendable(source) {} }
         val original = openSource(context, song) ?: throw WebDavException("Could not read this file")
-        if (!com.music.bitchord.download.MediaTagger.carriesTags(ext)) return direct(original)
-        if (hasEmbeddedPicture(context, song)) return direct(original)
-        if (com.music.bitchord.download.Downloads.verifiedSavedUri(song.videoId) == null) return direct(original)
-        val artwork = runCatching {
-            com.music.bitchord.download.MediaTagger.artworkFor(context, song)
-        }.getOrNull() ?: return direct(original)
-        // Staging consumes the original stream, so a failure here re-opens
-        // rather than re-sending a spent one.
-        val staged = runCatching {
-            val tmp = File.createTempFile("webdav-upload", ".tmp", context.cacheDir)
-            original.stream.use { input -> tmp.outputStream().use { input.copyTo(it) } }
-            com.music.bitchord.download.MediaTagger.embed(
-                context,
-                Uri.fromFile(tmp),
-                song,
-                ext,
-                artwork = artwork,
-            )
-            tmp
-        }.getOrNull() ?: return direct(openSource(context, song) ?: throw WebDavException("Could not read this file"))
+        val staged: File? = try {
+            if (!com.music.bitchord.download.MediaTagger.carriesTags(ext)) return directSendable(original)
+            if (hasEmbeddedPicture(context, song)) return directSendable(original)
+            if (com.music.bitchord.download.Downloads.verifiedSavedUri(song.videoId) == null) return directSendable(original)
+            val artwork = runCatchingCancellable {
+                com.music.bitchord.download.MediaTagger.artworkFor(context, song)
+            }.getOrNull() ?: return directSendable(original)
+            // Staging consumes the original stream, so a failure here re-opens
+            // rather than re-sending a spent one.
+            stageToTempFile(context.cacheDir, original) { tmp ->
+                com.music.bitchord.download.MediaTagger.embed(
+                    context,
+                    Uri.fromFile(tmp),
+                    song,
+                    ext,
+                    artwork = artwork,
+                )
+            }
+        } catch (t: Throwable) {
+            runCatching { original.stream.close() }
+            throw t
+        }
+        if (staged == null) {
+            return directSendable(openSource(context, song) ?: throw WebDavException("Could not read this file"))
+        }
         val stream = runCatching { staged.inputStream() }.getOrNull()
-            ?: run { staged.delete(); return direct(openSource(context, song) ?: throw WebDavException("Could not read this file")) }
+            ?: run {
+                runCatching { staged.delete() }
+                return directSendable(openSource(context, song) ?: throw WebDavException("Could not read this file"))
+            }
         return Sendable(
             UploadSource(stream, staged.length().takeIf { it > 0 } ?: -1),
         ) {
             runCatching { stream.close() }
-            staged.delete()
+            runCatching { staged.delete() }
         }
     }
 
@@ -270,6 +333,7 @@ object WebDavUploads {
         // The shade coalesces anything faster anyway, and a notification per
         // 8KB segment is just binder spam — one post per percentage point.
         var lastPostedPercent = -1
+        val progressThrottle = ProgressThrottle()
         when (
             WebDavClient.putFile(
                 fileUrl = target,
@@ -282,7 +346,10 @@ object WebDavUploads {
                 onProgress = { written ->
                     if (length <= 0) return@putFile
                     val fraction = (written.toFloat() / length).coerceIn(0f, 1f)
-                    set(song.videoId, TrackState.Running(fraction))
+                    val nowMs = System.nanoTime() / 1_000_000L
+                    if (progressThrottle.shouldEmit(fraction, nowMs)) {
+                        set(song.videoId, TrackState.Running(fraction))
+                    }
                     val percent = (fraction * 100).toInt()
                     if (percent != lastPostedPercent) {
                         lastPostedPercent = percent
@@ -299,7 +366,7 @@ object WebDavUploads {
         }
     }
 
-    private data class UploadSource(val stream: InputStream, val length: Long)
+    internal data class UploadSource(val stream: InputStream, val length: Long)
 
     private fun openSource(context: Context, song: Song): UploadSource? {
         val uri = song.localUri?.let { runCatching { Uri.parse(it) }.getOrNull() } ?: return null

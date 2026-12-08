@@ -2,6 +2,7 @@ package com.music.bitchord.data.canvas
 
 import com.music.bitchord.data.DebugLog as Log
 import com.music.bitchord.data.Http
+import com.music.bitchord.data.runCatchingCancellable
 import com.music.bitchord.data.settings.AppSettings
 import com.google.protobuf.CodedInputStream
 import com.google.protobuf.CodedOutputStream
@@ -114,7 +115,7 @@ object SpotifyCanvas {
      * the same way [firstTrackUri] trusts an album's own track listing rather
      * than re-checking it.
      */
-    private fun searchViaPathfinder(title: String, artist: String, album: String?, token: String): TrackHit? {
+    private suspend fun searchViaPathfinder(title: String, artist: String, album: String?, token: String): TrackHit? {
         if (disabled()) return null
         val clientToken = SpotifyToken.clientToken()
         if (clientToken == null) {
@@ -179,7 +180,7 @@ object SpotifyCanvas {
         return TrackHit(uri, title, artist, album)
     }
 
-    private fun searchViaRest(title: String, artist: String, album: String?, token: String): TrackHit? {
+    private suspend fun searchViaRest(title: String, artist: String, album: String?, token: String): TrackHit? {
         if (disabled()) return null
         val query = listOfNotNull(title, artist, album).joinToString(" ")
         val url = SEARCH_URL.toHttpUrl().newBuilder()
@@ -272,7 +273,7 @@ object SpotifyCanvas {
         return null
     }
 
-    private fun firstTrackUri(albumId: String, token: String): String? {
+    private suspend fun firstTrackUri(albumId: String, token: String): String? {
         if (disabled()) return null
         val url = "$ALBUM_TRACKS_URL/$albumId/tracks".toHttpUrl().newBuilder()
             .addQueryParameter("limit", "1")
@@ -295,7 +296,7 @@ object SpotifyCanvas {
      * minting one succeeds; omitted otherwise rather than failing the call,
      * since some of these endpoints still answer without it.
      */
-    private fun authHeaders(token: String): Map<String, String> {
+    private suspend fun authHeaders(token: String): Map<String, String> {
         val headers = mutableMapOf("Authorization" to "Bearer $token", "User-Agent" to CANVAS_UA)
         if (!disabled()) SpotifyToken.clientToken()?.let { headers["Client-Token"] = it }
         return headers
@@ -321,7 +322,7 @@ object SpotifyCanvas {
      * older `canvaz-cache` endpoint only when that query fails outright (not
      * when it answers that there's no canvas — that answer is final).
      */
-    private fun fetchCanvasUrl(trackUri: String, token: String): String? =
+    private suspend fun fetchCanvasUrl(trackUri: String, token: String): String? =
         when (val answer = fetchCanvasViaPathfinder(trackUri, token)) {
             is SpotifyCanvasQuery.Answer.Found -> {
                 Log.d(TAG, "pathfinder canvas (${answer.type ?: "no type"}) for $trackUri")
@@ -339,22 +340,23 @@ object SpotifyCanvas {
             }
         }
 
-    private fun fetchCanvasViaPathfinder(trackUri: String, token: String, isRetry: Boolean = false): SpotifyCanvasQuery.Answer {
+    private suspend fun fetchCanvasViaPathfinder(trackUri: String, token: String, isRetry: Boolean = false): SpotifyCanvasQuery.Answer {
         if (disabled()) return SpotifyCanvasQuery.Answer.Failed("Spotify Canvas disabled")
         val hash = queryHashes.canvasHash(forceRefresh = isRetry)
         if (disabled()) return SpotifyCanvasQuery.Answer.Failed("Spotify Canvas disabled")
+        val headers = authHeaders(token)
         val request = Request.Builder()
             .url(SpotifyCanvasQuery.ENDPOINT)
             .post(SpotifyCanvasQuery.requestBody(trackUri, hash).toRequestBody("application/json".toMediaType()))
-            .apply { authHeaders(token).forEach { (name, value) -> header(name, value) } }
+            .apply { headers.forEach { (name, value) -> header(name, value) } }
             .header("App-platform", "WebPlayer")
             .header("Accept", "application/json")
             .header("Accept-Language", "en")
             .build()
         if (disabled()) return SpotifyCanvasQuery.Answer.Failed("Spotify Canvas disabled")
-        val (code, body) = runCatching {
+        val (code, body) = runCatchingCancellable {
             Http.client.newCall(request).execute().use { response ->
-                response.code to if (response.isSuccessful) response.body?.string() else null
+                response.code to if (response.isSuccessful) response.body.string() else null
             }
         }.getOrElse { return SpotifyCanvasQuery.Answer.Failed("request threw: ${it.message}") }
         if (disabled()) return SpotifyCanvasQuery.Answer.Failed("Spotify Canvas disabled")
@@ -372,26 +374,27 @@ object SpotifyCanvas {
 
     private data class CanvasHit(val id: String?, val url: String, val trackUri: String?)
 
-    private fun fetchCanvasViaCanvaz(trackUri: String, token: String): String? {
+    private suspend fun fetchCanvasViaCanvaz(trackUri: String, token: String): String? {
         if (disabled()) return null
         val requestBody = encodeCanvasRequest(trackUri)
             .toRequestBody("application/protobuf".toMediaType())
+        val headers = authHeaders(token)
         val request = Request.Builder()
             .url(CANVAS_URL)
             .post(requestBody)
-            .apply { authHeaders(token).forEach { (name, value) -> header(name, value) } }
+            .apply { headers.forEach { (name, value) -> header(name, value) } }
             .header("Accept", "application/protobuf")
             .header("Accept-Language", "en")
             .header("User-Agent", SPOTIFY_APP_UA)
             .build()
 
         if (disabled()) return null
-        val bytes = runCatching {
+        val bytes = runCatchingCancellable {
             Http.client.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) {
                     Log.w(TAG, "canvaz-cache http ${response.code} for $trackUri")
                 }
-                if (response.isSuccessful) response.body?.bytes() else null
+                if (response.isSuccessful) response.body.bytes() else null
             }
         }.onFailure { Log.w(TAG, "canvaz-cache request threw: ${it.message}") }.getOrNull() ?: return null
 

@@ -3,6 +3,7 @@ package com.music.bitchord.data.stats
 import android.content.Context
 import android.net.Uri
 import com.music.bitchord.BuildConfig
+import com.music.bitchord.data.runCatchingCancellable
 import com.music.bitchord.data.settings.AppSettings
 import com.music.bitchord.data.settings.SearchHistory
 import kotlinx.coroutines.Dispatchers
@@ -69,7 +70,7 @@ object Backup {
      * document and nothing else, which is the correct amount.
      */
     suspend fun exportTo(context: Context, target: Uri): Result<Int> = withContext(Dispatchers.IO) {
-        runCatching {
+        runCatchingCancellable {
             context.contentResolver.openOutputStream(target, "wt")
                 ?.use { writeTo(it, pretty = true) }
                 ?: error("Couldn't open that file for writing")
@@ -111,7 +112,7 @@ object Backup {
      * mixed together with nothing to say which came from where.
      */
     suspend fun importFrom(context: Context, source: Uri): Result<Summary> = withContext(Dispatchers.IO) {
-        runCatching {
+        runCatchingCancellable {
             context.contentResolver.openInputStream(source)
                 ?.use { readFrom(it) }
                 ?: error("Couldn't open that file")
@@ -125,7 +126,7 @@ object Backup {
      */
     @OptIn(ExperimentalSerializationApi::class)
     suspend fun readFrom(input: InputStream): Summary = withContext(Dispatchers.IO) {
-        val file = runCatching { json.decodeFromStream(BackupFile.serializer(), input) }
+        val file = runCatchingCancellable { json.decodeFromStream(BackupFile.serializer(), input) }
             .getOrElse { error("That doesn't look like a Griffin backup") }
         require(file.app == APP_TAG) { "That backup is from another app" }
         require(file.version <= SCHEMA_VERSION) {

@@ -23,11 +23,24 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.music.bitchord.R
 import com.music.bitchord.data.TrackLog
+import com.music.bitchord.data.runCatchingCancellable
 import com.music.bitchord.data.sources.LosslessAutoVerify
 import com.music.bitchord.data.sources.lossless.LosslessProvider
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
+
+/**
+ * Ensures at most one terminal outcome wins for a silent verification attempt:
+ * either an automatic grant callback or the timeout fallback to the manual dialog.
+ */
+internal class SilentVerifyGate {
+    private val settled = AtomicBoolean(false)
+
+    fun tryClaimGrant(): Boolean = settled.compareAndSet(false, true)
+
+    fun tryClaimManualFallback(): Boolean = settled.compareAndSet(false, true)
+}
 
 /** How long the check may try without a person before it is shown. */
 private const val SILENT_MS = 12_000L
@@ -114,7 +127,7 @@ private fun SilentLosslessVerify(provider: LosslessProvider, onDone: () -> Unit,
     }
 
     LaunchedEffect(provider, tries) {
-        runCatching { provider.session.verificationUrl() }
+        runCatchingCancellable { provider.session.verificationUrl() }
             .onSuccess {
                 if (it.isNotEmpty()) {
                     url = it
@@ -125,7 +138,6 @@ private fun SilentLosslessVerify(provider: LosslessProvider, onDone: () -> Unit,
                 }
             }
             .onFailure {
-                if (it is CancellationException) throw it
                 TrackLog.d(TAG, "Auto verify ${provider.label}: bootstrap failed")
                 toastVerifyFailed(context, provider, it.message)
                 onDone()
@@ -137,8 +149,10 @@ private fun SilentLosslessVerify(provider: LosslessProvider, onDone: () -> Unit,
         LaunchedEffect(Unit) { onNeedsPerson(current) }
         return
     }
+    val gate = remember(current, tries) { SilentVerifyGate() }
     DisposableEffect(current, tries) {
         val view = UnseenWebView(context).loadVerification(current) { grant ->
+            if (!gate.tryClaimGrant()) return@loadVerification
             TrackLog.d(TAG, "Auto verify ${provider.label}: passed without a person")
             exchanging = true
             scope.exchangeGrant(context, provider, grant, onDone)
@@ -149,7 +163,7 @@ private fun SilentLosslessVerify(provider: LosslessProvider, onDone: () -> Unit,
     }
     LaunchedEffect(current, tries) {
         delay(SILENT_MS)
-        if (!exchanging && !stopped) {
+        if (!stopped && gate.tryClaimManualFallback()) {
             TrackLog.d(TAG, "Auto verify ${provider.label}: needs a person")
             onNeedsPerson(current)
         }

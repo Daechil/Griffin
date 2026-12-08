@@ -9,7 +9,10 @@ import com.music.bitchord.auth.EncryptedPrefs
 import com.music.bitchord.data.Http
 import com.music.bitchord.data.TrackLog
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -79,6 +82,9 @@ object AddonAuth {
 
     private val json = Json { ignoreUnknownKeys = true; explicitNulls = false }
     private val mutex = Mutex()
+    private val stateLock = Any()
+    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var generation = 0L
 
     private class Session(val token: String, val expiresAtMs: Long, val alias: String) {
         val tokenHash: String = b64url(MessageDigest.getInstance("SHA-256").digest(token.toByteArray()))
@@ -97,6 +103,7 @@ object AddonAuth {
      * credential for this phone's owner, not data to restore elsewhere.
      */
     @Volatile private var testerPrefs: SharedPreferences? = null
+    @Volatile private var cachedTesterCode: String? = null
     @Volatile private var session: Session? = null
     @Volatile private var refusal: Refusal? = null
     @Volatile private var clockOffsetMs = 0L
@@ -122,15 +129,22 @@ object AddonAuth {
         // the plain name instead, EncryptedPrefs moves them in, verifies the
         // copy, deletes the plain file, and still falls back to that same file
         // on a device whose Keystore is unusable.
-        testerPrefs = EncryptedPrefs.open(context, "bitchord_tester_secure", "bitchord_tester")
+        val t = EncryptedPrefs.open(context, "bitchord_tester_secure", "bitchord_tester")
         val p = EncryptedPrefs.open(context, "bitchord_addon_auth_secure", "bitchord_addon_auth")
-        prefs = p
+        val savedTesterCode = t.getString(TESTER_KEY, null)?.ifEmpty { null }
         val token = p.getString("token", null)
         val alias = p.getString("alias", null)
         val expiresAt = p.getLong("expiresAt", 0L)
-        clockOffsetMs = p.getLong("clockOffset", 0L)
-        if (token != null && alias != null && expiresAt > System.currentTimeMillis()) {
-            session = Session(token, expiresAt, alias)
+        val offset = p.getLong("clockOffset", 0L)
+        synchronized(stateLock) {
+            testerPrefs = t
+            prefs = p
+            cachedTesterCode = savedTesterCode
+            clockOffsetMs = offset
+            if (token != null && alias != null && expiresAt > System.currentTimeMillis()) {
+                session = Session(token, expiresAt, alias)
+            }
+            generation++
         }
     }
 
@@ -184,7 +198,7 @@ object AddonAuth {
      * for display: the hidden field in the app-language dialog only replaces
      * or removes it.
      */
-    fun hasTesterCode(): Boolean = !testerPrefs?.getString(TESTER_KEY, null).isNullOrEmpty()
+    fun hasTesterCode(): Boolean = !(cachedTesterCode ?: testerPrefs?.getString(TESTER_KEY, null)).isNullOrEmpty()
 
     /**
      * Saves (or with blank, removes) the tester code sent with each
@@ -197,9 +211,27 @@ object AddonAuth {
      */
     fun setTesterCode(raw: String?) {
         val code = normalizeTesterCode(raw)
-        testerPrefs?.edit()?.apply { if (code.isEmpty()) remove(TESTER_KEY) else putString(TESTER_KEY, code) }?.apply()
-        refusal = null
-        session?.let(::drop)
+        val (gen, oldSession) = synchronized(stateLock) {
+            val nextGen = ++generation
+            cachedTesterCode = code.ifEmpty { null }
+            refusal = null
+            val previous = session
+            session = null
+            proofs.clear()
+            nextGen to previous
+        }
+        ioScope.launch {
+            mutex.withLock {
+                val stillCurrent = synchronized(stateLock) { generation == gen }
+                if (stillCurrent) {
+                    testerPrefs?.edit()?.apply {
+                        if (code.isEmpty()) remove(TESTER_KEY) else putString(TESTER_KEY, code)
+                    }?.apply()
+                    prefs?.edit()?.clear()?.apply()
+                }
+                oldSession?.let { deleteKey(it.alias) }
+            }
+        }
         TrackLog.i(TAG, "addon auth: tester code ${if (code.isEmpty()) "removed" else "saved"}")
     }
 
@@ -224,42 +256,71 @@ object AddonAuth {
     private suspend fun session(rejectedToken: String?): Session {
         usable(session, rejectedToken)?.let { return it }
         return mutex.withLock {
-            usable(session, rejectedToken)?.let { return@withLock it }
-            refusal?.takeIf { it.untilMs > System.currentTimeMillis() }?.raise()
-            val fresh = try {
-                attest()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: AttestRefused) {
-                TrackLog.w(TAG, "addon auth: ${e.message}")
-                Refusal(e.message ?: "Verification refused", System.currentTimeMillis() + e.backoffMs, transient = false)
-                    .also { refusal = it }.raise()
-            } catch (e: Exception) {
-                val message = "Couldn't reach BitChord's addon verification service"
-                TrackLog.w(TAG, "addon auth: $message", e)
-                Refusal(message, System.currentTimeMillis() + TRANSIENT_BACKOFF_MS, transient = true)
-                    .also { refusal = it }.raise()
+            repeat(2) {
+                usable(session, rejectedToken)?.let { return@withLock it }
+                refusal?.takeIf { it.untilMs > System.currentTimeMillis() }?.raise()
+                val startGen = synchronized(stateLock) { generation }
+                val fresh = try {
+                    attest()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: AttestRefused) {
+                    TrackLog.w(TAG, "addon auth: ${e.message}")
+                    val nextRefusal = Refusal(e.message ?: "Verification refused", System.currentTimeMillis() + e.backoffMs, transient = false)
+                    synchronized(stateLock) { if (generation == startGen) refusal = nextRefusal }
+                    nextRefusal.raise()
+                } catch (e: Exception) {
+                    val message = "Couldn't reach BitChord's addon verification service"
+                    TrackLog.w(TAG, "addon auth: $message", e)
+                    val nextRefusal = Refusal(message, System.currentTimeMillis() + TRANSIENT_BACKOFF_MS, transient = true)
+                    synchronized(stateLock) { if (generation == startGen) refusal = nextRefusal }
+                    nextRefusal.raise()
+                }
+                val (committed, oldAlias) = synchronized(stateLock) {
+                    if (generation != startGen) {
+                        false to null
+                    } else {
+                        val previous = session
+                        refusal = null
+                        session = fresh
+                        proofs.clear()
+                        true to previous?.alias?.takeIf { it != fresh.alias }
+                    }
+                }
+                if (!committed) {
+                    withContext(Dispatchers.IO) { deleteKey(fresh.alias) }
+                    return@repeat
+                }
+                withContext(Dispatchers.IO) {
+                    oldAlias?.let(::deleteKey)
+                    prefs?.edit()
+                        ?.putString("token", fresh.token)
+                        ?.putString("alias", fresh.alias)
+                        ?.putLong("expiresAt", fresh.expiresAtMs)
+                        ?.putLong("clockOffset", clockOffsetMs)
+                        ?.apply()
+                }
+                return@withLock fresh
             }
-            refusal = null
-            session?.let { old -> if (old.alias != fresh.alias) deleteKey(old.alias) }
-            session = fresh
-            proofs.clear()
-            prefs?.edit()
-                ?.putString("token", fresh.token)
-                ?.putString("alias", fresh.alias)
-                ?.putLong("expiresAt", fresh.expiresAtMs)
-                ?.putLong("clockOffset", clockOffsetMs)
-                ?.apply()
-            fresh
+            throw AddonUnavailable("Addon verification state changed during attestation")
         }
     }
 
-    private fun drop(s: Session) {
-        if (session === s) {
-            session = null
-            prefs?.edit()?.clear()?.apply()
+    private suspend fun drop(s: Session) = mutex.withLock {
+        val dropped = synchronized(stateLock) {
+            if (session === s) {
+                session = null
+                proofs.clear()
+                generation++
+                true
+            } else {
+                false
+            }
         }
-        deleteKey(s.alias)
+        withContext(Dispatchers.IO) {
+            if (dropped) prefs?.edit()?.clear()?.apply()
+            deleteKey(s.alias)
+        }
     }
 
     // ── Attestation ───────────────────────────────────────────────────────
@@ -302,7 +363,7 @@ object AddonAuth {
                 AttestRequest(
                     challenge.challenge,
                     chain.map { Base64.getEncoder().encodeToString(it) },
-                    testerPrefs?.getString(TESTER_KEY, null)?.ifEmpty { null },
+                    cachedTesterCode?.ifEmpty { null } ?: testerPrefs?.getString(TESTER_KEY, null)?.ifEmpty { null },
                 ),
             )
             val request = Request.Builder().url("$base/v1/attest")
@@ -320,7 +381,7 @@ object AddonAuth {
     /** One call to the auth service. Its refusals are [AttestRefused]; anything else is transient. */
     private fun call(request: Request): String =
         client.newCall(request.newBuilder().header("Accept", "application/json").build()).execute().use { response ->
-            val text = response.body?.string().orEmpty()
+            val text = response.body.string()
             when {
                 response.isSuccessful -> text
                 response.code == 429 || response.code >= 500 -> throw java.io.IOException("auth service HTTP ${response.code}")
