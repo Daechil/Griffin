@@ -73,7 +73,6 @@ class ChunkedDataSource(
         val total = dataSpec.uri.getQueryParameter("clen")?.toLongOrNull()
         if (total == null) {
             passthrough = true
-            chunkOpen = true
             // Reported, not just thrown. Nothing but googlevideo carries `clen`,
             // so every module stream comes through this branch — and this was
             // the one open in the app whose refusal was neither logged nor
@@ -81,8 +80,14 @@ class ChunkedDataSource(
             // ExoPlaybackException with not one line naming the server that
             // produced it or the status it produced.
             try {
-                return upstream.open(dataSpec)
+                val opened = upstream.open(dataSpec)
+                chunkOpen = true
+                return opened
             } catch (e: Exception) {
+                chunkOpen = false
+                passthrough = false
+                baseSpec = null
+                runCatching { upstream.close() }
                 if (e !is InterruptedIOException) {
                     // `host` is null exactly when the URL was too broken to
                     // parse, which is the case most in need of naming — so fall
@@ -116,6 +121,9 @@ class ChunkedDataSource(
         try {
             upstream.open(spec)
         } catch (e: Exception) {
+            chunkOpen = false
+            chunkRemaining = 0L
+            runCatching { upstream.close() }
             // Which client minted the URL is the first thing worth knowing when
             // a range is refused, and it isn't recoverable from anywhere else by
             // the time this surfaces as a playback error. A cancelled read-ahead
@@ -151,6 +159,7 @@ class ChunkedDataSource(
     }
 
     override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+        if (length == 0) return 0
         if (passthrough) return upstream.read(buffer, offset, length)
         if (bytesRemaining == 0L) return C.RESULT_END_OF_INPUT
 
@@ -177,8 +186,8 @@ class ChunkedDataSource(
 
     private fun closeChunk() {
         if (chunkOpen) {
-            upstream.close()
             chunkOpen = false
+            upstream.close()
         }
     }
 

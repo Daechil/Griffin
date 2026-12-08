@@ -20,6 +20,8 @@ import com.music.bitchord.download.Downloads
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.IOException
+import java.security.MessageDigest
 import java.util.Locale
 
 object LocalMediaRepository {
@@ -83,7 +85,7 @@ object LocalMediaRepository {
         /** uri to what the media scanner read off that file. */
         val scanned = mutableMapOf<String, ScannedTags>()
 
-        runCatching {
+        runCatchingCancellable {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 val projection = arrayOf(
                     MediaStore.Audio.Media._ID,
@@ -244,7 +246,7 @@ object LocalMediaRepository {
         }
         val sortOrder = "${MediaStore.Audio.Media.TITLE} ASC"
 
-        runCatching {
+        runCatchingCancellable {
             context.contentResolver.query(
                 MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
                 AUDIO_PROJECTION,
@@ -356,7 +358,7 @@ object LocalMediaRepository {
     suspend fun present(context: Context, songs: List<Song>): List<Song> = withContext(Dispatchers.IO) {
         val mediaIds = songs.mapNotNull { it.localUri?.mediaStoreAudioId() }
         val existing = HashSet<Long>()
-        val canAsk = mediaIds.isNotEmpty() && runCatching {
+        val canAsk = mediaIds.isNotEmpty() && runCatchingCancellable {
             mediaIds.distinct().chunked(500).forEach { chunk ->
                 context.contentResolver.query(
                     MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
@@ -404,7 +406,7 @@ object LocalMediaRepository {
      */
     suspend fun songFromUri(context: Context, uri: Uri): Song = withContext(Dispatchers.IO) {
         mediaStoreRow(context, uri)?.let { return@withContext it }
-        val name = runCatching {
+        val name = runCatchingCancellable {
             context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
                 if (cursor.moveToFirst()) cursor.getString(0) else null
             }
@@ -589,17 +591,44 @@ object LocalMediaRepository {
      * ponytail: lives in the cache, so Android may clear it; a like or playlist
      * entry saved from here then shows no cover until the file is opened again.
      */
+    /**
+     * Collision-resistant 128-bit prefix (32 lowercase hex chars) of the SHA-256
+     * digest of [key], used to name cached embedded artwork files without the
+     * 32-bit collision risk of [String.hashCode].
+     */
+    internal fun embeddedArtCacheKey(key: String): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest(key.toByteArray(Charsets.UTF_8))
+        return buildString(32) {
+            for (i in 0 until 16) {
+                val b = digest[i].toInt() and 0xFF
+                append(HEX_CHARS[b ushr 4])
+                append(HEX_CHARS[b and 0x0F])
+            }
+        }
+    }
+
     internal fun cachedEmbeddedArt(dir: File, key: String, picture: ByteArray?): String? {
         if (picture == null || picture.isEmpty()) return null
         return runCatching {
             dir.mkdirs()
-            val file = File(dir, "${key.hashCode().toUInt()}-${picture.size}.img")
-            if (!file.exists()) file.writeBytes(picture)
+            val file = File(dir, "${embeddedArtCacheKey(key)}-${picture.size}.img")
+            if (!file.exists()) {
+                val temp = File.createTempFile(".art-", ".tmp", dir)
+                try {
+                    temp.writeBytes(picture)
+                    if (!temp.renameTo(file) && !file.exists()) {
+                        throw IOException("Failed to publish embedded artwork cache file")
+                    }
+                } finally {
+                    if (temp.exists()) temp.delete()
+                }
+            }
             "file://${file.absolutePath}"
         }.getOrNull()
     }
 
     private const val EMBEDDED_ART_DIR = "embedded_art"
+    private const val HEX_CHARS = "0123456789abcdef"
 
     /**
      * `CD_TRACK_NUMBER` arrives as `"3"` or `"3/12"`. Takes the head; null when

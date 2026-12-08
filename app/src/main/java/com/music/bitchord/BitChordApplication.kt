@@ -45,12 +45,16 @@ import com.music.bitchord.data.stats.ListeningStats
 import com.music.bitchord.download.Downloads
 import com.music.bitchord.download.PlaylistSync
 import androidx.work.Configuration
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlin.concurrent.thread
 
 class BitChordApplication : Application(), SingletonImageLoader.Factory, Configuration.Provider {
+
+    private val startupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     init {
         // SLF4J (through Ktor) has no provider here and says so on System.err, which
@@ -113,7 +117,7 @@ class BitChordApplication : Application(), SingletonImageLoader.Factory, Configu
         LyricsTranslation.cacheDir = cacheDir
         LyricsTranslation.keepDir = filesDir
         // Read off the main thread; the Settings row shows it once it is in.
-        CoroutineScope(Dispatchers.IO).launch { com.music.bitchord.data.lyrics.ClaudeDiagnostics.load() }
+        startupScope.launch { com.music.bitchord.data.lyrics.ClaudeDiagnostics.load() }
         // PlaybackService shares this process, so seeding the cookie here means
         // stream resolution is authenticated from the first play onwards.
         authStore = AuthStore(this)
@@ -178,7 +182,7 @@ class BitChordApplication : Application(), SingletonImageLoader.Factory, Configu
             // first would restore it into the value about to be wiped.
             restoredSession.profiles.firstOrNull { it.profileId == restoredSession.activeProfileId }
                 ?.let { Innertube.selectChannel(it.pageId, it.dataSyncId, it.authUser) }
-            CoroutineScope(Dispatchers.IO).launch { Innertube.ensureSessionScope() }
+            startupScope.launch { Innertube.ensureSessionScope() }
         }
         // Before the settings and the downloads list are read: after a restore
         // from a backup, they must not point at files this phone does not have.
@@ -223,9 +227,6 @@ class BitChordApplication : Application(), SingletonImageLoader.Factory, Configu
         // and the clock offset are not restored — both are re-established on
         // the next connect, which is the only way to be sure they are current.
         ListenTogether.init(this)
-        SearchHistory.init(this)
-        com.music.bitchord.data.spotify.SpotifyMatchMemory.init(this)
-        com.music.bitchord.data.spotify.SpotifyPortLinks.init(this)
         com.music.bitchord.ui.components.SpotifyRowTap.init(this)
         LastPlayed.init(this)
         BoundedContextPersistence.init(this)
@@ -235,36 +236,95 @@ class BitChordApplication : Application(), SingletonImageLoader.Factory, Configu
         // snapshot below is turned back into queue items.
         OriginalVersion.init(this)
         // What's already saved to Downloads, and the playlist sync that reads
-        // it. Both parsed on their own thread: [Downloads.init] decodes three
-        // JSON blobs whose size follows the size of someone's download library,
-        // and doing that between process start and the first frame is a cost
-        // that only grows with use.
+        // it. Parsed on its own thread: [Downloads.init] decodes three JSON
+        // blobs whose size follows the size of someone's download library, and
+        // doing that between process start and the first frame is a cost that
+        // only grows with use.
         //
         // Started here rather than in [backgroundInit] because PlaylistSync
         // reads a setting as well as the record, so it has to follow
-        // [AppSettings.init] above; joined below, so everything after startup —
-        // including the orphan reclamation, which treats the record as its list
-        // of live files — still sees a fully loaded one.
+        // [AppSettings.init] above; [downloadsReady] gates every background
+        // store and orphan reclamation that depends on it, and [recordInit.join]
+        // ensures main-thread [PlaylistSync.init] sees the loaded record.
+        val downloadsReady = CompletableDeferred<Unit>()
         val recordInit = thread(name = "startup-records") {
-            Downloads.init(this)
-        }
-        // Automix's models came out of the APK into no_backup/models (ko.58); 1.10
-        // fetches them into files/ instead, which Auto Backup leaves them out of
-        // by name. The copies already here move over rather than downloading 31 MB again.
-        runCatching {
-            val old = java.io.File(noBackupFilesDir, "models")
-            old.listFiles()?.forEach { file ->
-                val moved = java.io.File(filesDir, file.name)
-                if (moved.exists() || !file.renameTo(moved)) file.delete()
+            try {
+                Downloads.init(this)
+            } finally {
+                downloadsReady.complete(Unit)
             }
-            old.delete()
         }
-        // The device's own listening record. Opened here rather than in
-        // PlaybackService because the Replay page reads it from the UI side and
-        // both live in this process — one owner, one directory.
-        ListeningStats.init(this)
-        // After AppSettings, whose switch decides whether half of it runs.
-        ArtistFacts.init(this)
+        // Background-safe stores (verified no main-thread Android/Lifecycle API calls):
+        // opened off the main thread right after AppSettings so they do not stall
+        // cold start before the first frame.
+        startupScope.launch {
+            SearchHistory.init(this@BitChordApplication)
+            com.music.bitchord.data.spotify.SpotifyMatchMemory.init(this@BitChordApplication)
+            com.music.bitchord.data.spotify.SpotifyPortLinks.init(this@BitChordApplication)
+            // The device's own listening record. Opened here rather than in
+            // PlaybackService because the Replay page reads it from the UI side and
+            // both live in this process — one owner, one directory.
+            ListeningStats.init(this@BitChordApplication)
+            // After AppSettings, whose switch decides whether half of it runs.
+            ArtistFacts.init(this@BitChordApplication)
+            // Initialize LastFM with saved settings if available.
+            initLastfm()
+        }
+        // Consume the version-update flag synchronously so it fires once, then
+        // run pure file migrations and disk cache clearing on the IO startup scope.
+        val versionUpdated = AppSettings.consumeVersionUpdate(BuildConfig.VERSION_CODE)
+        startupScope.launch {
+            // Automix's models came out of the APK into no_backup/models (ko.58); 1.10
+            // fetches them into files/ instead, which Auto Backup leaves them out of
+            // by name. The copies already here move over rather than downloading 31 MB again.
+            runCatching {
+                val old = java.io.File(noBackupFilesDir, "models")
+                old.listFiles()?.forEach { file ->
+                    val moved = java.io.File(filesDir, file.name)
+                    if (moved.exists() || !file.renameTo(moved)) file.delete()
+                }
+                old.delete()
+            }
+            // Claude's song suggestions were taken out again (ko.53): their
+            // history file, if one was ever written, goes with them.
+            runCatching { java.io.File(filesDir, "claude_recommend_history.json").delete() }
+            // A sideloaded update is just a new APK over the old one, so app data —
+            // including whatever the old build left in the image cache — survives
+            // it untouched. Wipe that on the first launch of a higher versionCode so
+            // a format change between builds can't serve stale bytes.
+            //
+            // The song cache is deliberately *not* wiped here any more. It is the
+            // Cached songs folder and what plays offline, and clearing it on every
+            // update is what made the whole folder disappear overnight whenever a
+            // new build was installed. A build that really does change its keys or
+            // its bytes says so through AudioCache's own cache format instead.
+            if (versionUpdated) {
+                runCatching {
+                    SingletonImageLoader.get(this@BitChordApplication).let { loader ->
+                        loader.memoryCache?.clear()
+                        loader.diskCache?.clear()
+                    }
+                }
+            }
+        }
+        // Post-downloads background stores (verified no ProcessLifecycleOwner / main-thread
+        // Android API calls) and orphan reclamation, strictly gated behind [downloadsReady]
+        // so none can race with [Downloads.init].
+        startupScope.launch {
+            downloadsReady.await()
+            com.music.bitchord.download.PlayedLyrics.init(this@BitChordApplication)
+            com.music.bitchord.download.Waveforms.init(this@BitChordApplication)
+            com.music.bitchord.download.DownloadTranslations.init(this@BitChordApplication)
+            com.music.bitchord.download.TranslationStatus.init(this@BitChordApplication)
+            com.music.bitchord.download.ClaudeBudget.init(this@BitChordApplication)
+            // Offline packages no record points at are reclaimed away from the
+            // startup path: a save interrupted by process death, or a re-download
+            // whose directory moved, leaves the whole package — segments, lyrics
+            // and cover — with nothing that will ever read it. Strictly after
+            // [Downloads.init] (the record is the reference) via [downloadsReady].
+            Downloads.reclaimOrphanedPackages(this@BitChordApplication)
+            Downloads.reclaimOrphanedArtwork(this@BitChordApplication)
+        }
         // One cache directory can only be opened once per process, and
         // PlaybackService shares this one — so it's opened here, not there.
         AudioCache.init(this)
@@ -273,60 +333,19 @@ class BitChordApplication : Application(), SingletonImageLoader.Factory, Configu
         // suspend call chain that reaches it (a track's canvas lookup) has
         // one to hand — see SpotifyToken's doc for why.
         SpotifyToken.init(this)
-        // A sideloaded update is just a new APK over the old one, so app data —
-        // including whatever the old build left in the image cache — survives
-        // it untouched. Wipe that on the first launch of a higher versionCode so
-        // a format change between builds can't serve stale bytes.
-        //
-        // The song cache is deliberately *not* wiped here any more. It is the
-        // Cached songs folder and what plays offline, and clearing it on every
-        // update is what made the whole folder disappear overnight whenever a
-        // new build was installed. A build that really does change its keys or
-        // its bytes says so through AudioCache's own cache format instead.
-        if (AppSettings.consumeVersionUpdate(BuildConfig.VERSION_CODE)) {
-            SingletonImageLoader.get(this).let { loader ->
-                loader.memoryCache?.clear()
-                loader.diskCache?.clear()
-            }
-        }
         recordInit.join()
-        // Deliberately still on the main thread: init registers a lifecycle
-        // observer, and Android refuses addObserver off it. The join above is
-        // what lets it read a record that is already loaded rather than racing
-        // the decode.
+        // Deliberately on the main thread: each of these registers a
+        // ProcessLifecycleOwner observer, which Android refuses off main.
+        // The join above guarantees PlaylistSync reads a loaded Downloads record.
         PlaylistSync.init(this)
-        // The KO translation features read the settings (style, lyric sources,
-        // "keep every Claude answer") and the download record as they start:
-        // both have to be in (the join above) before any of them runs.
-        com.music.bitchord.download.PlayedLyrics.init(this)
-        // Claude's song suggestions were taken out again (ko.53): their
-        // history file, if one was ever written, goes with them.
-        runCatching { java.io.File(filesDir, "claude_recommend_history.json").delete() }
-        com.music.bitchord.download.Waveforms.init(this)
-        com.music.bitchord.download.DownloadTranslations.init(this)
         com.music.bitchord.download.TranslateAhead.init(this)
-        com.music.bitchord.download.TranslationStatus.init(this)
-        com.music.bitchord.download.ClaudeBudget.init(this)
         com.music.bitchord.download.ExchangeRates.init(this)
         // Before anything could run a scheduled backup: its worker reads the
-        // account and the schedule this loads.
+        // account and the schedule this loads, and init registers a lifecycle observer.
         com.music.bitchord.data.backup.DriveBackup.init(this)
-        // Initialize LastFM with saved settings if available
-        initLastfm()
         // The public "apps open right now" count; see Presence.
         com.music.bitchord.data.presence.AndroidPresence.install(this)
         backgroundInit.join()
-        // Offline packages no record points at are reclaimed away from the
-        // startup path: a save interrupted by process death, or a re-download
-        // whose directory moved, leaves the whole package — segments, lyrics
-        // and cover — with nothing that will ever read it. Deliberately after
-        // [Downloads.init] (the record is the reference) and off the joined
-        // thread, because deleting files is not something the first frame should
-        // wait for, and the age guard means nothing in flight can match.
-        CoroutineScope(Dispatchers.IO).launch {
-            Downloads.reclaimOrphanedPackages(this@BitChordApplication)
-            Downloads.reclaimOrphanedArtwork(this@BitChordApplication)
-        }
         // Listens queued before the app was killed go out now rather than
         // waiting for the next play to trigger a flush. Off the joined thread:
         // a service that is slow to answer must not delay the first frame.

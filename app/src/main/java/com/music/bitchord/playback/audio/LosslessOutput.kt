@@ -9,13 +9,16 @@ import android.os.Looper
 import com.music.bitchord.data.TrackLog
 import com.music.bitchord.playback.audio.bluetooth.BluetoothAudioTracker
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Whether the phone has an output connected right now that can carry lossless
@@ -63,8 +66,16 @@ object LosslessOutput {
     /** The answer every gate reads. False until [init] has looked. */
     val capable: Boolean get() = _state.value.capable
 
-    private var audioManager: AudioManager? = null
-    private var tracker: BluetoothAudioTracker? = null
+    private val initialized = AtomicBoolean(false)
+
+    @Volatile private var audioManager: AudioManager? = null
+    @Volatile private var tracker: BluetoothAudioTracker? = null
+    @Volatile private var workerScope: CoroutineScope? = null
+
+    private val recomputeLock = Any()
+    private var recomputePending = false
+    private var refreshBluetoothPending = false
+    private var recomputeJob: Job? = null
 
     private val callback = object : AudioDeviceCallback() {
         override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>) = refresh()
@@ -72,9 +83,13 @@ object LosslessOutput {
     }
 
     fun init(context: Context) {
-        if (audioManager != null) return
+        if (!initialized.compareAndSet(false, true)) return
         val app = context.applicationContext
-        val manager = app.getSystemService(AudioManager::class.java) ?: return
+        val manager = app.getSystemService(AudioManager::class.java)
+        if (manager == null) {
+            initialized.set(false)
+            return
+        }
         audioManager = manager
         manager.registerAudioDeviceCallback(callback, Handler(Looper.getMainLooper()))
         // Its own tracker rather than the playback service's: the gate has to
@@ -83,27 +98,61 @@ object LosslessOutput {
         val bluetooth = BluetoothAudioTracker(app).also { it.start() }
         tracker = bluetooth
         // Made here, not as a field: plain-JVM tests read [capable] through
-        // the source registry, and have no main dispatcher to build one on.
-        CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-            .launch { bluetooth.telemetry.collect { recompute() } }
-        recompute()
+        // the source registry, and keeping the worker on Dispatchers.IO keeps
+        // AudioManager / Bluetooth Binder IPC off the main thread.
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        workerScope = scope
+        scope.launch { bluetooth.telemetry.collect { scheduleRecompute(refreshBluetooth = false) } }
+        scheduleRecompute(refreshBluetooth = false)
     }
 
     /** Asks Bluetooth again — after the Nearby devices permission is granted, say. */
     fun refresh() {
-        tracker?.refreshCurrentDevice()
-        recompute()
+        scheduleRecompute(refreshBluetooth = true)
+    }
+
+    private fun scheduleRecompute(refreshBluetooth: Boolean) {
+        val scope = workerScope ?: return
+        synchronized(recomputeLock) {
+            recomputePending = true
+            if (refreshBluetooth) refreshBluetoothPending = true
+            if (recomputeJob?.isActive != true) {
+                val job = scope.launch(start = CoroutineStart.LAZY) { drainRecompute() }
+                recomputeJob = job
+                job.start()
+            }
+        }
+    }
+
+    private fun drainRecompute() {
+        while (true) {
+            val doRefreshBluetooth = synchronized(recomputeLock) {
+                if (!recomputePending) {
+                    recomputeJob = null
+                    return
+                }
+                recomputePending = false
+                val refreshBt = refreshBluetoothPending
+                refreshBluetoothPending = false
+                refreshBt
+            }
+            if (doRefreshBluetooth) {
+                runCatching { tracker?.refreshCurrentDevice() }
+            }
+            recompute()
+        }
     }
 
     private fun recompute() {
-        val outputs = audioManager?.getDevices(AudioManager.GET_DEVICES_OUTPUTS).orEmpty()
+        val manager = audioManager
+        val outputs = manager?.getDevices(AudioManager.GET_DEVICES_OUTPUTS).orEmpty()
             .filter { it.isSink }
             .map { it.type }
             .toSet()
         val telemetry = tracker?.telemetry?.value
         val named = telemetry?.takeIf { it.hasNamedCodec }
         @Suppress("DEPRECATION")
-        val bluetoothActive = audioManager?.isBluetoothA2dpOn == true
+        val bluetoothActive = manager?.isBluetoothA2dpOn == true
         val next = decide(outputs, named?.codecName, named?.sampleRateHz, bluetoothActive)
         if (next != _state.value) {
             // The rate is here for codecs we have never seen a phone name —

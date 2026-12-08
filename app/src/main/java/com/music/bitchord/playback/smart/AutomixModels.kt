@@ -196,7 +196,7 @@ object AutomixModels {
         Log.i(TAG, "Fetching $url")
         Http.client.newCall(request).execute().use { response ->
             if (!response.isSuccessful) throw IOException("HTTP ${response.code} for ${model.fileName}")
-            val body = response.body ?: throw IOException("Empty body for ${model.fileName}")
+            val body = response.body
             val digest = MessageDigest.getInstance("SHA-256")
             var read = 0L
             body.byteStream().use { input ->

@@ -142,7 +142,7 @@ object ListenBrainzManager {
                     if (resp.isSuccessful) {
                         Log.d(TAG, "$label submitted")
                     } else {
-                        val bodyText = try { resp.body?.string().orEmpty() } catch (_: Exception) { "" }
+                        val bodyText = try { resp.body.string() } catch (_: Exception) { "" }
                         Log.w(TAG, "$label submit failed: ${resp.code} - $bodyText")
                     }
                     resp.code

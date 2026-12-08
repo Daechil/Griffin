@@ -272,7 +272,7 @@ internal fun Modifier.miniPlayerGestures(
                 change.consume()
                 start = change
             }
-            val slopped = start ?: return@awaitEachGesture
+            val slopped = start
 
             if (!vertical) {
                 swipeSettle[0]?.cancel()

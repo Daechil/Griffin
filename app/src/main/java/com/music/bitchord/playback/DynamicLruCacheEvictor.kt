@@ -115,7 +115,21 @@ class DynamicLruCacheEvictor(
     private fun evictCache(cache: Cache, requiredSpace: Long) {
         while (currentSize + requiredSpace > maxBytes) {
             if (leastRecentlyUsed.isNotEmpty()) {
-                cache.removeSpan(leastRecentlyUsed.first())
+                val span = leastRecentlyUsed.first()
+                val sizeBefore = currentSize
+                val countBefore = leastRecentlyUsed.size
+                cache.removeSpan(span)
+                // Progress guard: if SimpleCache did not remove the head span
+                // (for example, a locked or detached span), neither currentSize
+                // nor the head span changes and looping again would spin forever
+                // while holding SimpleCache's monitor.
+                if (
+                    currentSize >= sizeBefore &&
+                    leastRecentlyUsed.size >= countBefore &&
+                    leastRecentlyUsed.firstOrNull() == span
+                ) {
+                    break
+                }
                 continue
             }
             // Nothing left but protected heads. Releasing the oldest back to

@@ -96,11 +96,15 @@ object KoCharts {
         country.value?.let { load(it, force = true) }
     }
 
+    private fun displayCountry(code: String, locale: Locale): String =
+        runCatching { Locale.Builder().setLanguage("").setRegion(code).build().getDisplayCountry(locale) }
+            .getOrDefault("")
+
     /** The country's name: as YouTube's menu wrote it, else as this phone names it. */
     fun name(code: String, world: String, locale: Locale): String {
         if (code == WORLD) return world
         countries.value.firstOrNull { it.code == code }?.name?.let { return it }
-        return Locale("", code).getDisplayCountry(locale).ifBlank { code }
+        return displayCountry(code, locale).ifBlank { code }
     }
 
     /**
@@ -114,7 +118,7 @@ object KoCharts {
         val shown = name(code, world, locale).filterNot { it.isWhitespace() }
         return shown.contains(q, ignoreCase = true) ||
             (q.all { it in CHOSEONG } && initials(shown).contains(q)) ||
-            (code != WORLD && Locale("", code).getDisplayCountry(Locale.ENGLISH).filterNot { it.isWhitespace() }.contains(q, ignoreCase = true)) ||
+            (code != WORLD && displayCountry(code, Locale.ENGLISH).filterNot { it.isWhitespace() }.contains(q, ignoreCase = true)) ||
             code.equals(q, ignoreCase = true) ||
             ALIASES[code].orEmpty().any { it.startsWith(q, ignoreCase = true) }
     }

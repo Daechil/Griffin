@@ -9,6 +9,7 @@ import com.music.bitchord.playback.audio.AudioBlock
 import com.music.bitchord.playback.audio.FloatAudioProcessor
 import com.music.bitchord.playback.audio.PcmBoundary
 import java.nio.ByteOrder
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.exp
 import kotlin.math.ln
 import kotlin.math.min
@@ -93,13 +94,13 @@ class TransitionFilterProcessor : BaseAudioProcessor() {
     @Volatile private var echoGeneration = 0
 
     /** A ring allocated off the audio thread, waiting to be adopted by it. */
-    @Volatile private var pendingEchoRing: FloatArray? = null
+    private val pendingEchoRing = AtomicReference<FloatArray?>(null)
 
     /** The format as last configured, readable from the controller's thread for sizing the ring. */
     @Volatile private var echoFormatRate = 0
     @Volatile private var echoFormatChannels = 0
 
-    private var echoRing = FloatArray(0)
+    @Volatile private var echoRing = FloatArray(0)
     private var echoSeenGeneration = 0
     private var echoDelayFrames = 0
     private var echoPosition = 0
@@ -144,7 +145,11 @@ class TransitionFilterProcessor : BaseAudioProcessor() {
         if (delaySeconds != echoSeconds || !echoEngaged) {
             val frames = (delaySeconds.coerceIn(0f, MAX_ECHO_SECONDS) * echoFormatRate).toInt()
             val needed = frames * echoFormatChannels
-            if (needed > echoRing.size) pendingEchoRing = FloatArray(needed)
+            if (needed > echoRing.size) {
+                pendingEchoRing.getAndUpdate { existing ->
+                    if (existing != null && existing.size >= needed) existing else FloatArray(needed)
+                }
+            }
             echoSeconds = delaySeconds
             echoGeneration++
         }
@@ -152,6 +157,9 @@ class TransitionFilterProcessor : BaseAudioProcessor() {
         echoTargetDry = dry.coerceIn(0f, 1f)
         echoEngaged = true
     }
+
+    internal val echoRingCapacityForTest: Int get() = echoRing.size
+    internal val pendingEchoRingCapacityForTest: Int? get() = pendingEchoRing.get()?.size
 
     /**
      * Drops the echo and puts the dry signal back. For the end of a
@@ -402,9 +410,10 @@ class TransitionFilterProcessor : BaseAudioProcessor() {
     /** A new echo, on the audio thread: adopt any ring waiting for it and clear what it will use. */
     private fun startEcho() {
         echoSeenGeneration = echoGeneration
-        pendingEchoRing?.let {
-            echoRing = it
-            pendingEchoRing = null
+        pendingEchoRing.getAndSet(null)?.let { incoming ->
+            if (incoming.size > echoRing.size) {
+                echoRing = incoming
+            }
         }
         val channels = channelCount.coerceAtLeast(1)
         echoDelayFrames = (echoSeconds * sampleRate).toInt().coerceIn(0, echoRing.size / channels)

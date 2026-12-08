@@ -68,8 +68,8 @@ internal object WelcomeGuide {
     /** Whether to open it now: still pending, and onboarding (name, sign-in) out of the way. */
     fun shouldShow(state: Int, onboarded: Boolean): Boolean = state == PENDING && onboarded
 
-    class Row(@StringRes val name: Int, @StringRes val body: Int, @StringRes val where: Int? = null)
-    class Page(val mark: String, @StringRes val title: Int, @StringRes val intro: Int? = null, val rows: List<Row>)
+    class Row(@param:StringRes val name: Int, @param:StringRes val body: Int, @param:StringRes val where: Int? = null)
+    class Page(val mark: String, @param:StringRes val title: Int, @param:StringRes val intro: Int? = null, val rows: List<Row>)
 
     val pages: List<Page> = listOf(
         Page("👋", R.string.guide_p1_title, R.string.guide_p1_intro, emptyList()),

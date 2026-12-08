@@ -238,7 +238,7 @@ object SourceFormats {
                 if (response.code >= 500) throw AddonUnavailable("HTTP ${response.code}")
                 throw AddonException("HTTP ${response.code}")
             }
-            val body = response.body ?: throw AddonException("Empty response")
+            val body = response.body
             val bytes = body.byteStream().use { readBounded(it, MAX_INDEX_BYTES) }
             bytes.toString(Charsets.UTF_8).takeIf { it.isNotBlank() }
                 ?: throw AddonException("Empty response")

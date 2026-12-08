@@ -86,7 +86,7 @@ internal class UsbDirectTransport private constructor(
     @Volatile private var failure: String? = null
     private var lastFrames = 0L
 
-    private val control = UsbControl { input, request, value, index, data ->
+    private val control: UsbControl = UsbControl { input, request, value, index, data ->
         val reply = UsbDirectNative.control(handle, input, request, value, index, data)
         if (input) reply.copyInto(data)
     }
@@ -109,9 +109,9 @@ internal class UsbDirectTransport private constructor(
         return count
     }
 
-    override fun play() = call { UsbDirectNative.setPlaying(handle, true) }
+    override fun play(): Unit = call { UsbDirectNative.setPlaying(handle, true) }
 
-    override fun pause() = call { UsbDirectNative.setPlaying(handle, false) }
+    override fun pause(): Unit = call { UsbDirectNative.setPlaying(handle, false) }
 
     override fun flush() {
         call { UsbDirectNative.flush(handle) }
