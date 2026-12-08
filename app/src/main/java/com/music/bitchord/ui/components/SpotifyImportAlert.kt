@@ -5,7 +5,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Spacer
@@ -46,16 +45,17 @@ import dev.chrisbanes.haze.materials.ExperimentalHazeMaterialsApi
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
+// KO: the English value is what the matcher reads; only the label is localised.
 private val IMPORT_LANGUAGES = listOf(
-    "Tamil",
-    "Telugu",
-    "Kannada",
-    "Malayalam",
-    "Hindi",
-    "English",
-    "Multilingual",
-    "No Preference",
-    "Manual / Other",
+    "Tamil" to R.string.spotify_import_lang_tamil,
+    "Telugu" to R.string.spotify_import_lang_telugu,
+    "Kannada" to R.string.spotify_import_lang_kannada,
+    "Malayalam" to R.string.spotify_import_lang_malayalam,
+    "Hindi" to R.string.spotify_import_lang_hindi,
+    "English" to R.string.spotify_import_lang_english,
+    "Multilingual" to R.string.spotify_import_lang_multilingual,
+    "No Preference" to R.string.spotify_import_lang_none,
+    "Manual / Other" to R.string.spotify_import_lang_manual,
 )
 
 /**
@@ -127,12 +127,29 @@ fun SpotifyImportAlert(
         }
     }
 
-    AlertScaffold(hazeState = hazeState, onDismiss = { if (!working) onDismiss() }) {
+    AlertScaffold(hazeState = hazeState, onDismiss = { if (!working) onDismiss() }, actions = {
+        AlertRule()
+        if (unmatched != null) {
+            AlertAction(label = stringResource(R.string.done), emphasised = true, onClick = onDismiss)
+        } else {
+            AlertAction(
+                label = stringResource(R.string.spotify_import_button),
+                emphasised = true,
+                onClick = ::start,
+                enabled = link.isNotBlank() && !working,
+            )
+            AlertRule()
+            AlertAction(
+                label = stringResource(R.string.cancel),
+                emphasised = false,
+                onClick = onDismiss,
+                enabled = !working,
+            )
+        }
+    }) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(max = 520.dp)
-                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp, vertical = 19.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
@@ -211,10 +228,11 @@ fun SpotifyImportAlert(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    IMPORT_LANGUAGES.forEach { lang ->
+                    IMPORT_LANGUAGES.forEach { (lang, labelRes) ->
                         val selected = lang == selectedLanguage
                         Box(
                             modifier = Modifier
+                                .heightIn(min = 40.dp)
                                 .clip(RoundedCornerShape(percent = 50))
                                 .background(
                                     if (selected) MaterialTheme.colorScheme.primary
@@ -223,11 +241,11 @@ fun SpotifyImportAlert(
                                 .clickable(enabled = !working) {
                                     selectedLanguage = lang
                                 }
-                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(
-                                text = lang,
+                                text = stringResource(labelRes),
                                 style = MaterialTheme.typography.labelLarge.copy(fontSize = 11.sp),
                                 color = if (selected) MaterialTheme.colorScheme.onPrimary
                                 else MaterialTheme.colorScheme.onSurfaceVariant,
@@ -254,22 +272,23 @@ fun SpotifyImportAlert(
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    Row(
+                    FlowRow(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         PlaylistPrivacy.entries.forEach { option ->
                             val selected = option == privacy
                             Box(
                                 modifier = Modifier
-                                    .weight(1f)
+                                    .heightIn(min = 40.dp)
                                     .clip(RoundedCornerShape(percent = 50))
                                     .background(
                                         if (selected) MaterialTheme.colorScheme.primary
                                         else MaterialTheme.colorScheme.surfaceVariant,
                                     )
                                     .clickable(enabled = !working) { privacy = option }
-                                    .padding(vertical = 7.dp),
+                                    .padding(horizontal = 12.dp, vertical = 7.dp),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Text(
@@ -283,24 +302,6 @@ fun SpotifyImportAlert(
                     }
                 }
             }
-        }
-        AlertRule()
-        if (unmatched != null) {
-            AlertAction(label = stringResource(R.string.done), emphasised = true, onClick = onDismiss)
-        } else {
-            AlertAction(
-                label = stringResource(R.string.spotify_import_button),
-                emphasised = true,
-                onClick = ::start,
-                enabled = link.isNotBlank() && !working,
-            )
-            AlertRule()
-            AlertAction(
-                label = stringResource(R.string.cancel),
-                emphasised = false,
-                onClick = onDismiss,
-                enabled = !working,
-            )
         }
     }
 }

@@ -27,6 +27,9 @@ import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import androidx.compose.foundation.layout.wrapContentHeight
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.ui.text.style.TextOverflow
 
 /**
  * KO: a short notice near the bottom of the screen, in place of a toast for
@@ -81,7 +84,8 @@ internal fun KoNoticeHost() {
                     text = notice.text,
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.inverseOnSurface,
-                    maxLines = 4,
+                    maxLines = 5,
+                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false).semantics { liveRegion = LiveRegionMode.Polite },
                 )
                 notice.action?.let { label ->
@@ -91,10 +95,12 @@ internal fun KoNoticeHost() {
                         color = MaterialTheme.colorScheme.inversePrimary,
                         modifier = Modifier
                             .padding(start = 12.dp)
+                            .heightIn(min = 44.dp)
                             .clickable(role = androidx.compose.ui.semantics.Role.Button) {
                                 KoNotice.current.value = null
                                 notice.onAction?.invoke()
                             }
+                            .wrapContentHeight()
                             .padding(vertical = 6.dp, horizontal = 4.dp),
                     )
                 }

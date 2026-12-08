@@ -7,6 +7,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -335,7 +336,7 @@ private fun TranslateAheadAskAlert(hazeState: HazeState, ask: AheadAsk, onDismis
             AlertAction(label = stringResource(R.string.cancel), emphasised = false, onClick = onDismiss)
         },
     ) {
-        AlertHeading(title = stringResource(R.string.translate_ahead), message = message)
+        AlertHeading(title = stringResource(R.string.translate_ahead), message = message, messageAlign = TextAlign.Start)
         AlertRule()
         AheadOptionRow(
             label = stringResource(R.string.claude_model_haiku),
@@ -397,6 +398,7 @@ internal fun AheadOptionRow(label: String, detail: String?, checked: Boolean, ch
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .heightIn(min = 48.dp)
             .background(if (pressed) MaterialTheme.colorScheme.onSurface.copy(alpha = 0.09f) else Color.Transparent)
             .clickable(indication = null, interactionSource = interactionSource, onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 9.dp),
@@ -723,7 +725,12 @@ private fun LazyListScope.jobItems(job: TranslateAhead.Job, text: JobPageText, o
 }
 
 @Composable
-internal fun AlertHeading(title: String, message: String?) {
+internal fun AlertHeading(
+    title: String,
+    message: String?,
+    /** Start for a message of several paragraphs, which read badly as centred columns. */
+    messageAlign: TextAlign = TextAlign.Center,
+) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -739,10 +746,10 @@ internal fun AlertHeading(title: String, message: String?) {
         if (message != null) {
             Text(
                 text = message,
-                modifier = Modifier.padding(top = 4.dp),
+                modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
                 style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp, lineHeight = 17.sp),
                 color = MaterialTheme.colorScheme.onSurface,
-                textAlign = TextAlign.Center,
+                textAlign = messageAlign,
             )
         }
     }
@@ -756,10 +763,12 @@ internal fun TappableLines(title: String, detail: String?, onClick: () -> Unit) 
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .heightIn(min = 48.dp)
             // iOS washes the whole row instead of drawing a ripple inside it.
             .background(if (pressed) MaterialTheme.colorScheme.onSurface.copy(alpha = 0.09f) else Color.Transparent)
             .clickable(indication = null, interactionSource = interactionSource, onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 9.dp),
+        verticalArrangement = Arrangement.Center,
     ) {
         Text(
             text = title,

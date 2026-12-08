@@ -6,6 +6,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
@@ -14,6 +15,7 @@ import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
@@ -44,6 +46,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.ModalBottomSheetProperties
 import androidx.compose.material3.Text
@@ -306,7 +309,7 @@ private fun PlaylistSearchField(query: String, onQueryChange: (String) -> Unit) 
             )
         }
         if (query.isNotEmpty()) {
-            IconButton(onClick = { onQueryChange("") }, modifier = Modifier.size(24.dp)) {
+            IconButton(onClick = { onQueryChange("") }) {
                 Icon(
                     imageVector = Icons.Rounded.Close,
                     contentDescription = stringResource(R.string.clear),
@@ -499,6 +502,7 @@ private fun NewPlaylistForm(
             if (name.isNotEmpty()) {
                 Box(
                     modifier = Modifier
+                        .minimumInteractiveComponentSize()
                         .size(28.dp)
                         .clip(CircleShape)
                         .clickable { name = "" },
@@ -517,11 +521,12 @@ private fun NewPlaylistForm(
         // A playlist on the device is seen by whoever holds the device.
         if (!offline) {
             SheetHeading(stringResource(R.string.who_can_see_it).uppercase(Locale.getDefault()))
-            Row(
+            FlowRow(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 22.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 PlaylistPrivacy.entries.forEach { option ->
                     PrivacyPill(
@@ -655,6 +660,7 @@ private fun PrivacyPill(
     }
     Row(
         modifier = Modifier
+            .heightIn(min = 40.dp)
             .clip(RoundedCornerShape(percent = 50))
             .background(
                 if (selected) {

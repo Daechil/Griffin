@@ -25,6 +25,7 @@ import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -215,7 +216,9 @@ private fun CollabTrailing(row: CollabRow) {
             Face(
                 who,
                 size = 22,
+                // KO: a 48dp hit area around the small face, which stays 22dp to look at.
                 modifier = Modifier
+                    .minimumInteractiveComponentSize()
                     .clip(CircleShape)
                     .clickable { Toast.makeText(context, label, Toast.LENGTH_SHORT).show() },
             )
@@ -244,6 +247,7 @@ private fun VoteButton(direction: Vote, lit: Boolean, onClick: () -> Unit) {
     val label = stringResource(if (direction == Vote.UP) R.string.ko_collab_vote_up else R.string.ko_collab_vote_down)
     Box(
         Modifier
+            .minimumInteractiveComponentSize()
             .size(30.dp)
             .clip(CircleShape)
             .clickable(onClick = onClick)

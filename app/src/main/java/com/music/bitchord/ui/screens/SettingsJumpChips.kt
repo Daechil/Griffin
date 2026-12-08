@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -33,6 +34,12 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
@@ -157,8 +164,26 @@ private fun JumpChipRow(
     Row(
         modifier = modifier
             .fillMaxWidth()
+            // A fade at the end while more chips lie past it, whatever the bar or page behind is.
+            .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+            .drawWithContent {
+                drawContent()
+                if (chipsScroll.canScrollForward) {
+                    val fade = 28.dp.toPx()
+                    drawRect(
+                        brush = Brush.horizontalGradient(
+                            0f to Color.Black,
+                            1f to Color.Transparent,
+                            startX = size.width - fade,
+                            endX = size.width,
+                        ),
+                        blendMode = BlendMode.DstIn,
+                    )
+                }
+            }
             .horizontalScroll(chipsScroll)
-            .padding(horizontal = 20.dp, vertical = 8.dp),
+            // No vertical padding: each chip's 48dp touch area gives the row its old height.
+            .padding(horizontal = 20.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -166,6 +191,8 @@ private fun JumpChipRow(
             val selected = name == current
             Box(
                 modifier = Modifier
+                    // 48dp to touch, 32dp to see.
+                    .minimumInteractiveComponentSize()
                     // A floor, not a fixed height: at 200% text the label grows rather than clips.
                     .heightIn(min = 32.dp)
                     .clip(RoundedCornerShape(16.dp))
