@@ -130,6 +130,7 @@ import com.music.bitchord.auth.SignedIn
 import com.music.bitchord.data.LikeState
 import com.music.bitchord.data.NerdStats
 import com.music.bitchord.data.TrackLog
+import com.music.bitchord.data.runCatchingCancellable
 import com.music.bitchord.data.discord.DiscordRPC
 import com.music.bitchord.data.discord.discordAudioQualityLine
 import com.music.bitchord.data.innertube.PlaybackTracker
@@ -184,7 +185,6 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
@@ -198,7 +198,6 @@ import kotlin.math.sqrt
 import kotlin.math.roundToInt
 import kotlin.random.Random
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.TimeoutCancellationException
 import java.util.Locale
 import java.util.UUID
 
@@ -1630,10 +1629,20 @@ class PlaybackService : MediaLibraryService() {
             if (dataSpec.uri.authority == "source") {
                 // Direct Source Stream: an addon row is held until it is about
                 // to play, the same as a YouTube one — see [DirectSourceGate].
-                mediaIdIn(dataSpec.uri)?.let { id -> runBlocking(about) { DirectSourceGate.awaitOpen(id) } }
+                mediaIdIn(dataSpec.uri)?.let { id ->
+                    runBlockingIo(
+                        context = about,
+                        interruptedMessage = "Direct gate wait interrupted for $id",
+                    ) { DirectSourceGate.awaitOpen(id) }
+                }
                 val directYouTube =
                     dataSpec.uri.getQueryParameter(DIRECT_YOUTUBE_PARAMETER) == "1"
-                val stream = runBlocking(about) {
+                val sourceLabel = dataSpec.uri.getQueryParameter("n") ?: mediaIdIn(dataSpec.uri)
+                val stream = runBlockingIo(
+                    context = about,
+                    timeoutMessage = "Source stream resolution timed out for $sourceLabel",
+                    interruptedMessage = "Source stream resolution interrupted for $sourceLabel",
+                ) {
                     withTimeout(RESOLVE_TIMEOUT_MS) {
                         if (directYouTube) {
                             SourceResolver.youtubeFallback(SourceResolver.targetIn(dataSpec.uri))
@@ -1681,7 +1690,12 @@ class PlaybackService : MediaLibraryService() {
             val analysisRead = AutomixAnalysisSource.requestsYouTubeOpus(
                 dataSpec.uri.getQueryParameter(AutomixAnalysisSource.OPUS_QUERY_PARAMETER),
             )
-            if (!analysisRead) runBlocking(about) { DirectSourceGate.awaitOpen(videoId) }
+            if (!analysisRead) {
+                runBlockingIo(
+                    context = about,
+                    interruptedMessage = "Direct gate wait interrupted for $videoId",
+                ) { DirectSourceGate.awaitOpen(videoId) }
+            }
             // An explicit rollback is not a preference for a different
             // candidate: it means this exact YouTube rendition, immediately.
             // Answer it before StreamChoice, the module race and a pending
@@ -1691,12 +1705,12 @@ class PlaybackService : MediaLibraryService() {
                 StreamChoice.forget(videoId)
                 NerdStats.clearDeclared(videoId)
                 NerdStats.recordSource(videoId, "YouTube")
-                val streamUrl = try {
-                    runBlocking(about) {
-                        withTimeout(RESOLVE_TIMEOUT_MS) { StreamResolver.resolve(videoId) }
-                    }
-                } catch (e: TimeoutCancellationException) {
-                    throw java.io.IOException("Direct YouTube resolution timed out for $videoId", e)
+                val streamUrl = runBlockingIo(
+                    context = about,
+                    timeoutMessage = "Direct YouTube resolution timed out for $videoId",
+                    interruptedMessage = "Direct YouTube resolution interrupted for $videoId",
+                ) {
+                    withTimeout(RESOLVE_TIMEOUT_MS) { StreamResolver.resolve(videoId) }
                 }
                 val headers = StreamResolver.mediaHeadersFor(streamUrl)
                 TrackLog.d("BitChord", "serving original YouTube version for $videoId", about = videoId)
@@ -1710,12 +1724,12 @@ class PlaybackService : MediaLibraryService() {
             // and resolve directly to YouTube for this analysis-only request.
             if (analysisRead) {
                 NerdStats.recordSource(videoId, "YouTube")
-                val streamUrl = try {
-                    runBlocking(about) {
-                        withTimeout(RESOLVE_TIMEOUT_MS) { StreamResolver.resolve(videoId) }
-                    }
-                } catch (e: TimeoutCancellationException) {
-                    throw java.io.IOException("Automix Opus resolution timed out for $videoId", e)
+                val streamUrl = runBlockingIo(
+                    context = about,
+                    timeoutMessage = "Automix Opus resolution timed out for $videoId",
+                    interruptedMessage = "Automix Opus resolution interrupted for $videoId",
+                ) {
+                    withTimeout(RESOLVE_TIMEOUT_MS) { StreamResolver.resolve(videoId) }
                 }
                 val headers = StreamResolver.mediaHeadersFor(streamUrl)
                 return@Resolver dataSpec.buildUpon()
@@ -1832,12 +1846,12 @@ class PlaybackService : MediaLibraryService() {
             // something actually outranks YouTube; otherwise this is the
             // plain resolve every build before this one made.
             if (!SourceResolver.canSubstituteForYouTube()) {
-                val streamUrl = try {
-                    runBlocking(about) {
-                        withTimeout(RESOLVE_TIMEOUT_MS) { StreamResolver.resolve(videoId) }
-                    }
-                } catch (e: TimeoutCancellationException) {
-                    throw java.io.IOException("Stream resolution timed out for $videoId", e)
+                val streamUrl = runBlockingIo(
+                    context = about,
+                    timeoutMessage = "Stream resolution timed out for $videoId",
+                    interruptedMessage = "Stream resolution interrupted for $videoId",
+                ) {
+                    withTimeout(RESOLVE_TIMEOUT_MS) { StreamResolver.resolve(videoId) }
                 }
                 // googlevideo names the client that minted the URL inside the
                 // URL itself, and compares it against the request that comes
@@ -1868,12 +1882,12 @@ class PlaybackService : MediaLibraryService() {
             // under the music. Direct Source Stream has settled this before the
             // cache was read — see [AudioCache.playbackFactory].
             if (AudioCache.heldByYouTube(dataSpec.key ?: AudioCache.cacheKeyOf(dataSpec.uri))) {
-                val streamUrl = try {
-                    runBlocking(about) {
-                        withTimeout(RESOLVE_TIMEOUT_MS) { StreamResolver.resolve(videoId) }
-                    }
-                } catch (e: TimeoutCancellationException) {
-                    throw java.io.IOException("Stream resolution timed out for $videoId", e)
+                val streamUrl = runBlockingIo(
+                    context = about,
+                    timeoutMessage = "Stream resolution timed out for $videoId",
+                    interruptedMessage = "Stream resolution interrupted for $videoId",
+                ) {
+                    withTimeout(RESOLVE_TIMEOUT_MS) { StreamResolver.resolve(videoId) }
                 }
                 val headers = StreamResolver.mediaHeadersFor(streamUrl)
                 NerdStats.recordSource(videoId, "YouTube")
@@ -1891,7 +1905,11 @@ class PlaybackService : MediaLibraryService() {
                     .setHttpRequestHeaders(headers)
                     .build()
             }
-            val won = runBlocking(about) {
+            val won = runBlockingIo(
+                context = about,
+                timeoutMessage = "Module-priority resolution timed out for $videoId",
+                interruptedMessage = "Module-priority resolution interrupted for $videoId",
+            ) {
                 resolveWithModulePriority(
                     videoId = videoId,
                     target = SourceResolver.targetIn(dataSpec.uri),
@@ -2623,7 +2641,7 @@ class PlaybackService : MediaLibraryService() {
                 val canCrossfade = standbyPlayer != null &&
                     (activePlayer.isPlaying || activePlayer.playbackState == Player.STATE_READY)
 
-                if (!canCrossfade || standbyPlayer == null) {
+                if (!canCrossfade) {
                     val pos = alignedPosition(activePlayer.currentPosition)
                     val wasPlaying = activePlayer.playWhenReady
                     activePlayer.replaceMediaItem(currentIndex, targetMediaItem)
@@ -6423,7 +6441,7 @@ class PlaybackService : MediaLibraryService() {
         // Unless the listener chose to wait for it: nothing has played yet, so failing once
         // and reopening as DASH ([replayAsManifest]) is a pause before the first note, not a seam.
         if (quick != null && StreamContainer.isManifest(quick.url) && !waited) {
-            val url = runCatching { fallback.await().getOrThrow() }.getOrNull()
+            val url = runCatchingCancellable { fallback.await().getOrThrow() }.getOrNull()
             if (url != null) {
                 TrackLog.d(
                     "BitChord",
@@ -7382,7 +7400,7 @@ class PlaybackService : MediaLibraryService() {
         if (musicOnlyLookups[video.videoId]?.isActive == true) return
         musicOnlyLookups[video.videoId] = scope.launch {
             val audio = withTimeoutOrNull(MusicOnlyPlayback.ANSWER_TIMEOUT_MS) {
-                runCatching { YtMusicRepository.resolveAudio(video) }.getOrNull()
+                runCatchingCancellable { YtMusicRepository.resolveAudio(video) }.getOrNull()
             }
             musicOnlyLookups.remove(video.videoId)
             if (audio == null || audio.videoId == video.videoId) {

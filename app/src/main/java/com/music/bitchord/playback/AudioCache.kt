@@ -15,13 +15,17 @@ import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.TransferListener
+import androidx.media3.datasource.cache.Cache
 import androidx.media3.datasource.cache.CacheDataSource
+import androidx.media3.datasource.cache.CacheEvictor
 import androidx.media3.datasource.cache.CacheKeyFactory
+import androidx.media3.datasource.cache.CacheSpan
 import androidx.media3.datasource.cache.CacheWriter
 import androidx.media3.datasource.cache.ContentMetadata
 import androidx.media3.datasource.cache.ContentMetadataMutations
 import androidx.media3.datasource.cache.SimpleCache
 import java.io.IOException
+import com.music.bitchord.data.runCatchingCancellable
 import com.music.bitchord.data.innertube.StreamResolver
 import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.settings.AppSettings
@@ -42,13 +46,14 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.coroutineContext
 
 /**
@@ -85,6 +90,9 @@ object AudioCache {
      * ceiling rather than something the listener has to manage day to day.
      */
     private val evictor = DynamicLruCacheEvictor(AppSettings.DEFAULT_CACHE_LIMIT_BYTES)
+
+    /** Secondary O(1) index from track base key / mediaId to active cache keys. */
+    private val keyIndex = CacheKeyIndex()
 
     /**
      * How much of the next track to fetch. About 50 seconds at 160kbps — long
@@ -148,13 +156,6 @@ object AudioCache {
      * single-sourced; see [analysisHeadSize].
      */
     private const val MAX_ANALYSIS_TRACK_BYTES = 16L * 1024 * 1024
-
-    /**
-     * How long [renditionKeysFor]'s answer is reused. Short enough that a
-     * rendition which just started downloading is picked up well inside the
-     * several seconds an analysis takes anyway.
-     */
-    private const val RENDITION_KEYS_TTL_MS = 5_000L
 
     /**
      * Grace period before reading ahead. The seconds just after a track starts
@@ -228,7 +229,8 @@ object AudioCache {
         val dir = File(context.noBackupFilesDir, CACHE_DIR_NAME)
         val databaseProvider = StandaloneDatabaseProvider(context)
         migrateFromCacheDir(File(context.cacheDir, LEGACY_CACHE_DIR_NAME), dir, databaseProvider)
-        cache = SimpleCache(dir, evictor, databaseProvider)
+        keyIndex.clear()
+        cache = SimpleCache(dir, IndexingCacheEvictor(evictor, keyIndex), databaseProvider)
         // Builds before album/explicit/video-aware and credit-aware matching
         // may have cached a completely different recording under a YouTube
         // track's `#alt` key.
@@ -244,15 +246,25 @@ object AudioCache {
         // format is taken to be current rather than wiped.
         val format = state.getInt(KEY_CACHE_FORMAT, -1)
         if (format in 0 until CACHE_FORMAT) {
-            cache.keys.toList().forEach { runCatching { cache.removeResource(it) } }
+            cache.keys.toList().forEach { key ->
+                runCatching { cache.removeResource(key) }
+                    .onSuccess { keyIndex.removeKey(key) }
+            }
             TrackLog.d(TAG, "cleared the song cache for cache format $CACHE_FORMAT")
         }
         if (format != CACHE_FORMAT) state.edit().putInt(KEY_CACHE_FORMAT, CACHE_FORMAT).apply()
         if (state.getInt(KEY_MATCHING_SCHEMA, 0) < MATCHING_SCHEMA) {
             val stale = cache.keys.filter { it.endsWith(ALT_SUFFIX) }
-            stale.forEach { runCatching { cache.removeResource(it) } }
+            stale.forEach { key ->
+                runCatching { cache.removeResource(key) }
+                    .onSuccess { keyIndex.removeKey(key) }
+            }
             state.edit().putInt(KEY_MATCHING_SCHEMA, MATCHING_SCHEMA).apply()
             TrackLog.d(TAG, "invalidated ${stale.size} source cache entries after matcher upgrade")
+        }
+        cache.keys.forEach { key ->
+            val mediaId = runCatching { cache.getContentMetadata(key).get(META_MEDIA_ID, null as String?) }.getOrNull()
+            keyIndex.indexKey(key, mediaId)
         }
         // Nothing is playing yet, so a partial addon file has nobody to finish
         // it — see [dropForeignEntries]. Whole ones stay.
@@ -301,10 +313,13 @@ object AudioCache {
         analysisHeads.clear()
         analysisHeadsInFlight.clear()
         analysisHeadWant.clear()
-        renditionKeys.clear()
         scope.launch {
-            cache.keys.toList().forEach { runCatching { cache.removeResource(it) } }
-            _contentsChanged.value++
+            cache.keys.toList().forEach { key ->
+                runCatching { cache.removeResource(key) }
+                    .onSuccess { keyIndex.removeKey(key) }
+            }
+            keyIndex.clear()
+            _contentsChanged.update { it + 1 }
             withContext(Dispatchers.Main) { onComplete() }
         }
     }
@@ -339,15 +354,18 @@ object AudioCache {
         val exact = keyFactory.buildCacheKey(DataSpec(uri))
         val about = mediaIdIn(uri)
         val family = uri.getQueryParameter("v")?.let { videoId ->
-            cache.keys.filter { it == videoId || it.startsWith("$videoId#") }
-        } ?: emptyList()
+            keyIndex.keysFor(videoId, videoId)
+        } ?: emptySet()
         (family + exact).distinct().forEach { key ->
             if (keepComplete && isComplete(key)) {
                 TrackLog.d(TAG, "kept complete cache entry $key through a network failure", about = about)
                 return@forEach
             }
             runCatching { cache.removeResource(key) }
-                .onSuccess { TrackLog.d(TAG, "discarded cache entry $key", about = about) }
+                .onSuccess {
+                    keyIndex.removeKey(key)
+                    TrackLog.d(TAG, "discarded cache entry $key", about = about)
+                }
                 .onFailure { TrackLog.d(TAG, "cache entry $key still in use: ${it.message}", about = about) }
         }
     }
@@ -372,7 +390,10 @@ object AudioCache {
     fun discardRendition(uri: Uri) {
         val key = keyFactory.buildCacheKey(DataSpec(uri))
         runCatching { cache.removeResource(key) }
-            .onSuccess { TrackLog.d(TAG, "discarded unused rendition $key", about = mediaIdIn(uri)) }
+            .onSuccess {
+                keyIndex.removeKey(key)
+                TrackLog.d(TAG, "discarded unused rendition $key", about = mediaIdIn(uri))
+            }
             .onFailure { TrackLog.d(TAG, "rendition $key still in use: ${it.message}", about = mediaIdIn(uri)) }
     }
 
@@ -409,6 +430,7 @@ object AudioCache {
         }
         return runCatching { cache.removeResource(key) }
             .onSuccess {
+                keyIndex.removeKey(key)
                 TrackLog.d(TAG, "discarded undecodable rendition $key", about = about)
                 // Deleting the bytes is only half of it. The head fetch runs once
                 // per track per session, so without this the entry it just made
@@ -695,10 +717,9 @@ object AudioCache {
         playable.forEach { notedSongs[it.videoId] = it }
         if (!::cache.isInitialized) return
         scope.launch {
-            val keys = cache.keys
             playable.forEach { song ->
                 val base = cacheKeyBaseOf(song.videoId)
-                keys.filter { it == base || it.startsWith("$base#") }.forEach { key ->
+                keyIndex.keysFor(song.videoId, base).forEach { key ->
                     runCatching {
                         val meta = cache.getContentMetadata(key)
                         if (meta.get(META_ORIGIN, null as String?) == null) return@runCatching
@@ -766,6 +787,7 @@ object AudioCache {
         if (spec.uri.scheme != "bitchord") return
         val mediaId = mediaIdIn(spec.uri) ?: return
         val key = spec.key ?: keyFactory.buildCacheKey(spec)
+        keyIndex.indexKey(key, mediaId)
         val origin = originOf(spec.uri, mediaId, servedUrl)
         val song = notedSongs[mediaId]
         // Automix's analysis-only read: its own YouTube Opus download, made
@@ -902,11 +924,7 @@ object AudioCache {
     /** Every cache key holding a rendition of [mediaId]; see [keyFactory]. */
     private fun keysOf(mediaId: String): List<String> {
         val base = cacheKeyBaseOf(mediaId)
-        return cache.keys.filter { key ->
-            key == base || key.startsWith("$base#") ||
-                runCatching { cache.getContentMetadata(key).get(META_MEDIA_ID, null as String?) }
-                    .getOrNull() == mediaId
-        }
+        return keyIndex.keysFor(mediaId, base).toList()
     }
 
     /**
@@ -938,15 +956,17 @@ object AudioCache {
         analysisHeads.remove(mediaId)
         analysisHeadsInFlight.remove(mediaId)
         analysisHeadWant.remove(mediaId)
-        renditionKeys.remove(mediaId)
         var removed = 0
         keysOf(mediaId).forEach { key ->
             runCatching { cache.removeResource(key) }
-                .onSuccess { removed++ }
+                .onSuccess {
+                    keyIndex.removeKey(key)
+                    removed++
+                }
                 .onFailure { TrackLog.d(TAG, "cache entry $key still in use: ${it.message}", about = mediaId) }
         }
         TrackLog.d(TAG, "removed $removed cache entries at the listener's request", about = mediaId)
-        _contentsChanged.value++
+        _contentsChanged.update { it + 1 }
         removed
     }
 
@@ -1089,11 +1109,11 @@ object AudioCache {
                 if (mediaId != null && mediaId in keep) return@forEach
                 runCatching { cache.removeResource(key) }
                     .onSuccess {
+                        keyIndex.removeKey(key)
                         dropped++
                         mediaId?.let { id ->
                             analysisHeads.remove(id)
                             analysisHeadWant.remove(id)
-                            renditionKeys.remove(id)
                         }
                     }
                     .onFailure { TrackLog.d(TAG, "unkept cache entry $key still in use: ${it.message}") }
@@ -1246,48 +1266,47 @@ object AudioCache {
         if (!DirectSourceGate.isActive() || StreamChoice.of(videoId) != null) return
         val key = keyFactory.buildCacheKey(DataSpec(uri))
         if (!heldByYouTube(key) || isOffline()) return
-        try {
-            runBlocking<Unit>(TrackLog.about(videoId)) {
-                // The same hold the resolver applies, so a track prepared early
-                // for a gapless start is not searched for before its window.
-                DirectSourceGate.awaitOpen(videoId)
-                val addon = runCatching { DirectSourceGate.lookup(videoId, SourceResolver.targetIn(uri)) }
-                    .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
-                    .getOrNull()
-                // Read-ahead may have settled it while this waited.
-                if (StreamChoice.of(videoId) != null) return@runBlocking
-                if (addon != null) {
-                    dropYouTubeEntry(key, videoId)
-                    // Pinned only once the Opus is really gone. Otherwise the
-                    // addon's file would continue it, and YouTube finishing its
-                    // own entry is the lesser loss.
-                    if (!heldByYouTube(key)) {
-                        StreamChoice.remember(videoId, addon, substituted = true)
-                        return@runBlocking
-                    }
+        runBlockingIo(
+            context = TrackLog.about(videoId),
+            interruptedMessage = "direct lookup for $videoId interrupted",
+        ) {
+            // The same hold the resolver applies, so a track prepared early
+            // for a gapless start is not searched for before its window.
+            DirectSourceGate.awaitOpen(videoId)
+            val addon = runCatchingCancellable { DirectSourceGate.lookup(videoId, SourceResolver.targetIn(uri)) }
+                .getOrNull()
+            // Read-ahead may have settled it while this waited.
+            if (StreamChoice.of(videoId) != null) return@runBlockingIo
+            if (addon != null) {
+                dropYouTubeEntry(key, videoId)
+                // Pinned only once the Opus is really gone. Otherwise the
+                // addon's file would continue it, and YouTube finishing its
+                // own entry is the lesser loss.
+                if (!heldByYouTube(key)) {
+                    StreamChoice.remember(videoId, addon, substituted = true)
+                    return@runBlockingIo
                 }
-                runCatching { StreamResolver.resolve(videoId) }
-                    .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
-                    .getOrNull()
-                    ?.let { url ->
-                        StreamChoice.remember(
-                            videoId,
-                            SourceStream(url, headers = StreamResolver.mediaHeadersFor(url)),
-                            substituted = false,
-                        )
-                        DirectSourceGate.startedOnYouTube(videoId, SourceResolver.targetIn(uri))
-                    }
             }
-        } catch (e: InterruptedException) {
-            // A released media period interrupts its loader; that is a skip.
-            throw java.io.InterruptedIOException("direct lookup for $videoId interrupted")
+            runCatchingCancellable { StreamResolver.resolve(videoId) }
+                .getOrNull()
+                ?.let { url ->
+                    StreamChoice.remember(
+                        videoId,
+                        SourceStream(url, headers = StreamResolver.mediaHeadersFor(url)),
+                        substituted = false,
+                    )
+                    DirectSourceGate.startedOnYouTube(videoId, SourceResolver.targetIn(uri))
+                }
         }
     }
 
     /** Clears [key]'s YouTube bytes so an addon's file can fill it from the top. */
     private fun dropYouTubeEntry(key: String, videoId: String) {
         runCatching { cache.removeResource(key) }
-            .onSuccess { TrackLog.d(TAG, "dropped cached YouTube copy $key for the addon's", about = videoId) }
+            .onSuccess {
+                keyIndex.removeKey(key)
+                TrackLog.d(TAG, "dropped cached YouTube copy $key for the addon's", about = videoId)
+            }
             .onFailure { TrackLog.d(TAG, "cache entry $key still in use: ${it.message}", about = videoId) }
     }
 
@@ -1323,6 +1342,7 @@ object AudioCache {
         .setCacheKeyFactory(keyFactory)
 
     /** Set once the player exists; read-ahead resolves streams the same way. */
+    @Volatile
     private var upstreamFactory: DataSource.Factory? = null
 
     fun setUpstream(factory: DataSource.Factory) {
@@ -1357,9 +1377,11 @@ object AudioCache {
         return factory to Uri.parse(AutomixAnalysisSource.opusUri(videoId))
     }
 
-    private var job: Job? = null
-    private var pendingQueue: List<String> = emptyList()
-    private var pendingPlan = ReadAheadPlan()
+    private val prefetchLock = Any()
+    @Volatile private var job: Job? = null
+    @Volatile private var pendingQueue: List<String> = emptyList()
+    @Volatile private var pendingPlan = ReadAheadPlan()
+    private val prefetchGeneration = AtomicLong(0L)
 
     /**
      * Gets the queue ahead of the one playing warmed up, in play order.
@@ -1389,11 +1411,16 @@ object AudioCache {
      */
     fun prefetchQueue(upcoming: List<Upcoming>, plan: ReadAheadPlan = ReadAheadPlan()) {
         val mediaIds = upcoming.map { it.mediaId }
-        if (mediaIds == pendingQueue && plan == pendingPlan) return
-        pendingPlan = plan
-        android.util.Log.d("BCFetchDebug", "prefetchQueue: head ${pendingQueue.firstOrNull()} -> ${mediaIds.firstOrNull()}")
-        pendingQueue = mediaIds
-        job?.cancel()
+        val generation: Long
+        synchronized(prefetchLock) {
+            if (mediaIds == pendingQueue && plan == pendingPlan) return
+            pendingPlan = plan
+            android.util.Log.d("BCFetchDebug", "prefetchQueue: head ${pendingQueue.firstOrNull()} -> ${mediaIds.firstOrNull()}")
+            pendingQueue = mediaIds
+            generation = prefetchGeneration.incrementAndGet()
+            job?.cancel()
+            job = null
+        }
         // Both halves of the read-ahead below go through [StreamResolver],
         // which speaks YouTube ids and nothing else. A source-backed track
         // handed to it resolves to a failure, so filtering here saves a dead
@@ -1429,8 +1456,9 @@ object AudioCache {
         // source pinned and their bytes read, one after another so the playing track's
         // own download is never shared out three ways. See [ReadAheadPlan].
         val ahead = videoIds.take(plan.depth)
-        job = scope.launch {
+        val launched = scope.launch {
             for ((index, next) in ahead.withIndex()) {
+                if (!isReadAheadTarget(next, generation, prefetchGeneration.get(), pendingQueue)) return@launch
                 val target = upcoming.firstOrNull { it.mediaId == next }?.target
                 // A track the listener reverted plays from its own `#original`
                 // rendition — see [OriginalVersion] — while read-ahead builds its
@@ -1491,7 +1519,7 @@ object AudioCache {
                     if (index == 0) delay(PREFETCH_DELAY_MS)
                     withContext(TrackLog.about(next)) {
                         fetch(next, 0, PRELOAD_BYTES)
-                        fetchWhole(next)
+                        fetchWhole(next, generation)
                     }
                     if (warmed?.format?.isLossless == true) LosslessReady.add(next)
                 } else if (warmed == null) {
@@ -1517,12 +1545,20 @@ object AudioCache {
                     }
             }
         }
+        synchronized(prefetchLock) {
+            if (prefetchGeneration.get() == generation) {
+                job = launched
+            } else {
+                launched.cancel()
+            }
+        }
     }
 
     /** KO: past this, a read-ahead pin is asked again before its track plays (StreamChoice keeps 15 min). */
     private const val REPIN_AFTER_MS = 10 * 60 * 1000L
 
-    private var directJob: Job? = null
+    private val directLock = Any()
+    @Volatile private var directJob: Job? = null
 
     /**
      * Direct Source Stream's read-ahead: one track, the next, started once the
@@ -1541,50 +1577,54 @@ object AudioCache {
      * instead, see [DirectSourceGate.startedOnYouTube].
      */
     fun prefetchDirect(upcoming: Upcoming) {
-        directJob?.cancel()
         val id = upcoming.mediaId
-        // A source-backed row resolves through its own source when opened, and
-        // a downloaded or reverted track never reads this entry at all.
-        if (SourceRegistry.parseTrackKey(id) != null || id in Downloads.saved.value || OriginalVersion.isPinned(id)) {
-            directJob = null
-            return
-        }
-        directJob = scope.launch(TrackLog.about(id)) {
-            if (StreamChoice.of(id) == null) {
-                val addon = runCatching { DirectSourceGate.lookup(id, upcoming.target) }
-                    .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
-                    .getOrNull()
-                val stream = addon ?: runCatching {
-                    val url = StreamResolver.resolve(id)
-                    SourceStream(url, headers = StreamResolver.mediaHeadersFor(url))
-                }
-                    .onFailure {
-                        if (it is kotlinx.coroutines.CancellationException) throw it
-                        TrackLog.d(TAG, "direct read-ahead could not resolve $id: ${it.message}", about = id)
-                    }
-                    .getOrNull()
-                    ?: return@launch
-                if (StreamChoice.of(id) == null) {
-                    // An addon pinned over YouTube's Opus from an earlier play
-                    // would have its head read straight off that Opus and its
-                    // rest streamed after it — see [settleDirectEntry]. The
-                    // Opus goes first, or the addon is not pinned at all and
-                    // playback's own open settles it.
-                    val key = cacheKeyOf(Uri.parse("bitchord://watch?v=$id"))
-                    if (addon != null && heldByYouTube(key)) dropYouTubeEntry(key, id)
-                    if (addon != null && heldByYouTube(key)) return@launch
-                    StreamChoice.remember(id, stream, substituted = addon != null)
-                    if (addon == null) DirectSourceGate.startedOnYouTube(id, upcoming.target)
-                }
+        synchronized(directLock) {
+            directJob?.cancel()
+            // A source-backed row resolves through its own source when opened, and
+            // a downloaded or reverted track never reads this entry at all.
+            if (SourceRegistry.parseTrackKey(id) != null || id in Downloads.saved.value || OriginalVersion.isPinned(id)) {
+                directJob = null
+                return
             }
-            fetch(id, 0, PRELOAD_BYTES)
+            directJob = scope.launch(TrackLog.about(id)) {
+                if (StreamChoice.of(id) == null) {
+                    val addon = runCatching { DirectSourceGate.lookup(id, upcoming.target) }
+                        .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
+                        .getOrNull()
+                    val stream = addon ?: runCatching {
+                        val url = StreamResolver.resolve(id)
+                        SourceStream(url, headers = StreamResolver.mediaHeadersFor(url))
+                    }
+                        .onFailure {
+                            if (it is kotlinx.coroutines.CancellationException) throw it
+                            TrackLog.d(TAG, "direct read-ahead could not resolve $id: ${it.message}", about = id)
+                        }
+                        .getOrNull()
+                        ?: return@launch
+                    if (StreamChoice.of(id) == null) {
+                        // An addon pinned over YouTube's Opus from an earlier play
+                        // would have its head read straight off that Opus and its
+                        // rest streamed after it — see [settleDirectEntry]. The
+                        // Opus goes first, or the addon is not pinned at all and
+                        // playback's own open settles it.
+                        val key = cacheKeyOf(Uri.parse("bitchord://watch?v=$id"))
+                        if (addon != null && heldByYouTube(key)) dropYouTubeEntry(key, id)
+                        if (addon != null && heldByYouTube(key)) return@launch
+                        StreamChoice.remember(id, stream, substituted = addon != null)
+                        if (addon == null) DirectSourceGate.startedOnYouTube(id, upcoming.target)
+                    }
+                }
+                fetch(id, 0, PRELOAD_BYTES)
+            }
         }
     }
 
     /** Drops [prefetchDirect]'s work for a track the queue has moved away from. */
     fun cancelDirect() {
-        directJob?.cancel()
-        directJob = null
+        synchronized(directLock) {
+            directJob?.cancel()
+            directJob = null
+        }
     }
 
     /**
@@ -1605,9 +1645,12 @@ object AudioCache {
      * for one already in hand.
      */
     fun cancel() {
-        pendingQueue = emptyList()
-        job?.cancel()
-        job = null
+        synchronized(prefetchLock) {
+            prefetchGeneration.incrementAndGet()
+            pendingQueue = emptyList()
+            job?.cancel()
+            job = null
+        }
     }
 
     /**
@@ -1618,7 +1661,7 @@ object AudioCache {
      * ahead and the player now owns this track — so there is no point hammering
      * it. A few spaced retries cover the hand-over, and then it is left alone.
      */
-    private suspend fun fetchWhole(videoId: String) {
+    private suspend fun fetchWhole(videoId: String, generation: Long) {
         repeat(MAX_ATTEMPTS) {
             // The race this retry loop exists to cover is the *queue's own*:
             // cancelling [job] tells a blocking network read to stop, but that
@@ -1627,23 +1670,23 @@ object AudioCache {
             // into asking for it again by the time [prefetchQueue] has moved
             // this track's job on to a different one. Re-checking here is
             // what makes that overlap cost one interrupted read instead of
-            // up to four full ones: once this videoId is no longer the track
-            // [pendingQueue] actually wants read ahead, every further attempt
-            // is spent on a track something else now owns, and asking again
-            // in five seconds would only be wrong for longer.
-            if (pendingQueue.firstOrNull() != videoId) {
+            // up to four full ones: once this videoId is no longer part of the
+            // active [prefetchQueue] generation, every further attempt is spent
+            // on a track something else now owns, and asking again in five
+            // seconds would only be wrong for longer.
+            if (!isReadAheadTarget(videoId, generation, prefetchGeneration.get(), pendingQueue)) {
                 TrackLog.d(TAG, "$videoId is no longer the read-ahead target; stopping", about = videoId)
                 return
             }
-            if (cacheWholeOnce(videoId)) return
+            if (cacheWholeOnce(videoId, generation)) return
             delay(RETRY_DELAY_MS)
         }
         TrackLog.d(TAG, "stopped short of caching $videoId in full", about = videoId)
     }
 
     /** @return true once every range of [videoId] is on disk. */
-    private suspend fun cacheWholeOnce(videoId: String): Boolean {
-        val total = runCatching { StreamResolver.contentLength(videoId) }.getOrNull()
+    private suspend fun cacheWholeOnce(videoId: String, generation: Long): Boolean {
+        val total = runCatchingCancellable { StreamResolver.contentLength(videoId) }.getOrNull()
             ?: return false
 
         val key = cacheKeyOf(Uri.parse("bitchord://watch?v=$videoId"))
@@ -1653,7 +1696,7 @@ object AudioCache {
             // to need several chunks can lose the race partway through one,
             // and a queue change mid-pass is exactly the "the player has it
             // now" case the guard in [fetchWhole] exists for.
-            if (pendingQueue.firstOrNull() != videoId) return false
+            if (!isReadAheadTarget(videoId, generation, prefetchGeneration.get(), pendingQueue)) return false
             val length = minOf(CHUNK_BYTES, total - position)
             if (cache.getCachedBytes(key, position, length) < length) {
                 fetch(videoId, position, length)
@@ -2039,6 +2082,7 @@ object AudioCache {
         if (held >= want) return false
         return runCatching { cache.removeResource(videoId) }
             .onSuccess {
+                keyIndex.removeKey(videoId)
                 TrackLog.d(TAG, "cleared partial analysis head for $videoId ($held of $want)", about = videoId)
             }
             .onFailure {
@@ -2090,7 +2134,9 @@ object AudioCache {
      * [cacheFactory], YouTube or not.
      */
     fun isFullyCached(uri: Uri): Boolean {
-        val contentLength = contentLengthOf(uri)
+        if (!::cache.isInitialized) return false
+        val key = keyFactory.buildCacheKey(DataSpec(uri))
+        val contentLength = contentLengthForKey(key)
         if (contentLength <= 0) return false
         // [Cache.getCachedLength], not [Cache.getCachedBytes]. The latter counts
         // every cached byte in the span *however it is scattered*, so a
@@ -2102,7 +2148,7 @@ object AudioCache {
         // That is how a four-minute track came to be analysed as ending at
         // 61 seconds and transitioned out of at 56. Contiguous-from-zero is what
         // "fully cached" was always meant to mean.
-        return cachedPrefixBytes(uri) >= contentLength
+        return cachedPrefixBytesForKey(key, contentLength) >= contentLength
     }
 
     /**
@@ -2115,7 +2161,7 @@ object AudioCache {
     fun contentLengthOf(uri: Uri): Long {
         if (!::cache.isInitialized) return 0L
         val key = keyFactory.buildCacheKey(DataSpec(uri))
-        return ContentMetadata.getContentLength(cache.getContentMetadata(key)).coerceAtLeast(0L)
+        return contentLengthForKey(key)
     }
 
     /**
@@ -2130,13 +2176,23 @@ object AudioCache {
     fun cachedPrefixBytes(uri: Uri): Long {
         if (!::cache.isInitialized) return 0L
         val key = keyFactory.buildCacheKey(DataSpec(uri))
+        return cachedPrefixBytesForKey(key)
+    }
+
+    private fun contentLengthForKey(key: String): Long =
+        ContentMetadata.getContentLength(cache.getContentMetadata(key)).coerceAtLeast(0L)
+
+    private fun cachedPrefixBytesForKey(
+        key: String,
+        contentLength: Long = contentLengthForKey(key),
+    ): Long {
         // Probed over a fixed span rather than the content length. The length is
         // only recorded once something has *opened* the rendition, and the whole
         // point of this measurement is a track nothing has opened yet — read-
         // ahead has written its opening bytes and nothing else has touched it.
         // Requiring the length here made this return zero for exactly the
         // tracks it exists to describe.
-        val probe = contentLengthOf(uri).takeIf { it > 0 } ?: HEAD_PROBE_BYTES
+        val probe = contentLength.takeIf { it > 0 } ?: HEAD_PROBE_BYTES
         // Negative means "this many bytes of hole", i.e. position 0 isn't cached at all.
         return cache.getCachedLength(key, 0, probe).coerceAtLeast(0L)
     }
@@ -2197,40 +2253,10 @@ object AudioCache {
     }
 
     /**
-     * Which cache keys belong to [videoId], memoized.
-     *
-     * [SimpleCache.getKeys] copies the entire key set on every call, and this
-     * runs on the main thread twice per crossfade tick — four times a second,
-     * against a cache holding every track ever played. Which *renditions* exist
-     * changes only when a new one starts downloading, so it is safe to hold for
-     * a few seconds; how much of each is on disk is not memoized and is still
-     * read fresh every time.
+     * Which cache keys belong to [videoId], served directly from [keyIndex] in O(1).
      */
-    private fun renditionKeysFor(videoId: String): List<String> {
-        val now = SystemClock.elapsedRealtime()
-        renditionKeys[videoId]?.let { (at, keys) ->
-            if (now - at < RENDITION_KEYS_TTL_MS) return keys
-        }
-        val keys = cache.keys.filter { it == videoId || it.startsWith("$videoId#") }
-        // An empty answer is never remembered. The head round asks this
-        // question a moment before it starts writing — to log `held=` — and
-        // a five-second "no keys" memo taken then hides the very bytes it is
-        // about to write from [renditionsOf], while [alignmentPrefixBytes]'s
-        // direct reads see them the moment they land and open the gate. The
-        // aligner, which goes only through this list, would then measure an
-        // empty disk for the rest of the memo's life: the switch fails, the
-        // retap five seconds later succeeds, and the wait in between is this
-        // entry. Cold is the one state where the list is guaranteed to change
-        // next, so cold is the one state that cannot be cached.
-        if (keys.isNotEmpty()) {
-            renditionKeys[videoId] = now to keys
-        } else {
-            renditionKeys.remove(videoId)
-        }
-        return keys
-    }
-
-    private val renditionKeys = ConcurrentHashMap<String, Pair<Long, List<String>>>()
+    private fun renditionKeysFor(videoId: String): List<String> =
+        keyIndex.keysFor(videoId, videoId).toList()
 
     /** The cache key [uri] itself resolves to right now — the rendition the player is using. */
     fun cacheKeyOf(uri: Uri): String = keyFactory.buildCacheKey(DataSpec(uri))
@@ -2462,7 +2488,7 @@ object AudioCache {
             .build()
         val writer = CacheWriter(source, spec, /* temporaryBuffer = */ null, /* listener = */ null)
 
-        runCatching {
+        runCatchingCancellable {
             withContext(Dispatchers.IO) {
                 // CacheWriter blocks in a read loop and checks this flag between
                 // reads; cancelling the coroutine alone would leave it running.
@@ -2486,6 +2512,149 @@ object AudioCache {
                 about = about,
             )
         }
+    }
+}
+
+/**
+ * Whether [videoId] still belongs to the active [AudioCache.prefetchQueue] run.
+ *
+ * Uses both the queue membership check (so 2nd/3rd tracks in a multi-track
+ * read-ahead plan and tracks shifted past filtered items are not aborted) and
+ * the generation token (so a cancelled or superseded prefetch job stops even
+ * if the same [videoId] appears in the new queue).
+ */
+internal fun isReadAheadTarget(
+    videoId: String,
+    generation: Long,
+    activeGeneration: Long,
+    queue: List<String>,
+): Boolean = generation == activeGeneration && videoId in queue
+
+/**
+ * Thread-safe secondary index mapping a track's base key (or recorded mediaId)
+ * to the active [SimpleCache] keys belonging to it, avoiding O(P * K) cache
+ * scans and full-cache metadata reads.
+ */
+internal class CacheKeyIndex {
+    private val lock = Any()
+    private val keysByOwner = HashMap<String, LinkedHashSet<String>>()
+    private val ownersByKey = HashMap<String, LinkedHashSet<String>>()
+    private val spanCounts = HashMap<String, Int>()
+
+    fun onSpanAdded(key: String) {
+        synchronized(lock) {
+            spanCounts[key] = (spanCounts[key] ?: 0) + 1
+            addOwnerLocked(baseKeyOf(key), key)
+        }
+    }
+
+    fun onSpanRemoved(key: String) {
+        synchronized(lock) {
+            val remaining = (spanCounts[key] ?: 0) - 1
+            if (remaining > 0) {
+                spanCounts[key] = remaining
+            } else {
+                spanCounts.remove(key)
+                removeKeyLocked(key)
+            }
+        }
+    }
+
+    fun onSpanTouched(oldKey: String, newKey: String) {
+        if (oldKey == newKey) return
+        synchronized(lock) {
+            val oldRemaining = (spanCounts[oldKey] ?: 0) - 1
+            if (oldRemaining > 0) {
+                spanCounts[oldKey] = oldRemaining
+            } else {
+                spanCounts.remove(oldKey)
+                removeKeyLocked(oldKey)
+            }
+            spanCounts[newKey] = (spanCounts[newKey] ?: 0) + 1
+            addOwnerLocked(baseKeyOf(newKey), newKey)
+        }
+    }
+
+    fun indexKey(key: String, mediaId: String? = null) {
+        synchronized(lock) {
+            addOwnerLocked(baseKeyOf(key), key)
+            if (!mediaId.isNullOrBlank()) {
+                addOwnerLocked(mediaId, key)
+            }
+        }
+    }
+
+    fun removeKey(key: String) {
+        synchronized(lock) {
+            spanCounts.remove(key)
+            removeKeyLocked(key)
+        }
+    }
+
+    fun clear() {
+        synchronized(lock) {
+            keysByOwner.clear()
+            ownersByKey.clear()
+            spanCounts.clear()
+        }
+    }
+
+    fun keysFor(mediaId: String, base: String = mediaId): Set<String> {
+        synchronized(lock) {
+            val byBase = keysByOwner[base]
+            val byMedia = if (mediaId != base) keysByOwner[mediaId] else null
+            if (byBase == null && byMedia == null) return emptySet()
+            val result = LinkedHashSet<String>((byBase?.size ?: 0) + (byMedia?.size ?: 0))
+            if (byBase != null) result.addAll(byBase)
+            if (byMedia != null) result.addAll(byMedia)
+            return result
+        }
+    }
+
+    private fun addOwnerLocked(owner: String, key: String) {
+        keysByOwner.getOrPut(owner) { LinkedHashSet() }.add(key)
+        ownersByKey.getOrPut(key) { LinkedHashSet() }.add(owner)
+    }
+
+    private fun removeKeyLocked(key: String) {
+        val owners = ownersByKey.remove(key) ?: return
+        for (owner in owners) {
+            val keys = keysByOwner[owner] ?: continue
+            keys.remove(key)
+            if (keys.isEmpty()) keysByOwner.remove(owner)
+        }
+    }
+
+    companion object {
+        fun baseKeyOf(cacheKey: String): String = cacheKey.substringBefore('#')
+    }
+}
+
+@UnstableApi
+private class IndexingCacheEvictor(
+    private val delegate: CacheEvictor,
+    private val keyIndex: CacheKeyIndex,
+) : CacheEvictor {
+    override fun requiresCacheSpanTouches(): Boolean = delegate.requiresCacheSpanTouches()
+
+    override fun onCacheInitialized() = delegate.onCacheInitialized()
+
+    override fun onStartFile(cache: Cache, key: String, position: Long, length: Long) =
+        delegate.onStartFile(cache, key, position, length)
+
+    override fun onSpanAdded(cache: Cache, span: CacheSpan) {
+        keyIndex.onSpanAdded(span.key)
+        delegate.onSpanAdded(cache, span)
+    }
+
+    override fun onSpanRemoved(cache: Cache, span: CacheSpan) {
+        keyIndex.onSpanRemoved(span.key)
+        delegate.onSpanRemoved(cache, span)
+    }
+
+    override fun onSpanTouched(cache: Cache, oldSpan: CacheSpan, newSpan: CacheSpan) {
+        keyIndex.onSpanTouched(oldSpan.key, newSpan.key)
+        delegate.onSpanTouched(cache, oldSpan, newSpan)
     }
 }
 

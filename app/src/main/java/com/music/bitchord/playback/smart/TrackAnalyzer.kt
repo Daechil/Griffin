@@ -108,16 +108,47 @@ class TrackAnalyzer(private val context: Context, private val cache: AudioCache)
     /** The last thermal status the system reported; see [overheated]. */
     @Volatile private var thermalStatus = 0
 
+    private val thermalLock = Any()
+    @Volatile private var thermalReleased = false
+    @Volatile private var thermalRegistered = false
+    private var thermalPowerManager: PowerManager? = null
+    private var thermalListener: Any? = null
+
     /**
      * Registered on first use rather than at construction, for the reason
      * [resolver] gives: there is no base context to ask for a service yet.
      */
-    private val thermalWatch by lazy {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            context.getSystemService(PowerManager::class.java)?.let { power ->
-                thermalStatus = power.currentThermalStatus
-                power.addThermalStatusListener(Runnable::run) { thermalStatus = it }
-            }
+    private fun ensureThermalWatch() {
+        if (thermalRegistered || thermalReleased || Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
+        synchronized(thermalLock) {
+            if (thermalRegistered || thermalReleased) return
+            val power = context.getSystemService(PowerManager::class.java) ?: return
+            thermalStatus = power.currentThermalStatus
+            val listener = PowerManager.OnThermalStatusChangedListener { thermalStatus = it }
+            power.addThermalStatusListener(Runnable::run, listener)
+            thermalPowerManager = power
+            thermalListener = listener
+            thermalRegistered = true
+        }
+    }
+
+    private fun releaseThermalWatch() {
+        val power: PowerManager?
+        val listener: Any?
+        synchronized(thermalLock) {
+            thermalReleased = true
+            if (!thermalRegistered) return
+            power = thermalPowerManager
+            listener = thermalListener
+            thermalPowerManager = null
+            thermalListener = null
+            thermalRegistered = false
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+            power != null &&
+            listener is PowerManager.OnThermalStatusChangedListener
+        ) {
+            runCatching { power.removeThermalStatusListener(listener) }
         }
     }
 
@@ -132,7 +163,7 @@ class TrackAnalyzer(private val context: Context, private val cache: AudioCache)
      */
     private val overheated: Boolean
         get() {
-            thermalWatch
+            ensureThermalWatch()
             return thermalStatus >= PowerManager.THERMAL_STATUS_SEVERE
         }
 
@@ -1542,6 +1573,7 @@ class TrackAnalyzer(private val context: Context, private val cache: AudioCache)
     }
 
     fun release() {
+        releaseThermalWatch()
         executor.shutdownNow()
         sourceResolutionScope.cancel()
         sourceAnalysisUris.clear()

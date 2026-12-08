@@ -11,12 +11,18 @@ import com.music.bitchord.data.TrackLog
 import com.music.bitchord.data.listentogether.ListenTogether
 import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.settings.AppSettings
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
+import java.io.IOException
+import java.io.InterruptedIOException
+import kotlin.coroutines.CoroutineContext
+import kotlin.coroutines.EmptyCoroutineContext
 
 /**
  * "Prefer music-only version": a music video is heard as its catalogue song,
@@ -116,7 +122,10 @@ object MusicOnlyPlayback {
                 if (holds(dataSpec.uri)) {
                     mediaIdIn(dataSpec.uri)?.let { videoId ->
                         TrackLog.d(TAG, "holding music video for its audio version", about = videoId)
-                        runBlocking { awaitAnswer(videoId) }
+                        runBlockingIo(
+                            timeoutMessage = "Music-only hold timed out for $videoId",
+                            interruptedMessage = "Music-only hold interrupted for $videoId",
+                        ) { awaitAnswer(videoId) }
                     }
                 }
                 return inner.open(dataSpec)
@@ -149,3 +158,22 @@ fun Song.asMusicOnlyOf(video: Song): Song = copy(
     playbackSourceType = video.playbackSourceType,
     playbackSourceId = video.playbackSourceId,
 )
+
+/**
+ * Runs a suspending [block] synchronously from a Media3 `DataSource` / `Resolver`
+ * seam, translating coroutine timeouts to [IOException] (preserving cause) and
+ * thread interrupts to [InterruptedIOException] while restoring the interrupt flag.
+ */
+internal fun <T> runBlockingIo(
+    context: CoroutineContext = EmptyCoroutineContext,
+    timeoutMessage: String = "Blocking playback I/O timed out",
+    interruptedMessage: String = "Blocking playback I/O interrupted",
+    block: suspend CoroutineScope.() -> T,
+): T = try {
+    runBlocking(context, block)
+} catch (e: TimeoutCancellationException) {
+    throw IOException(timeoutMessage, e)
+} catch (e: InterruptedException) {
+    Thread.currentThread().interrupt()
+    throw InterruptedIOException(interruptedMessage).apply { initCause(e) }
+}
