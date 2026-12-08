@@ -20,6 +20,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.GraphicEq
@@ -53,6 +55,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.toSize
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.music.bitchord.R
@@ -519,21 +522,30 @@ private fun BandSliders(
             .padding(horizontal = ROW_INSET - 4.dp, vertical = 14.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
+        val labelStyle = MaterialTheme.typography.labelSmall
+        val labelAutoSize = TextAutoSize.StepBased(
+            minFontSize = 5.sp,
+            maxFontSize = labelStyle.fontSize,
+            stepSize = 0.5.sp,
+        )
         EqLayout.MANUAL_BANDS_HZ.forEachIndexed { index, hz ->
             val value = bands.getOrElse(index) { 0f }
+            val gainColor = if (abs(value) < 0.05f) {
+                MaterialTheme.colorScheme.onSurfaceVariant
+            } else {
+                MaterialTheme.colorScheme.primary
+            }
             Column(
                 modifier = Modifier.weight(1f),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                Text(
+                BasicText(
                     text = formatGain(value),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (abs(value) < 0.05f) {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    } else {
-                        MaterialTheme.colorScheme.primary
-                    },
+                    style = labelStyle.copy(color = gainColor, textAlign = TextAlign.Center),
                     maxLines = 1,
+                    softWrap = false,
+                    autoSize = labelAutoSize,
+                    modifier = Modifier.padding(horizontal = 1.dp),
                 )
                 Spacer(Modifier.height(8.dp))
                 BandFader(
@@ -544,12 +556,16 @@ private fun BandSliders(
                     },
                 )
                 Spacer(Modifier.height(8.dp))
-                Text(
+                BasicText(
                     text = formatFrequency(hz),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = TextAlign.Center,
+                    style = labelStyle.copy(
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                    ),
                     maxLines = 1,
+                    softWrap = false,
+                    autoSize = labelAutoSize,
+                    modifier = Modifier.padding(horizontal = 1.dp),
                 )
             }
         }

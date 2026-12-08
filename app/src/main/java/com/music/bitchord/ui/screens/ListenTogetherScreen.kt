@@ -16,9 +16,11 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -50,6 +52,9 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import com.music.bitchord.ui.components.IosSwitch
+import com.music.bitchord.ui.components.KoWindow
+import com.music.bitchord.ui.components.WindowLine
+import com.music.bitchord.ui.components.windowCard
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -717,7 +722,9 @@ internal fun PartyCodeField(
 
     Box(Modifier.fillMaxWidth()) {
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(IntrinsicSize.Min),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             repeat(ListenTogether.CODE_LENGTH) { index ->
@@ -728,7 +735,7 @@ internal fun PartyCodeField(
                     // something being wrong with it.
                     active = focused && index == code.length.coerceAtMost(ListenTogether.CODE_LENGTH - 1),
                     enabled = enabled,
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.weight(1f).fillMaxHeight(),
                 )
             }
         }
@@ -782,12 +789,13 @@ private fun CodeCell(
     )
     Box(
         modifier = modifier
-            .height(52.dp)
+            .heightIn(min = 52.dp)
             // surfaceVariant, because these now live in a sheet whose container
             // is the page background: a cell painted in that colour is a cell
             // nobody can see.
             .background(MaterialTheme.colorScheme.surfaceVariant, CODE_CELL_SHAPE)
-            .border(1.5.dp, ring, CODE_CELL_SHAPE),
+            .border(1.5.dp, ring, CODE_CELL_SHAPE)
+            .padding(vertical = 8.dp),
         contentAlignment = Alignment.Center,
     ) {
         if (char != null) {
@@ -1077,30 +1085,54 @@ private fun MemberRow(member: PartyMember, isYou: Boolean, canKick: Boolean = fa
     }
 }
 
+private const val ACTIVITY_PREVIEW_COUNT = 5
+
 @Composable
 private fun PartyActivityList(entries: List<PartyActivity>) {
     if (entries.isEmpty()) return
+    var showAll by remember { mutableStateOf(false) }
+    val title = stringResource(R.string.listen_together_activity)
+
     SettingsGroup(
-        header = stringResource(R.string.listen_together_activity),
+        header = title,
         footer = stringResource(R.string.listen_together_activity_footer),
     ) {
-        val logScroll = rememberScrollState()
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(156.dp)
-                .background(MaterialTheme.colorScheme.surface)
-                .verticalScroll(logScroll)
-                .padding(horizontal = ROW_INSET, vertical = 8.dp),
+                .padding(horizontal = ROW_INSET, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            entries.forEach { entry ->
+            entries.take(ACTIVITY_PREVIEW_COUNT).forEach { entry ->
                 val timestamp = DateFormat.format("HH:mm:ss", entry.atMs)
                 Text(
                     text = "[$timestamp] ${entry.by}: ${entry.detail.ifBlank { entry.action }}",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        RowDivider()
+        SettingsRow(
+            icon = SfIcons.History,
+            title = stringResource(R.string.listen_together_activity_all),
+            value = entries.size.toString(),
+            onClick = { showAll = true },
+        )
+    }
+
+    if (showAll) {
+        KoWindow(
+            title = title,
+            onBack = { showAll = false },
+        ) {
+            windowCard(rows = entries) { entry ->
+                val timestamp = DateFormat.format("HH:mm:ss", entry.atMs)
+                WindowLine(
+                    title = "${entry.by}: ${entry.detail.ifBlank { entry.action }}",
+                    detail = timestamp.toString(),
                 )
             }
         }

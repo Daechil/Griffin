@@ -54,7 +54,10 @@ internal fun SongInfoDialog(song: Song, onDismiss: () -> Unit) {
     val creditsScroll = rememberScrollState()
     val onSurface = MaterialTheme.colorScheme.onSurface
 
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
+    ) {
         Column(
             Modifier
                 .dialogSafeArea()
@@ -97,9 +100,10 @@ internal fun SongInfoDialog(song: Song, onDismiss: () -> Unit) {
 
             AlertRule()
             val surface = MaterialTheme.colorScheme.surface
-            SubcomposeLayout(Modifier.fillMaxWidth()) { constraints ->
+            SubcomposeLayout(Modifier.fillMaxWidth().weight(1f, fill = false)) { constraints ->
                 val rowsHeight = subcompose("rows") { SongInfoStandardRows(info, song) }
-                    .first().measure(constraints).height
+                    .first().measure(constraints.copy(minHeight = 0, maxHeight = Constraints.Infinity)).height
+                    .coerceAtMost(constraints.maxHeight)
                 val body = subcompose("content") {
                     Box(Modifier.fillMaxWidth().height(rowsHeight.toDp())) {
                         Column(

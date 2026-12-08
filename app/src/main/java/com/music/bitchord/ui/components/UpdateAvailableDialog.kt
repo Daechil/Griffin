@@ -44,10 +44,10 @@ import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.materials.ExperimentalHazeMaterialsApi
 import dev.chrisbanes.haze.materials.HazeMaterials
 
-/** UIAlertController's own metrics: fixed narrow width, 14pt corner, 44pt rows. */
-internal val ALERT_WIDTH = 270.dp
+/** Alert dialog metrics: max 304dp width (fits 360dp screens with 16dp outer padding), 14dp corner, 48dp minimum action height. */
+internal val ALERT_WIDTH = 304.dp
 internal val ALERT_CORNER = 14.dp
-internal val ACTION_HEIGHT = 44.dp
+internal val ACTION_HEIGHT = 48.dp
 
 /**
  * The dim behind the alert. Flat on purpose — the glass is the card, and
@@ -291,7 +291,7 @@ internal fun AlertAction(
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .height(ACTION_HEIGHT)
+            .heightIn(min = ACTION_HEIGHT)
             // iOS washes the whole row instead of drawing a ripple inside it.
             .background(
                 if (pressed) MaterialTheme.colorScheme.onSurface.copy(alpha = 0.09f) else Color.Transparent,
@@ -301,7 +301,8 @@ internal fun AlertAction(
                 indication = null,
                 interactionSource = interactionSource,
                 onClick = onClick,
-            ),
+            )
+            .padding(horizontal = 16.dp, vertical = 12.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
@@ -312,6 +313,7 @@ internal fun AlertAction(
             ),
             color = (if (destructive) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary)
                 .copy(alpha = if (enabled) 1f else 0.4f),
+            textAlign = TextAlign.Center,
         )
     }
 }

@@ -5,6 +5,7 @@ package com.music.bitchord.ui.components
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -34,6 +35,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.music.bitchord.R
@@ -239,34 +241,47 @@ private fun PlaylistPickerWindow(onDismiss: () -> Unit) {
     KoWindow(title = stringResource(R.string.ko_home_playlist_add), onBack = onDismiss) {
         windowCard(rows = listOf(Unit), header = linkHeader) {
             Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    androidx.compose.foundation.layout.Box(
-                        Modifier
-                            .weight(1f)
-                            .background(MaterialTheme.colorScheme.background, RoundedCornerShape(11.dp))
-                            .padding(12.dp),
-                    ) {
-                        if (link.isEmpty()) {
-                            Text(hint, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                        BasicTextField(
-                            value = link,
-                            onValueChange = { link = it; linkMessage = null },
-                            singleLine = true,
-                            textStyle = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onBackground),
-                            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                            modifier = Modifier.fillMaxWidth(),
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .background(MaterialTheme.colorScheme.background, RoundedCornerShape(11.dp))
+                        .padding(12.dp),
+                    contentAlignment = Alignment.CenterStart,
+                ) {
+                    if (link.isEmpty()) {
+                        Text(
+                            text = hint,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    BasicTextField(
+                        value = link,
+                        onValueChange = { link = it; linkMessage = null },
+                        singleLine = true,
+                        textStyle = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onBackground),
+                        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.End,
+                ) {
+                    if (message != null) {
+                        Text(
+                            text = message,
+                            modifier = Modifier.weight(1f).padding(end = 8.dp),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (linkMessage == R.string.ko_home_playlist_added) MaterialTheme.colorScheme.onSurfaceVariant
+                            else MaterialTheme.colorScheme.error,
                         )
                     }
                     TextButton(onClick = ::addLink, enabled = link.isNotBlank() && !adding) { Text(addLabel) }
-                }
-                if (message != null) {
-                    Text(
-                        message,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = if (linkMessage == R.string.ko_home_playlist_added) MaterialTheme.colorScheme.onSurfaceVariant
-                        else MaterialTheme.colorScheme.error,
-                    )
                 }
             }
         }

@@ -8,10 +8,7 @@ import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -264,12 +261,22 @@ private fun HealthAlert(
     ) {
         val window = (LocalView.current.parent as? DialogWindowProvider)?.window
         SideEffect { window?.setDimAmount(0f) }
-        AlertScaffold(hazeState = hazeState, onDismiss = onDismiss, frosted = false) {
+        AlertScaffold(
+            hazeState = hazeState,
+            onDismiss = onDismiss,
+            frosted = false,
+            actions = {
+                actions.forEach { (label, action) ->
+                    AlertRule()
+                    AlertAction(label = label, emphasised = false, onClick = action)
+                }
+                AlertRule()
+                AlertAction(label = stringResource(R.string.close), emphasised = true, onClick = onDismiss)
+            },
+        ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 420.dp)
-                    .verticalScroll(rememberScrollState())
                     .padding(horizontal = 16.dp, vertical = 19.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
@@ -287,12 +294,6 @@ private fun HealthAlert(
                     textAlign = TextAlign.Center,
                 )
             }
-            actions.forEach { (label, action) ->
-                AlertRule()
-                AlertAction(label = label, emphasised = false, onClick = action)
-            }
-            AlertRule()
-            AlertAction(label = stringResource(R.string.close), emphasised = true, onClick = onDismiss)
         }
     }
 }

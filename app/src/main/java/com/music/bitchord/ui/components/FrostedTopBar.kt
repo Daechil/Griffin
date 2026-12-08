@@ -20,11 +20,13 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsPadding
@@ -88,7 +90,7 @@ import kotlin.math.roundToInt
  * backdrop, fixed headers that sit directly beneath it — measures from here
  * rather than from a copy of the number.
  */
-val TopBarContentHeight = 52.dp
+val TopBarContentHeight = 56.dp
 
 /**
  * The breathing room between the bar's bottom edge and the first thing under
@@ -215,7 +217,7 @@ fun FrostedTopBar(
             modifier = Modifier
                 .fillMaxWidth()
                 .windowInsetsPadding(stableStatusBarInsets())
-                .height(TopBarContentHeight),
+                .heightIn(min = TopBarContentHeight),
         ) {
             /* Temporarily hidden: keep the scrolling center-title implementation
              * intact so it can be restored without rebuilding its transitions.
@@ -454,9 +456,11 @@ private fun AccessoryPill(content: @Composable () -> Unit) {
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .height(TOP_CONTROL_SIZE)
+            .heightIn(min = TOP_CONTROL_SIZE)
+            .height(IntrinsicSize.Min)
             .clip(shape)
             .background(MaterialTheme.colorScheme.surfaceVariant),
+        contentAlignment = Alignment.CenterStart,
     ) {
         CompositionLocalProvider(LocalSearchFieldOnSurface provides true, content = content)
     }
@@ -663,7 +667,7 @@ private val PUCK_SIZE = 40.dp
  * The floating top controls' height — the back circle and the actions pill
  * alike — and each action's slot in the pill: Apple's 44pt.
  */
-private val TOP_CONTROL_SIZE = 44.dp
+private val TOP_CONTROL_SIZE = 48.dp
 
 /**
  * Between two actions in the pill, and from each end to the action there,

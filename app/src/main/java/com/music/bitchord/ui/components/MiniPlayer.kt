@@ -143,6 +143,17 @@ private val ART_CORNER = 8.dp
 /** Distance that makes a horizontal drag an intentional track change. */
 private val TRACK_SWIPE_THRESHOLD = 72.dp
 
+/** Subtle damped horizontal nudge during a left/right track-skip drag. */
+private val SWIPE_OFFSET_MAX = 18.dp
+private const val SWIPE_OFFSET_DAMP = 0.28f
+
+private fun dampedSwipeOffset(dragged: Float, maxOffset: Float): Float {
+    if (dragged == 0f || maxOffset <= 0f) return 0f
+    val magnitude = abs(dragged) * SWIPE_OFFSET_DAMP
+    val damped = magnitude / (1f + magnitude / maxOffset)
+    return if (dragged < 0f) -damped else damped
+}
+
 /**
  * How much further a drag may go sideways than up and still be a pull. A
  * thumb swiping up from the bottom of the screen travels on an arc, and judged
@@ -228,12 +239,15 @@ internal fun Modifier.miniPlayerGestures(
     val currentLocked by rememberUpdatedState(locked)
     val currentOnBlocked by rememberUpdatedState(onBlocked)
     val scope = rememberCoroutineScope()
-    // Read at draw only, in the layer below: a pull moves the bar without
-    // recomposing it.
+    // Read at draw only, in the layer below: a pull or swipe moves the bar
+    // without recomposing it.
     val lift = remember { mutableFloatStateOf(0f) }
+    val swipeOffset = remember { mutableFloatStateOf(0f) }
     val settle = remember { arrayOfNulls<Job>(1) }
+    val swipeSettle = remember { arrayOfNulls<Job>(1) }
     return pointerInput(Unit) {
         val trackThreshold = TRACK_SWIPE_THRESHOLD.toPx()
+        val swipeMax = SWIPE_OFFSET_MAX.toPx()
         val liftEase = PULL_LIFT_EASE.toPx()
         val maxVelocity = viewConfiguration.maximumFlingVelocity
         awaitEachGesture {
@@ -261,11 +275,25 @@ internal fun Modifier.miniPlayerGestures(
             val slopped = start ?: return@awaitEachGesture
 
             if (!vertical) {
+                swipeSettle[0]?.cancel()
                 var dragged = slopped.position.x - down.position.x
+                swipeOffset.floatValue = dampedSwipeOffset(dragged, swipeMax)
                 // Read before consuming: a consumed change reports no movement.
                 val finished = drag(pointer) { change ->
                     dragged += change.positionChange().x
                     change.consume()
+                    swipeOffset.floatValue = dampedSwipeOffset(dragged, swipeMax)
+                }
+                val from = swipeOffset.floatValue
+                swipeSettle[0] = scope.launch {
+                    animate(
+                        initialValue = from,
+                        targetValue = 0f,
+                        animationSpec = spring(
+                            dampingRatio = 0.7f,
+                            stiffness = Spring.StiffnessMediumLow,
+                        ),
+                    ) { value, _ -> swipeOffset.floatValue = value }
                 }
                 if (!finished) return@awaitEachGesture
                 val crossed = dragged <= -trackThreshold || dragged >= trackThreshold
@@ -313,7 +341,10 @@ internal fun Modifier.miniPlayerGestures(
                 ) { value, _ -> lift.floatValue = value }
             }
         }
-    }.graphicsLayer { translationY = -lift.floatValue }
+    }.graphicsLayer {
+        translationX = swipeOffset.floatValue
+        translationY = -lift.floatValue
+    }
 }
 
 /**
@@ -380,11 +411,10 @@ fun MiniPlayer(
         active = animationsActive && !isLoading,
         reduceMotion = reduceAnimation,
     )
-    // percent rather than a dp figure, so the corner stays exactly half the
-    // height if the row's contents ever change it — which is what keeps a pill
-    // a pill instead of a rounded rectangle. Same idiom as [FloatingBottomBar]
-    // directly below it, so the two shapes are the same family.
-    val shape = RoundedCornerShape(percent = 50)
+    // Capped at 28dp (half the resting 56dp height) so the bar reads as a pill
+    // at normal text sizes without curving into the artwork corners when tall
+    // font scales grow the row.
+    val shape = RoundedCornerShape(28.dp)
     Box(
         modifier = modifier
             .padding(horizontal = BAR_GUTTER)

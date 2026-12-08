@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -57,6 +58,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -933,7 +935,7 @@ internal fun PipelineDoneAction(label: String, onClick: () -> Unit) {
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .height(ACTION_HEIGHT)
+            .heightIn(min = ACTION_HEIGHT)
             .background(
                 if (pressed) Color.White.copy(alpha = 0.09f) else Color.Transparent,
             )
@@ -941,7 +943,8 @@ internal fun PipelineDoneAction(label: String, onClick: () -> Unit) {
                 indication = null,
                 interactionSource = interactionSource,
                 onClick = onClick,
-            ),
+            )
+            .padding(horizontal = 16.dp, vertical = 12.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
@@ -951,6 +954,7 @@ internal fun PipelineDoneAction(label: String, onClick: () -> Unit) {
                 fontWeight = FontWeight.W600,
             ),
             color = Color.White,
+            textAlign = TextAlign.Center,
         )
     }
 }

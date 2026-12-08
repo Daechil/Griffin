@@ -22,6 +22,7 @@ import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
@@ -35,6 +36,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -260,7 +262,8 @@ fun IosMenuQuickActions(content: @Composable RowScope.() -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(66.dp)
+            .heightIn(min = 66.dp)
+            .height(IntrinsicSize.Min)
             .padding(horizontal = 10.dp),
         horizontalArrangement = Arrangement.spacedBy(4.dp),
         content = content,
@@ -388,7 +391,7 @@ fun IosMenuRow(
                     color = colors.secondaryLabel.copy(alpha = colors.secondaryLabel.alpha * alpha),
                     fontSize = 14.sp,
                     lineHeight = 17.sp,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
@@ -397,9 +400,11 @@ fun IosMenuRow(
             Spacer(Modifier.width(10.dp))
             Text(
                 text = value,
+                modifier = Modifier.widthIn(max = 110.dp),
                 color = (valueColor ?: colors.secondaryLabel).let { it.copy(alpha = it.alpha * alpha) },
                 fontSize = 15.sp,
                 maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
         trailing?.invoke()

@@ -6,10 +6,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -143,12 +140,33 @@ object LegacyAppMigration {
         ) {
             val window = (LocalView.current.parent as? DialogWindowProvider)?.window
             SideEffect { window?.setDimAmount(0f) }
-            AlertScaffold(hazeState = hazeState, onDismiss = hideForSession, frosted = false) {
+            AlertScaffold(
+                hazeState = hazeState,
+                onDismiss = hideForSession,
+                frosted = false,
+                actions = {
+                    AlertRule()
+                    AlertAction(
+                        label = stringResource(R.string.legacy_migration_open_old),
+                        emphasised = false,
+                        onClick = {
+                            if (!openOldApp(context)) {
+                                oldInstalled = isOldAppInstalled(context)
+                                KoNotice.show(openFailedMessage)
+                            }
+                        },
+                    )
+                    AlertRule()
+                    AlertAction(
+                        label = stringResource(R.string.close),
+                        emphasised = true,
+                        onClick = dismissForever,
+                    )
+                },
+            ) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(max = 420.dp)
-                        .verticalScroll(rememberScrollState())
                         .padding(horizontal = 16.dp, vertical = 19.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
@@ -166,23 +184,6 @@ object LegacyAppMigration {
                         textAlign = TextAlign.Center,
                     )
                 }
-                AlertRule()
-                AlertAction(
-                    label = stringResource(R.string.legacy_migration_open_old),
-                    emphasised = false,
-                    onClick = {
-                        if (!openOldApp(context)) {
-                            oldInstalled = isOldAppInstalled(context)
-                            KoNotice.show(openFailedMessage)
-                        }
-                    },
-                )
-                AlertRule()
-                AlertAction(
-                    label = stringResource(R.string.close),
-                    emphasised = true,
-                    onClick = dismissForever,
-                )
             }
         }
     }

@@ -4,10 +4,7 @@ import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -337,14 +334,32 @@ private fun SongStatusAlert(hazeState: HazeState, song: Song, onBack: () -> Unit
     val page = songPageWords()
     val heading = songHeading(song, current, words, page)
     val lines = songLines(current, words).map { (kind, detail) -> kind + "\n   " + detail }
-    AlertScaffold(hazeState = hazeState, onDismiss = onBack) {
+    AlertScaffold(
+        hazeState = hazeState,
+        onDismiss = onBack,
+        actions = {
+            if (current == null && load.failed) {
+                AlertRule()
+                AlertAction(label = retryLabel, emphasised = true, onClick = { reload++ })
+            }
+            if (!current?.answers.isNullOrEmpty()) {
+                AlertRule()
+                AlertAction(
+                    label = stringResource(R.string.translation_song_delete),
+                    emphasised = false,
+                    destructive = true,
+                    onClick = { asking = true },
+                )
+            }
+            AlertRule()
+            AlertAction(label = stringResource(R.string.back), emphasised = false, onClick = onBack)
+        },
+    ) {
         AlertHeading(title = song.title, message = heading)
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(max = 320.dp)
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp),
+                .padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
         ) {
             val shown = when {
                 current == null && load.failed -> listOf(loadFailed)
@@ -360,21 +375,6 @@ private fun SongStatusAlert(hazeState: HazeState, song: Song, onBack: () -> Unit
                 )
             }
         }
-        if (current == null && load.failed) {
-            AlertRule()
-            AlertAction(label = retryLabel, emphasised = true, onClick = { reload++ })
-        }
-        if (!current?.answers.isNullOrEmpty()) {
-            AlertRule()
-            AlertAction(
-                label = stringResource(R.string.translation_song_delete),
-                emphasised = false,
-                destructive = true,
-                onClick = { asking = true },
-            )
-        }
-        AlertRule()
-        AlertAction(label = stringResource(R.string.back), emphasised = false, onClick = onBack)
     }
 }
 
