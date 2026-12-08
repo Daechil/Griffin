@@ -858,6 +858,7 @@
     <string name="guide_check_syllable">음절 단위 가사 우선</string>
     <string name="guide_check_claude">AI 번역 (Claude · 선택)</string>
     <string name="guide_check_outside">플로팅 · 블루투스 가사 (선택)</string>
+    <string name="guide_queue_tidy_needs_claude">Claude API 키를 등록하면 여기에 \'라디오 곡 자동 정리\'가 나타나요</string>
     <string name="guide_check_spotify">Spotify 계정 연동 (선택)</string>
     <string name="guide_check_done">완료</string>
     <string name="guide_check_todo">아직 설정 전이에요</string>

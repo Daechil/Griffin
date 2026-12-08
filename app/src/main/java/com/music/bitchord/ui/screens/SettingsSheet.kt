@@ -572,8 +572,10 @@ fun SettingsScreen(
 
     // KO: a page's groups as chips to jump between, on the pages of several; see SettingsJumpChips.
     val jumpTargets = remember(section) { if (section?.sectioned == true) SettingsJumpTargets() else null }
-    Box(modifier.fillMaxWidth().onGloballyPositioned { jumpTargets?.page = it }) {
-    CompositionLocalProvider(LocalJumpTargets provides jumpTargets) {
+    // KO: the row the guide sent someone to, scrolled to and shimmered; see SettingsSpotlight.
+    val spotlightHost = remember(section) { section?.let { SettingsSpotlightHost(it) } }
+    Box(modifier.fillMaxWidth().onGloballyPositioned { jumpTargets?.page = it; spotlightHost?.viewport = it }) {
+    CompositionLocalProvider(LocalJumpTargets provides jumpTargets, LocalSettingsSpotlight provides spotlightHost) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -1232,11 +1234,12 @@ fun SettingsScreen(
             search,
             header = stringResource(R.string.ko_group_queue),
             headerInPage = true,
+            groupFocus = SettingsFocus.QUEUE_GROUP,
         ) {
             griffin {
 
                 val radioFreshTitle = stringResource(R.string.radio_fresh)
-                row(radioFreshTitle, "radio", "autoplay", "new", "heard", "라디오", "자동 재생", "새 곡", "들은 곡") {
+                row(radioFreshTitle, "radio", "autoplay", "new", "heard", "라디오", "자동 재생", "새 곡", "들은 곡", focus = SettingsFocus.RADIO_FRESH) {
                     com.music.bitchord.ui.components.RadioFreshRows(radioFreshTitle)
                 }
                 if (claudeApiKey.isNotBlank()) {
@@ -1245,7 +1248,7 @@ fun SettingsScreen(
                         com.music.bitchord.ui.components.SpotifyClaudeMatchRow(spotifyMatchTitle)
                     }
                     val queueTidyTitle = stringResource(R.string.queue_tidy_auto)
-                    row(queueTidyTitle, "claude", "queue", "radio", "duplicate", "다음 곡", "라디오", "중복", "겹친", "정리") {
+                    row(queueTidyTitle, "claude", "queue", "radio", "duplicate", "다음 곡", "라디오", "중복", "겹친", "정리", focus = SettingsFocus.QUEUE_TIDY_AUTO) {
                         com.music.bitchord.ui.components.QueueTidyAutoRow(queueTidyTitle)
                     }
                 }
@@ -1256,6 +1259,7 @@ fun SettingsScreen(
             search,
             header = stringResource(R.string.ko_group_lyrics_display),
             headerInPage = true,
+            groupFocus = SettingsFocus.LYRICS_DISPLAY_GROUP,
         ) {
             // This row replaced the old "Synced lyrics" switch, which is still
             // the setting that turns the lookup itself off. Someone who switched
@@ -1308,7 +1312,7 @@ fun SettingsScreen(
                     }
                 }
                 val lyricsSourcesTitle = stringResource(R.string.lyrics_sources)
-                row(lyricsSourcesTitle, "lyrics", "lrclib") {
+                row(lyricsSourcesTitle, "lyrics", "lrclib", focus = SettingsFocus.LYRICS_SOURCES) {
                     SettingsRow(
                         icon = SfIcons.Language,
                         title = lyricsSourcesTitle,
@@ -1347,7 +1351,7 @@ fun SettingsScreen(
         ) {
             griffin {
                 val floatingLyricsTitle = stringResource(R.string.floating_lyrics)
-                row(floatingLyricsTitle, "lyrics", "floating", "overlay", "플로팅", "가사") {
+                row(floatingLyricsTitle, "lyrics", "floating", "overlay", "플로팅", "가사", focus = SettingsFocus.FLOATING_LYRICS) {
                     SettingsRow(
                         icon = SfIcons.Translate,
                         title = floatingLyricsTitle,
@@ -1446,7 +1450,7 @@ fun SettingsScreen(
             }
             griffin {
                 val bluetoothLyricsTitle = stringResource(R.string.bluetooth_lyrics)
-                row(bluetoothLyricsTitle, "lyrics", "bluetooth", "car", "블루투스", "차량", "자동차", "가사") {
+                row(bluetoothLyricsTitle, "lyrics", "bluetooth", "car", "블루투스", "차량", "자동차", "가사", focus = SettingsFocus.BLUETOOTH_LYRICS) {
                     com.music.bitchord.ui.components.BluetoothLyricsRows(bluetoothLyricsTitle)
                 }
                 autoTranslationRow()
@@ -1463,7 +1467,7 @@ fun SettingsScreen(
             griffin {
 
                 val claudeTranslationTitle = stringResource(R.string.claude_translation)
-                row(claudeTranslationTitle, "lyrics", "translate", "claude", "anthropic", "ai") {
+                row(claudeTranslationTitle, "lyrics", "translate", "claude", "anthropic", "ai", focus = SettingsFocus.CLAUDE_TRANSLATION) {
                     SettingsRow(
                         icon = SfIcons.AutoAwesome,
                         title = claudeTranslationTitle,
@@ -2822,6 +2826,7 @@ fun SettingsScreen(
     }
     }
     if (jumpTargets != null) SettingsJumpChipsPinned(jumpTargets, scrollState, contentPadding)
+    if (spotlightHost != null) SettingsSpotlightEffect(spotlightHost, scrollState, contentPadding, jumpTargets)
     }
 
     // Everything in the Cached songs folder goes with it, so say so first.
@@ -3566,7 +3571,7 @@ private class SettingsGroupScope(
     private val search: SettingsSearch,
     private val header: String?,
 ) {
-    class Entry(val divided: Boolean, val content: @Composable () -> Unit, val griffin: Boolean = false)
+    class Entry(val divided: Boolean, val content: @Composable () -> Unit, val griffin: Boolean = false, val focus: SettingsFocus? = null)
 
     val entries = mutableListOf<Entry>()
 
@@ -3596,12 +3601,13 @@ private class SettingsGroupScope(
     fun row(
         vararg keywords: String?,
         divided: Boolean = true,
+        focus: SettingsFocus? = null,
         content: @Composable () -> Unit,
     ) {
         // The header counts for every row beneath it: searching "playback"
         // should turn up the playback group entire, not nothing at all.
         val all = if (griffinRows) arrayOf(*keywords, "griffin", "그리핀") else keywords
-        if (search.matches(header, *all)) entries += Entry(divided, content, griffinRows)
+        if (search.matches(header, *all)) entries += Entry(divided, content, griffinRows, focus)
     }
 }
 
@@ -3629,6 +3635,8 @@ private inline fun SearchableSettingsGroup(
      * and dropping them left the cards stacked against each other.
      */
     headerInPage: Boolean = false,
+    /** KO: the card as a whole, a [SettingsSpotlight] target. */
+    groupFocus: SettingsFocus? = null,
     content: @Composable SettingsGroupScope.() -> Unit,
 ) {
     val scope = SettingsGroupScope(search, header)
@@ -3642,6 +3650,7 @@ private inline fun SearchableSettingsGroup(
         header = header.takeUnless { inPageHeader },
         footer = footer,
         topSpacing = if (inPageHeader) 0.dp else topSpacing,
+        cardModifier = Modifier.settingsSpotlight(groupFocus),
     ) {
         scope.entries.forEachIndexed { index, entry ->
             when {
@@ -3652,7 +3661,7 @@ private inline fun SearchableSettingsGroup(
                 index == 0 && !entry.divided -> Spacer(Modifier.height(10.dp))
             }
             CompositionLocalProvider(LocalSubRowStandalone provides entry.divided, LocalGriffinRow provides entry.griffin) {
-                entry.content()
+                SettingsSpotlightEntry(entry.focus, entry.content)
             }
         }
     }
@@ -3682,6 +3691,8 @@ internal fun SettingsGroup(
     footer: String? = null,
     /** Room above the card, where there is no [header] to provide it. */
     topSpacing: Dp = 26.dp,
+    /** KO: on the card under [GroupShape], for a [SettingsSpotlight] shimmer that keeps its corners. */
+    cardModifier: Modifier = Modifier,
     content: @Composable () -> Unit,
 ) {
     if (header != null) {
@@ -3704,6 +3715,7 @@ internal fun SettingsGroup(
             .fillMaxWidth()
             .padding(horizontal = GROUP_INSET)
             .clip(GroupShape)
+            .then(cardModifier)
             .background(MaterialTheme.colorScheme.surfaceVariant),
     ) {
         content()

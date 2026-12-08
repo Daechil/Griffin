@@ -70,6 +70,8 @@ import com.music.bitchord.ui.navigation.AppNavigator
 import com.music.bitchord.ui.navigation.AppRoute
 import com.music.bitchord.ui.navigation.RouteEntry
 import com.music.bitchord.ui.screens.SettingsCategory
+import com.music.bitchord.ui.screens.SettingsFocus
+import com.music.bitchord.ui.screens.SettingsSpotlight
 import dev.chrisbanes.haze.HazeState
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -107,6 +109,7 @@ internal object WelcomeGuide {
 
     /** Forgets where the last viewing was. */
     fun reset() {
+        SettingsSpotlight.clear()
         pendingReturn.value = null
         startPage.value = 0
         claudeSkipWarned.value = false
@@ -118,6 +121,7 @@ internal object WelcomeGuide {
     }
 
     fun openFromReturn(page: Int) {
+        SettingsSpotlight.clear()
         pendingReturn.value = null
         startPage.value = page.coerceIn(0, pages.lastIndex)
         open.value = true
@@ -140,6 +144,8 @@ internal object WelcomeGuide {
         @param:StringRes val body: Int,
         @param:StringRes val where: Int? = null,
         val shortcut: GuideShortcut? = null,
+        /** The setting the shortcut scrolls to and picks out; see [SettingsSpotlight]. */
+        val focus: SettingsFocus? = null,
     )
 
     /** What a page shows besides its rows. */
@@ -152,6 +158,7 @@ internal object WelcomeGuide {
         val rows: List<Row>,
         val shortcut: GuideShortcut? = null,
         val extra: Extra? = null,
+        val focus: SettingsFocus? = null,
     )
 
     val pages: List<Page> = listOf(
@@ -166,6 +173,7 @@ internal object WelcomeGuide {
             ),
             shortcut = GuideShortcut.LYRICS_SETTINGS,
             extra = Extra.LYRICS_PREVIEW,
+            focus = SettingsFocus.LYRICS_SOURCES,
         ),
         Page(
             "✨", R.string.guide_p3_title, R.string.guide_p3_intro,
@@ -177,14 +185,15 @@ internal object WelcomeGuide {
             ),
             shortcut = GuideShortcut.CLAUDE_SETTINGS,
             extra = Extra.CLAUDE_SETUP,
+            focus = SettingsFocus.CLAUDE_TRANSLATION,
         ),
         Page(
             "🎧", R.string.guide_p4_title, null,
             listOf(
-                Row(R.string.floating_lyrics, R.string.guide_listen_floating_body, R.string.guide_where_ko_playback, shortcut = GuideShortcut.LYRICS_SETTINGS),
-                Row(R.string.bluetooth_lyrics, R.string.guide_listen_bluetooth_body, R.string.guide_where_ko_playback, shortcut = GuideShortcut.LYRICS_SETTINGS),
-                Row(R.string.radio_fresh, R.string.guide_listen_fresh_body, R.string.guide_where_ko_queue, shortcut = GuideShortcut.PLAYBACK_SETTINGS),
-                Row(R.string.queue_tidy_auto, R.string.guide_listen_tidy_body, R.string.guide_where_ko_queue, shortcut = GuideShortcut.PLAYBACK_SETTINGS),
+                Row(R.string.floating_lyrics, R.string.guide_listen_floating_body, R.string.guide_where_ko_playback, shortcut = GuideShortcut.LYRICS_SETTINGS, focus = SettingsFocus.FLOATING_LYRICS),
+                Row(R.string.bluetooth_lyrics, R.string.guide_listen_bluetooth_body, R.string.guide_where_ko_playback, shortcut = GuideShortcut.LYRICS_SETTINGS, focus = SettingsFocus.BLUETOOTH_LYRICS),
+                Row(R.string.radio_fresh, R.string.guide_listen_fresh_body, R.string.guide_where_ko_queue, shortcut = GuideShortcut.PLAYBACK_SETTINGS, focus = SettingsFocus.RADIO_FRESH),
+                Row(R.string.queue_tidy_auto, R.string.guide_listen_tidy_body, R.string.guide_where_ko_queue, shortcut = GuideShortcut.PLAYBACK_SETTINGS, focus = SettingsFocus.QUEUE_TIDY_AUTO),
             ),
         ),
         Page(
@@ -236,6 +245,19 @@ internal fun targetRouteFor(shortcut: GuideShortcut): AppRoute = when (shortcut)
     GuideShortcut.ACCOUNT_INTEGRATIONS -> AppRoute.AccountScrobbling
 }
 
+/** Where a target not on the page (a row shown only with a Claude key, say) lands instead. */
+internal fun fallbackFor(focus: SettingsFocus): SettingsFocus? = when (focus) {
+    SettingsFocus.QUEUE_TIDY_AUTO -> SettingsFocus.QUEUE_GROUP
+    SettingsFocus.LYRICS_SOURCES -> SettingsFocus.LYRICS_DISPLAY_GROUP
+    else -> null
+}
+
+/** What to say when [fallbackFor] was used instead. */
+internal fun missingNoticeFor(focus: SettingsFocus): Int? = when (focus) {
+    SettingsFocus.QUEUE_TIDY_AUTO -> R.string.guide_queue_tidy_needs_claude
+    else -> null
+}
+
 /** Back to the guide once the page it sent someone to is closed, and nothing is up over the app. */
 internal fun shouldResumeGuide(
     anchor: WelcomeGuide.ReturnAnchor?,
@@ -260,13 +282,18 @@ internal data class ChecklistSnapshot(
     val spotifyConnected: Boolean,
 )
 
-internal data class ChecklistEntry(@param:StringRes val name: Int, val done: Boolean, val shortcut: GuideShortcut)
+internal data class ChecklistEntry(
+    @param:StringRes val name: Int,
+    val done: Boolean,
+    val shortcut: GuideShortcut,
+    val focus: SettingsFocus? = null,
+)
 
 internal fun checklistItems(snapshot: ChecklistSnapshot): List<ChecklistEntry> = listOf(
     ChecklistEntry(R.string.guide_check_signin, snapshot.signedIn, GuideShortcut.ACCOUNT_INTEGRATIONS),
-    ChecklistEntry(R.string.guide_check_syllable, snapshot.prioritizeSyllable, GuideShortcut.LYRICS_SETTINGS),
-    ChecklistEntry(R.string.guide_check_claude, snapshot.claudeConfigured, GuideShortcut.CLAUDE_SETTINGS),
-    ChecklistEntry(R.string.guide_check_outside, snapshot.outsideLyrics, GuideShortcut.LYRICS_SETTINGS),
+    ChecklistEntry(R.string.guide_check_syllable, snapshot.prioritizeSyllable, GuideShortcut.LYRICS_SETTINGS, SettingsFocus.LYRICS_SOURCES),
+    ChecklistEntry(R.string.guide_check_claude, snapshot.claudeConfigured, GuideShortcut.CLAUDE_SETTINGS, SettingsFocus.CLAUDE_TRANSLATION),
+    ChecklistEntry(R.string.guide_check_outside, snapshot.outsideLyrics, GuideShortcut.LYRICS_SETTINGS, SettingsFocus.FLOATING_LYRICS),
     ChecklistEntry(R.string.guide_check_spotify, snapshot.spotifyConnected, GuideShortcut.SPOTIFY),
 )
 
@@ -351,8 +378,9 @@ internal fun WelcomeGuideHost(
     WelcomeGuideWindow(
         signedIn = signedIn,
         onShortcut = navigator?.let { nav ->
-            { shortcut: GuideShortcut, page: Int ->
+            { shortcut: GuideShortcut, focus: SettingsFocus?, page: Int ->
                 val route = targetRouteFor(shortcut)
+                if (focus != null) SettingsSpotlight.request(focus, fallbackFor(focus), missingNoticeFor(focus)) else SettingsSpotlight.clear()
                 nav.push(route)
                 // Not DONE yet: only finishing or skipping ends the guide.
                 nav.entries.lastOrNull()?.takeIf { it.route == route }?.let {
@@ -379,7 +407,7 @@ private fun freshInstall(context: Context): Boolean = runCatching {
 @Composable
 private fun WelcomeGuideWindow(
     signedIn: StateFlow<Boolean>?,
-    onShortcut: ((GuideShortcut, Int) -> Unit)?,
+    onShortcut: ((GuideShortcut, SettingsFocus?, Int) -> Unit)?,
     onFinish: (skipped: Boolean) -> Unit,
 ) {
     val pages = WelcomeGuide.pages
@@ -469,7 +497,7 @@ private fun WelcomeGuideWindow(
             GuidePage(
                 pages[number],
                 signedIn,
-                onShortcut?.let { send -> { shortcut: GuideShortcut -> send(shortcut, number) } },
+                onShortcut?.let { send -> { shortcut: GuideShortcut, focus: SettingsFocus? -> send(shortcut, focus, number) } },
                 bottom,
                 onKeyGuide = { showKeyGuide = true },
             )
@@ -485,7 +513,7 @@ private fun WelcomeGuideWindow(
 private fun GuidePage(
     page: WelcomeGuide.Page,
     signedIn: StateFlow<Boolean>?,
-    onShortcut: ((GuideShortcut) -> Unit)?,
+    onShortcut: ((GuideShortcut, SettingsFocus?) -> Unit)?,
     bottom: Dp,
     onKeyGuide: () -> Unit,
 ) {
@@ -520,7 +548,7 @@ private fun GuidePage(
         if (shortcut != null && onShortcut != null) {
             item(contentType = "shortcut") {
                 Box(Modifier.fillMaxWidth().padding(top = 12.dp), contentAlignment = Alignment.Center) {
-                    FilledTonalButton(onClick = { onShortcut(shortcut) }) { Text(stringResource(R.string.guide_go)) }
+                    FilledTonalButton(onClick = { onShortcut(shortcut, page.focus) }) { Text(stringResource(R.string.guide_go)) }
                 }
             }
         }
@@ -772,7 +800,7 @@ private fun LyricsPreview() {
 }
 
 @Composable
-private fun Checklist(signedIn: StateFlow<Boolean>?, onShortcut: ((GuideShortcut) -> Unit)?) {
+private fun Checklist(signedIn: StateFlow<Boolean>?, onShortcut: ((GuideShortcut, SettingsFocus?) -> Unit)?) {
     val isSignedIn = signedIn?.collectAsStateWithLifecycle()?.value == true
     val syllable by AppSettings.prioritizeSyllableSync.collectAsStateWithLifecycle()
     val claudeOn by AppSettings.claudeTranslation.collectAsStateWithLifecycle()
@@ -827,7 +855,7 @@ private fun Checklist(signedIn: StateFlow<Boolean>?, onShortcut: ((GuideShortcut
                     }
                 }
                 if (onShortcut != null) {
-                    TextButton(onClick = { onShortcut(entry.shortcut) }) {
+                    TextButton(onClick = { onShortcut(entry.shortcut, entry.focus) }) {
                         Text(stringResource(if (entry.done) R.string.guide_check_open else R.string.guide_check_setup))
                     }
                 }
@@ -837,7 +865,7 @@ private fun Checklist(signedIn: StateFlow<Boolean>?, onShortcut: ((GuideShortcut
 }
 
 @Composable
-private fun GuideRowView(row: WelcomeGuide.Row, whereLabel: String, onShortcut: ((GuideShortcut) -> Unit)?) {
+private fun GuideRowView(row: WelcomeGuide.Row, whereLabel: String, onShortcut: ((GuideShortcut, SettingsFocus?) -> Unit)?) {
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
         Text(
             text = stringResource(row.name),
@@ -860,7 +888,7 @@ private fun GuideRowView(row: WelcomeGuide.Row, whereLabel: String, onShortcut: 
         }
         val shortcut = row.shortcut
         if (shortcut != null && onShortcut != null) {
-            TextButton(onClick = { onShortcut(shortcut) }, modifier = Modifier.align(Alignment.End)) {
+            TextButton(onClick = { onShortcut(shortcut, row.focus) }, modifier = Modifier.align(Alignment.End)) {
                 Text(stringResource(R.string.guide_go))
             }
         }

@@ -5,10 +5,14 @@ import com.music.bitchord.data.settings.parseGuideTips
 import com.music.bitchord.ui.navigation.AppRoute
 import com.music.bitchord.ui.navigation.RouteEntry
 import com.music.bitchord.ui.screens.SettingsCategory
+import com.music.bitchord.ui.screens.SettingsFocus
+import com.music.bitchord.ui.screens.SettingsSpotlight
+import com.music.bitchord.ui.screens.SpotlightRequest
 import java.io.File
 import javax.xml.parsers.DocumentBuilderFactory
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.w3c.dom.Element
@@ -207,6 +211,64 @@ class WelcomeGuideTest {
         val ko = strings("values-ko").keys.filter { it.startsWith("claude_key_guide_") }.toSet()
         assertTrue(en.isNotEmpty())
         assertEquals(en, ko)
+    }
+
+    @Test
+    fun `every spotlight target sits on the settings page its shortcut opens`() {
+        fun check(label: String, shortcut: GuideShortcut?, focus: SettingsFocus?) {
+            if (focus == null) return
+            val category = (shortcut?.let { targetRouteFor(it) } as? AppRoute.SettingsSection)?.category
+            assertEquals(label, focus.category, category)
+        }
+        WelcomeGuide.pages.forEachIndexed { i, page ->
+            check("page ${i + 1}", page.shortcut, page.focus)
+            page.rows.forEachIndexed { j, row -> check("page ${i + 1} row ${j + 1}", row.shortcut, row.focus) }
+        }
+        val snapshot = ChecklistSnapshot(false, false, false, false, false)
+        checklistItems(snapshot).forEach { check("checklist ${it.name}", it.shortcut, it.focus) }
+        // Page 4: every row's "take me there" lands on its own setting.
+        assertTrue(WelcomeGuide.pages[3].rows.all { it.focus != null })
+        assertEquals(SettingsFocus.QUEUE_GROUP, fallbackFor(SettingsFocus.QUEUE_TIDY_AUTO))
+        assertEquals(SettingsFocus.LYRICS_DISPLAY_GROUP, fallbackFor(SettingsFocus.LYRICS_SOURCES))
+        for (focus in SettingsFocus.entries) fallbackFor(focus)?.let { assertEquals(focus.category, it.category) }
+    }
+
+    @Test
+    fun `a spotlight falls back only when its row is not on the page`() {
+        val request = SpotlightRequest(1, SettingsFocus.QUEUE_TIDY_AUTO, SettingsFocus.QUEUE_GROUP)
+        assertEquals(
+            SettingsFocus.QUEUE_TIDY_AUTO to false,
+            SettingsSpotlight.resolveTarget(request, setOf(SettingsFocus.QUEUE_TIDY_AUTO, SettingsFocus.QUEUE_GROUP)),
+        )
+        assertEquals(SettingsFocus.QUEUE_GROUP to true, SettingsSpotlight.resolveTarget(request, setOf(SettingsFocus.QUEUE_GROUP)))
+        assertNull(SettingsSpotlight.resolveTarget(request, setOf(SettingsFocus.RADIO_FRESH)))
+        assertNull(SettingsSpotlight.resolveTarget(request.copy(fallback = null), emptySet()))
+    }
+
+    @Test
+    fun `a spotlight request is taken once`() {
+        SettingsSpotlight.request(SettingsFocus.RADIO_FRESH)
+        val id = SettingsSpotlight.pending.value!!.id
+        assertFalse(SettingsSpotlight.consume(id + 1))
+        assertTrue(SettingsSpotlight.consume(id))
+        assertFalse(SettingsSpotlight.consume(id))
+        assertNull(SettingsSpotlight.pending.value)
+        SettingsSpotlight.request(SettingsFocus.RADIO_FRESH)
+        assertTrue(SettingsSpotlight.pending.value!!.id != id)
+        SettingsSpotlight.clear()
+        assertNull(SettingsSpotlight.pending.value)
+    }
+
+    @Test
+    fun `the spotlight scrolls the row to the upper part of the visible page`() {
+        // Visible part: 100..900 (viewport 0..1000, 100 under the bar, 100 over the bottom bar).
+        fun delta(top: Float, height: Float) = SettingsSpotlight.computeScrollDelta(top, height, 0f, 1000f, 100f, 100f)
+        // Below: scrolled down until its top is at 100 + (800 - 100) * 0.35 = 345.
+        assertEquals(1655f, delta(2000f, 100f), 0.01f)
+        // Above: scrolled back up.
+        assertTrue(delta(-500f, 100f) < 0f)
+        // Taller than what is visible: its top goes to the top of the visible part.
+        assertEquals(1900f, delta(2000f, 1200f), 0.01f)
     }
 
     private fun strings(locale: String): Map<String, String> {
