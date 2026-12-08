@@ -14,6 +14,7 @@ YouTube Music을 바탕으로, 가사를 자연스럽게 번역하고 FLAC으로
 
 [![Latest release](https://img.shields.io/github/v/release/Daechil/Griffin?style=for-the-badge&labelColor=0d1117&label=release)](https://github.com/Daechil/Griffin/releases/latest)
 [![Beta](https://img.shields.io/github/v/release/Daechil/Griffin?include_prereleases&filter=*-beta*&style=for-the-badge&labelColor=0d1117&label=beta&color=orange)](https://github.com/Daechil/Griffin/releases)
+[![Windows Desktop](https://img.shields.io/badge/Windows-Griffin%20Desktop-0078D4?style=for-the-badge&labelColor=0d1117)](https://github.com/Daechil/Griffin-Desktop)
 [![Based on](https://img.shields.io/badge/based%20on-BitChord%201.10.1-6e40c9?style=for-the-badge&labelColor=0d1117)](https://github.com/kushagrasinghx/BitChord)
 [![License](https://img.shields.io/badge/license-GPLv3-blue?style=for-the-badge&labelColor=0d1117)](LICENSE)
 
@@ -44,7 +45,7 @@ YouTube Music을 바탕으로, 가사를 자연스럽게 번역하고 FLAC으로
 
 | | 정식 | 베타 |
 |---|---|---|
-| 버전 이름 | `2.1.1` | `2.1.0-beta.5` |
+| 버전 이름 | `2.2.0` | `2.2.0-beta.4` |
 | GitHub | Latest 릴리스 | Pre-release |
 | 받는 방법 | 기본 | 설정 › 앱 정보·업데이트 › **베타 버전 받기** 켜기 |
 
@@ -60,10 +61,13 @@ YouTube Music을 바탕으로, 가사를 자연스럽게 번역하고 FLAC으로
 ## 최근 업데이트
 
 > [!TIP]
-> 정식 **2.1.1**까지의 내용이에요. 자세한 내용은 [Releases](https://github.com/Daechil/Griffin/releases)와 [CHANGELOG.md](CHANGELOG.md)에 있어요.
+> 정식 **2.2.0**까지의 내용이에요. 자세한 내용은 [Releases](https://github.com/Daechil/Griffin/releases)와 [CHANGELOG.md](CHANGELOG.md)에 있어요. Windows PC용은 [**Griffin Desktop**](https://github.com/Daechil/Griffin-Desktop) 저장소에서 받을 수 있어요.
 
 | | 새로 생긴 것 |
 |---|---|
+| 📦 **패키지 이름 분리 (`com.griffin.music`)** | 예전(`com.music.bitchord.ko`) 앱과 따로 설치돼요. **v2.1.1**에서 바로 2.2.0으로 업데이트한 뒤 안내에 따라 백업을 복원하고 예전 앱을 지워 주세요. |
+| ✨ **UI·레이아웃 전면 개편** | 설정 설명 세로 펼침, 업데이트 소식 인라인 펼침, 가로 모드 후리가나(`ふ`) 버튼·스크러버 중앙 정렬·상단 바·하단 바 겹침 해소, 남은 영어 문구를 한국어로 다듬었어요. |
+| ⚡ **성능·콜드 스타트·안정성 강화** | 무손실 다음 곡 선행 캐싱·EQ·임베디드 가사·진행률 스로틀링·초기화 백그라운드 오프로드를 적용하고, 토큰 로그 마스킹과 동시성/누수를 정리했어요. |
 | 🎧 **Tidal·Qobuz 무손실** | 소스 화면에서 켜고 한 번 인증하면 무손실 FLAC으로 찾아서 재생해요. Qobuz는 하이레조도 돼요. 인증은 끝나기 전에 알아서 연장해요. |
 | ✅ **조용한 자동 인증** | 인증이 끝나면 화면 없이 먼저 다시 인증해 보고, 확인(캡차)이 꼭 필요할 때만 인증 화면을 열어요. |
 | ⏭ **다음 곡도 처음부터 FLAC** | 지금 곡이 나오는 동안 다음 곡의 무손실 음원을 미리 받아 둬서, 곡 중간에 음질이 바뀌며 끊기는 일이 줄어요. |
@@ -440,7 +444,7 @@ GitHub Actions의 **`Korean build (arm64)`** 워크플로가 빌드하고 릴리
 ## English
 
 **Griffin** (formerly BitChord KO) is an unofficial personal fork of [BitChord](https://github.com/kushagrasinghx/BitChord) **1.10.1** for Korean listeners.
-It installs **alongside** the official app (package `com.griffin.music`). It ships **arm64 phone APKs only** from [Releases](https://github.com/Daechil/Griffin/releases/latest), and it updates itself from this repository.
+It installs **alongside** the official app (package `com.griffin.music`). It ships **arm64 phone APKs only** from [Releases](https://github.com/Daechil/Griffin/releases/latest), and it updates itself from this repository. A companion Windows client lives in [**Griffin-Desktop**](https://github.com/Daechil/Griffin-Desktop).
 
 Since 2.0.0 Griffin has its own version numbers: stable builds are `X.Y.Z` (e.g. `2.0.0`), beta builds `X.Y.Z-beta.N`, published as GitHub pre-releases and offered only when **Settings › About and updates › Get beta versions** is on.
 
