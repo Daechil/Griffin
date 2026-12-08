@@ -870,4 +870,16 @@
     <string name="guide_tip_spotify_body">재생목록에서 회색 곡을 눌러 직접 고르고, + 버튼으로 YouTube Music 계정에 저장해요.</string>
     <string name="guide_tip_party_title">링크로 초대하기</string>
     <string name="guide_tip_party_body">코드 대신 초대 링크를 보내면 버전이 다른 친구도 바로 참여할 수 있어요.</string>
+    <string name="guide_claude_key_save">저장하고 켜기</string>
+    <string name="guide_claude_key_saved">✓ Claude API 키가 등록되어 있어요</string>
+    <string name="guide_claude_key_turn_on">Claude 번역 켜기</string>
+    <string name="guide_claude_key_change">키 변경</string>
+    <string name="guide_claude_key_delete">삭제</string>
+    <string name="guide_claude_optional_title">⚠️ 키를 등록하지 않아도 넘어갈 수 있어요 (선택)</string>
+    <string name="guide_claude_optional_body">무료(Google) 번역과 기본 재생은 키 없이 바로 쓸 수 있어요. 다만 키를 등록하지 않으면 자연스러운 Claude 번역, 일본어 후리가나(ふ), 가사 미리 번역, 다음 곡 목록 자동 정리 등 여러 기능을 사용하지 못할 수 있어요.</string>
+    <string name="guide_claude_warn_title">Claude API 키 없이 넘어갈까요?</string>
+    <string name="guide_claude_warn_body">키가 없어도 무료(Google) 번역과 기본 재생은 이용할 수 있어요. 다만 Claude AI 번역, 일본어 후리가나(ふ), 가사 미리 번역, 다음 곡 목록 자동 정리 등 많은 기능을 사용할 수 없어요. 나중에 설정 › Claude 번역에서 언제든 등록할 수 있어요.</string>
+    <string name="guide_claude_warn_register">지금 등록하기</string>
+    <string name="guide_claude_warn_continue">키 없이 계속하기</string>
+    <string name="guide_check_claude_missing">미등록 시 AI 번역·후리가나·대기열 정리 등 여러 기능이 제한돼요</string>
 </resources>

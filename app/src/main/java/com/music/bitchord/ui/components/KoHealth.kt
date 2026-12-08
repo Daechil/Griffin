@@ -123,7 +123,12 @@ fun BetaUpdatesRow(title: String) {
  * already at its method-size limit — gains nothing.
  */
 @Composable
-fun KoHealthAlerts(hazeState: HazeState, navigator: AppNavigator? = null, signedIn: StateFlow<Boolean>? = null) {
+fun KoHealthAlerts(
+    hazeState: HazeState,
+    navigator: AppNavigator? = null,
+    signedIn: StateFlow<Boolean>? = null,
+    suspendReturn: () -> Boolean = { false },
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
@@ -160,7 +165,7 @@ fun KoHealthAlerts(hazeState: HazeState, navigator: AppNavigator? = null, signed
     }
 
     // KO: the first-use guide for a new install, then what this build brought after an update.
-    WelcomeGuideHost(navigator = navigator, signedIn = signedIn)
+    WelcomeGuideHost(navigator = navigator, signedIn = signedIn, suspendReturn = suspendReturn)
     LegacyAppMigration.Host(hazeState)
     WhatsNewAlerts(hazeState)
     SpotifyPickWindow()

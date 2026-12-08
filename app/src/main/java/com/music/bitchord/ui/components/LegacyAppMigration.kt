@@ -98,6 +98,7 @@ object LegacyAppMigration {
         val onboarded by AppSettings.onboardingComplete.collectAsStateWithLifecycle()
         val guide by AppSettings.welcomeGuideState.collectAsStateWithLifecycle()
         val guideOpen by WelcomeGuide.open.collectAsStateWithLifecycle()
+        val guidePendingReturn by WelcomeGuide.pendingReturn.collectAsStateWithLifecycle()
         val openUpdate by KoAlerts.openUpdate.collectAsStateWithLifecycle()
         val dismissed by AppSettings.legacyMigrationDismissed.collectAsStateWithLifecycle()
         var dismissedForSession by remember { mutableStateOf(false) }
@@ -120,7 +121,7 @@ object LegacyAppMigration {
             dismissed = dismissed,
             onboarded = onboarded,
             guideState = guide,
-            guideOpen = guideOpen,
+            guideOpen = guideOpen || guidePendingReturn != null,
             dismissedForSession = dismissedForSession,
             updateDialogOpen = openUpdate,
         )

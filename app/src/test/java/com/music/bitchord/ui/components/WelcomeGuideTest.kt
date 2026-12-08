@@ -3,6 +3,8 @@ package com.music.bitchord.ui.components
 import com.music.bitchord.data.settings.encodeGuideTips
 import com.music.bitchord.data.settings.parseGuideTips
 import com.music.bitchord.ui.navigation.AppRoute
+import com.music.bitchord.ui.navigation.RouteEntry
+import com.music.bitchord.ui.screens.SettingsCategory
 import java.io.File
 import javax.xml.parsers.DocumentBuilderFactory
 import org.junit.Assert.assertEquals
@@ -75,22 +77,45 @@ class WelcomeGuideTest {
     }
 
     @Test
-    fun `every shortcut opens a page over Settings`() {
-        val targets = GuideShortcut.entries.map { shortcut ->
-            val routes = routesFor(shortcut)
-            if (shortcut == GuideShortcut.SPOTIFY) {
-                assertEquals(
-                    listOf(AppRoute.Settings, AppRoute.AccountScrobbling, AppRoute.Spotify),
-                    routes.toList(),
-                )
-            } else {
-                assertEquals(shortcut.name, 2, routes.size)
-            }
-            assertEquals(shortcut.name, AppRoute.Settings, routes.first())
-            routes.last()
-        }
+    fun `every shortcut opens its own page, one step from the guide`() {
+        val targets = GuideShortcut.entries.map(::targetRouteFor)
+        assertEquals(
+            listOf(
+                AppRoute.SettingsSection(SettingsCategory.LYRICS),
+                AppRoute.SettingsSection(SettingsCategory.KO_FEATURES),
+                AppRoute.SettingsSection(SettingsCategory.PLAYBACK),
+                AppRoute.Spotify,
+                AppRoute.ListenTogether,
+                AppRoute.AccountScrobbling,
+            ),
+            targets,
+        )
         assertFalse(AppRoute.Sources in targets)
         assertFalse(AppRoute.Settings in targets)
+    }
+
+    @Test
+    fun `the guide comes back once the page it opened is closed`() {
+        val anchor = WelcomeGuide.ReturnAnchor(entryId = 1, page = 4)
+        val opened = RouteEntry(1, AppRoute.AccountScrobbling, 0)
+        val deeper = RouteEntry(2, AppRoute.Spotify, 0)
+        assertTrue(shouldResumeGuide(anchor, emptyList(), open = false, suspendReturn = false))
+        assertTrue(shouldResumeGuide(anchor, listOf(deeper), open = false, suspendReturn = false))
+        assertFalse(shouldResumeGuide(anchor, listOf(opened), open = false, suspendReturn = false))
+        assertFalse(shouldResumeGuide(anchor, listOf(opened, deeper), open = false, suspendReturn = false))
+        assertFalse(shouldResumeGuide(anchor, emptyList(), open = false, suspendReturn = true))
+        assertFalse(shouldResumeGuide(anchor, emptyList(), open = true, suspendReturn = false))
+        assertFalse(shouldResumeGuide(null, emptyList(), open = false, suspendReturn = false))
+    }
+
+    @Test
+    fun `leaving the Claude page without a key asks once`() {
+        val page = WelcomeGuide.CLAUDE_PAGE_INDEX
+        assertEquals(WelcomeGuide.Extra.CLAUDE_SETUP, WelcomeGuide.pages[page].extra)
+        assertTrue(shouldWarnNoClaudeKey(page, hasClaudeKey = false, alreadyWarned = false))
+        assertFalse(shouldWarnNoClaudeKey(page, hasClaudeKey = true, alreadyWarned = false))
+        assertFalse(shouldWarnNoClaudeKey(page + 1, hasClaudeKey = false, alreadyWarned = false))
+        assertFalse(shouldWarnNoClaudeKey(page, hasClaudeKey = false, alreadyWarned = true))
     }
 
     @Test

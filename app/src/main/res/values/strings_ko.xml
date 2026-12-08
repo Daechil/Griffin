@@ -871,4 +871,16 @@ Adding: %4$s
     <string name="guide_tip_spotify_body">In a playlist, tap a grey song to pick it yourself, and use + to save it to YouTube Music.</string>
     <string name="guide_tip_party_title">Invite with a link</string>
     <string name="guide_tip_party_body">Send the invite link instead of the code: friends on another version can join right away.</string>
+    <string name="guide_claude_key_save">Save and turn on</string>
+    <string name="guide_claude_key_saved">✓ Your Claude API key is saved</string>
+    <string name="guide_claude_key_turn_on">Turn on Claude translation</string>
+    <string name="guide_claude_key_change">Change key</string>
+    <string name="guide_claude_key_delete">Delete</string>
+    <string name="guide_claude_optional_title">⚠️ You can continue without a key (optional)</string>
+    <string name="guide_claude_optional_body">Free (Google) translation and normal playback work right away without a key. But without one you may not be able to use several features, such as natural Claude translation, Japanese furigana (ふ), translating lyrics ahead, and automatic Up Next tidying.</string>
+    <string name="guide_claude_warn_title">Continue without a Claude API key?</string>
+    <string name="guide_claude_warn_body">Free (Google) translation and normal playback work without a key. But many features, such as Claude AI translation, Japanese furigana (ふ), translating lyrics ahead, and automatic Up Next tidying, will not be available. You can add a key any time in Settings › Claude translation.</string>
+    <string name="guide_claude_warn_register">Add a key now</string>
+    <string name="guide_claude_warn_continue">Continue without a key</string>
+    <string name="guide_check_claude_missing">Without it, AI translation, furigana, queue tidying and other features are limited</string>
 </resources>

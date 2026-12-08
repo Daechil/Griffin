@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
@@ -24,6 +25,8 @@ import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
@@ -35,32 +38,42 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.music.bitchord.R
 import com.music.bitchord.data.settings.AppSettings
 import com.music.bitchord.ui.navigation.AppNavigator
 import com.music.bitchord.ui.navigation.AppRoute
+import com.music.bitchord.ui.navigation.RouteEntry
 import com.music.bitchord.ui.screens.SettingsCategory
+import dev.chrisbanes.haze.HazeState
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 /**
@@ -71,7 +84,8 @@ import kotlinx.coroutines.launch
  *
  * Every place named in it is a real menu path, written from the labels the
  * screens show; a guide that sends people to a row that is not there is worse than
- * none. The "take me there" buttons go through [routesFor].
+ * none. The "take me there" buttons go through [targetRouteFor],
+ * and leaving that page brings the guide back where it was.
  */
 internal object WelcomeGuide {
     const val UNDECIDED = 0
@@ -80,6 +94,34 @@ internal object WelcomeGuide {
 
     /** Open from Settings › 기타, or by [WelcomeGuideHost] for a new install. */
     val open = MutableStateFlow(false)
+
+    /** The stack entry a "take me there" button pushed, and the guide page to come back to. */
+    data class ReturnAnchor(val entryId: Long, val page: Int)
+
+    /** Page 3, where the Claude key is entered. */
+    const val CLAUDE_PAGE_INDEX = 2
+
+    val startPage = MutableStateFlow(0)
+    val pendingReturn = MutableStateFlow<ReturnAnchor?>(null)
+    val claudeSkipWarned = MutableStateFlow(false)
+
+    /** Forgets where the last viewing was. */
+    fun reset() {
+        pendingReturn.value = null
+        startPage.value = 0
+        claudeSkipWarned.value = false
+    }
+
+    fun openFresh() {
+        reset()
+        open.value = true
+    }
+
+    fun openFromReturn(page: Int) {
+        pendingReturn.value = null
+        startPage.value = page.coerceIn(0, pages.lastIndex)
+        open.value = true
+    }
 
     /**
      * Decided once, on the first launch of a build that has the guide: someone not
@@ -101,7 +143,7 @@ internal object WelcomeGuide {
     )
 
     /** What a page shows besides its rows. */
-    enum class Extra { FEATURES, LYRICS_PREVIEW, CHECKLIST }
+    enum class Extra { FEATURES, LYRICS_PREVIEW, CLAUDE_SETUP, CHECKLIST }
 
     class Page(
         val mark: String,
@@ -134,6 +176,7 @@ internal object WelcomeGuide {
                 Row(R.string.claude_monthly_cap, R.string.guide_claude_cap_body, R.string.guide_where_ko_cost),
             ),
             shortcut = GuideShortcut.CLAUDE_SETTINGS,
+            extra = Extra.CLAUDE_SETUP,
         ),
         Page(
             "🎧", R.string.guide_p4_title, null,
@@ -184,14 +227,30 @@ internal enum class GuideShortcut {
     ACCOUNT_INTEGRATIONS,
 }
 
-internal fun routesFor(shortcut: GuideShortcut): Array<AppRoute> = when (shortcut) {
-    GuideShortcut.LYRICS_SETTINGS -> arrayOf(AppRoute.Settings, AppRoute.SettingsSection(SettingsCategory.LYRICS))
-    GuideShortcut.CLAUDE_SETTINGS -> arrayOf(AppRoute.Settings, AppRoute.SettingsSection(SettingsCategory.KO_FEATURES))
-    GuideShortcut.PLAYBACK_SETTINGS -> arrayOf(AppRoute.Settings, AppRoute.SettingsSection(SettingsCategory.PLAYBACK))
-    GuideShortcut.SPOTIFY -> arrayOf(AppRoute.Settings, AppRoute.AccountScrobbling, AppRoute.Spotify)
-    GuideShortcut.LISTEN_TOGETHER -> arrayOf(AppRoute.Settings, AppRoute.ListenTogether)
-    GuideShortcut.ACCOUNT_INTEGRATIONS -> arrayOf(AppRoute.Settings, AppRoute.AccountScrobbling)
+internal fun targetRouteFor(shortcut: GuideShortcut): AppRoute = when (shortcut) {
+    GuideShortcut.LYRICS_SETTINGS -> AppRoute.SettingsSection(SettingsCategory.LYRICS)
+    GuideShortcut.CLAUDE_SETTINGS -> AppRoute.SettingsSection(SettingsCategory.KO_FEATURES)
+    GuideShortcut.PLAYBACK_SETTINGS -> AppRoute.SettingsSection(SettingsCategory.PLAYBACK)
+    GuideShortcut.SPOTIFY -> AppRoute.Spotify
+    GuideShortcut.LISTEN_TOGETHER -> AppRoute.ListenTogether
+    GuideShortcut.ACCOUNT_INTEGRATIONS -> AppRoute.AccountScrobbling
 }
+
+/** Back to the guide once the page it sent someone to is closed, and nothing is up over the app. */
+internal fun shouldResumeGuide(
+    anchor: WelcomeGuide.ReturnAnchor?,
+    entries: List<RouteEntry>,
+    open: Boolean,
+    suspendReturn: Boolean,
+): Boolean = anchor != null && !open && !suspendReturn && entries.none { it.id == anchor.entryId }
+
+/** Asked once, on "next" from the Claude page with no key. */
+internal fun shouldWarnNoClaudeKey(
+    currentPage: Int,
+    claudePageIndex: Int = WelcomeGuide.CLAUDE_PAGE_INDEX,
+    hasClaudeKey: Boolean,
+    alreadyWarned: Boolean,
+): Boolean = currentPage == claudePageIndex && !hasClaudeKey && !alreadyWarned
 
 internal data class ChecklistSnapshot(
     val signedIn: Boolean,
@@ -260,7 +319,11 @@ internal fun GuideTipBanner(tipId: String, title: String, body: String, modifier
 
 /** Hosted from [KoHealthAlerts]: decides the guide once, and opens it for a new install after onboarding. */
 @Composable
-internal fun WelcomeGuideHost(navigator: AppNavigator? = null, signedIn: StateFlow<Boolean>? = null) {
+internal fun WelcomeGuideHost(
+    navigator: AppNavigator? = null,
+    signedIn: StateFlow<Boolean>? = null,
+    suspendReturn: () -> Boolean = { false },
+) {
     val context = LocalContext.current
     val onboarded by AppSettings.onboardingComplete.collectAsStateWithLifecycle()
     val state by AppSettings.welcomeGuideState.collectAsStateWithLifecycle()
@@ -268,26 +331,40 @@ internal fun WelcomeGuideHost(navigator: AppNavigator? = null, signedIn: StateFl
         when {
             state == WelcomeGuide.UNDECIDED ->
                 AppSettings.setWelcomeGuideState(WelcomeGuide.firstState(onboarded, freshInstall(context)))
-            WelcomeGuide.shouldShow(state, onboarded) -> WelcomeGuide.open.value = true
+            // Still PENDING while someone is off on a shortcut: the return below reopens it.
+            WelcomeGuide.shouldShow(state, onboarded) && WelcomeGuide.pendingReturn.value == null &&
+                !WelcomeGuide.open.value -> WelcomeGuide.openFresh()
         }
     }
     val open by WelcomeGuide.open.collectAsState()
+    val pendingReturn by WelcomeGuide.pendingReturn.collectAsState()
+    LaunchedEffect(navigator, pendingReturn, open) {
+        val anchor = pendingReturn ?: return@LaunchedEffect
+        if (open || navigator == null) return@LaunchedEffect
+        snapshotFlow {
+            shouldResumeGuide(anchor, navigator.entries, WelcomeGuide.open.value, suspendReturn())
+        }.first { it }
+        WelcomeGuide.openFromReturn(anchor.page)
+    }
     if (!open) return
     val replayHint = stringResource(R.string.guide_skipped_notice)
-    val close = {
-        WelcomeGuide.open.value = false
-        AppSettings.setWelcomeGuideState(WelcomeGuide.DONE)
-    }
     WelcomeGuideWindow(
         signedIn = signedIn,
         onShortcut = navigator?.let { nav ->
-            { shortcut: GuideShortcut ->
-                close()
-                nav.reset(*routesFor(shortcut))
+            { shortcut: GuideShortcut, page: Int ->
+                val route = targetRouteFor(shortcut)
+                nav.push(route)
+                // Not DONE yet: only finishing or skipping ends the guide.
+                nav.entries.lastOrNull()?.takeIf { it.route == route }?.let {
+                    WelcomeGuide.pendingReturn.value = WelcomeGuide.ReturnAnchor(it.id, page)
+                }
+                WelcomeGuide.open.value = false
             }
         },
         onFinish = { skipped ->
-            close()
+            WelcomeGuide.open.value = false
+            WelcomeGuide.reset()
+            AppSettings.setWelcomeGuideState(WelcomeGuide.DONE)
             // Said on the way out too, for whoever skipped before the last page said it.
             if (skipped) KoNotice.show(replayHint)
         },
@@ -302,11 +379,18 @@ private fun freshInstall(context: Context): Boolean = runCatching {
 @Composable
 private fun WelcomeGuideWindow(
     signedIn: StateFlow<Boolean>?,
-    onShortcut: ((GuideShortcut) -> Unit)?,
+    onShortcut: ((GuideShortcut, Int) -> Unit)?,
     onFinish: (skipped: Boolean) -> Unit,
 ) {
     val pages = WelcomeGuide.pages
-    val pagerState = rememberPagerState(pageCount = { pages.size })
+    // Composed anew each time the window opens, so the initial page is all the restoring there is.
+    val pagerState = rememberPagerState(
+        initialPage = WelcomeGuide.startPage.value.coerceIn(0, pages.lastIndex),
+        pageCount = { pages.size },
+    )
+    val claudeKey by AppSettings.claudeApiKey.collectAsStateWithLifecycle()
+    val claudeSkipWarned by WelcomeGuide.claudeSkipWarned.collectAsStateWithLifecycle()
+    var showNoClaudeWarning by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val index = pagerState.currentPage
     val last = index == pages.lastIndex
@@ -320,7 +404,7 @@ private fun WelcomeGuideWindow(
     KoWindowShell(
         title = stringResource(R.string.guide_title),
         // Back is "skip": the guide is never in the way of the app.
-        onBack = { onFinish(!last) },
+        onBack = { if (showNoClaudeWarning) showNoClaudeWarning = false else onFinish(!last) },
         overlay = {
             Column(
                 Modifier
@@ -348,13 +432,33 @@ private fun WelcomeGuideWindow(
                 AlertAction(
                     label = stringResource(if (last) R.string.guide_done else R.string.guide_next),
                     emphasised = true,
-                    onClick = { if (last) onFinish(false) else go(1) },
+                    onClick = {
+                        when {
+                            last -> onFinish(false)
+                            shouldWarnNoClaudeKey(
+                                currentPage = index,
+                                hasClaudeKey = claudeKey.isNotBlank(),
+                                alreadyWarned = claudeSkipWarned,
+                            ) -> showNoClaudeWarning = true
+                            else -> go(1)
+                        }
+                    },
+                )
+            }
+            if (showNoClaudeWarning) {
+                NoClaudeKeyAlert(
+                    onRegister = { showNoClaudeWarning = false },
+                    onContinue = {
+                        WelcomeGuide.claudeSkipWarned.value = true
+                        showNoClaudeWarning = false
+                        go(1)
+                    },
                 )
             }
         },
     ) {
         HorizontalPager(state = pagerState, modifier = Modifier.fillMaxWidth().weight(1f)) { number ->
-            GuidePage(pages[number], signedIn, onShortcut, bottom)
+            GuidePage(pages[number], signedIn, onShortcut?.let { send -> { shortcut: GuideShortcut -> send(shortcut, number) } }, bottom)
         }
     }
 }
@@ -369,7 +473,8 @@ private fun GuidePage(
     val title = stringResource(page.title)
     val intro = page.intro?.let { stringResource(it) }
     val whereLabel = stringResource(R.string.guide_where)
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = bottom)) {
+    // imePadding: the key field and its button stay above the keyboard.
+    LazyColumn(Modifier.fillMaxSize().imePadding(), contentPadding = PaddingValues(bottom = bottom)) {
         item(contentType = "page-title") {
             Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 16.dp)) {
                 Text(text = page.mark, style = MaterialTheme.typography.displaySmall)
@@ -385,6 +490,7 @@ private fun GuidePage(
         when (page.extra) {
             WelcomeGuide.Extra.FEATURES -> windowCard(rows = listOf(Unit)) { FeatureBadges() }
             WelcomeGuide.Extra.LYRICS_PREVIEW -> windowCard(rows = listOf(Unit)) { LyricsPreview() }
+            WelcomeGuide.Extra.CLAUDE_SETUP -> windowCard(rows = listOf(Unit)) { ClaudeSetupCard() }
             WelcomeGuide.Extra.CHECKLIST -> windowCard(rows = listOf(Unit)) { Checklist(signedIn, onShortcut) }
             null -> Unit
         }
@@ -436,6 +542,149 @@ private fun FeatureBadges() {
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
                 )
             }
+        }
+    }
+}
+
+/** Page 3: the Claude key, entered right here. The key is only ever shown masked. */
+@Composable
+private fun ClaudeSetupCard() {
+    val savedKey by AppSettings.claudeApiKey.collectAsStateWithLifecycle()
+    val claudeOn by AppSettings.claudeTranslation.collectAsStateWithLifecycle()
+    var editing by remember { mutableStateOf(false) }
+    // remember, not rememberSaveable: a key being typed is never written to saved state.
+    var input by remember { mutableStateOf("") }
+    var invalid by remember { mutableStateOf(false) }
+    val focus = LocalFocusManager.current
+    fun save() {
+        val key = input.trim()
+        if (key.isEmpty()) return
+        if (!ClaudeKeyCheck.looksLikeClaudeKey(key)) {
+            invalid = true
+            return
+        }
+        AppSettings.setClaudeApiKey(key)
+        AppSettings.setClaudeTranslation(true)
+        input = ""
+        editing = false
+        focus.clearFocus()
+    }
+    Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (savedKey.isNotBlank() && !editing) {
+            Text(
+                text = stringResource(R.string.guide_claude_key_saved),
+                style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.W600),
+                color = MaterialTheme.colorScheme.primary,
+            )
+            if (!claudeOn) {
+                FilledTonalButton(onClick = { AppSettings.setClaudeTranslation(true) }) {
+                    Text(stringResource(R.string.guide_claude_key_turn_on))
+                }
+            }
+            Row {
+                TextButton(onClick = { editing = true }) { Text(stringResource(R.string.guide_claude_key_change)) }
+                TextButton(
+                    onClick = {
+                        AppSettings.setClaudeApiKey("")
+                        AppSettings.setClaudeTranslation(false)
+                    },
+                ) {
+                    Text(stringResource(R.string.guide_claude_key_delete), color = MaterialTheme.colorScheme.error)
+                }
+            }
+        } else {
+            Text(
+                text = stringResource(R.string.claude_api_key),
+                style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.W600),
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            Text(
+                text = stringResource(R.string.claude_api_key_description),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            PillTextField(
+                value = input,
+                onValueChange = { input = it; invalid = false },
+                placeholder = stringResource(R.string.claude_api_key),
+                isPassword = true,
+                // The card is already surfaceVariant.
+                container = MaterialTheme.colorScheme.surface,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(onDone = { save() }),
+            )
+            if (invalid) {
+                Text(
+                    text = stringResource(R.string.claude_key_not_claude),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilledTonalButton(onClick = { save() }, enabled = input.isNotBlank()) {
+                    Text(stringResource(R.string.guide_claude_key_save))
+                }
+                if (savedKey.isNotBlank()) {
+                    TextButton(onClick = { editing = false; input = ""; invalid = false }) {
+                        Text(stringResource(R.string.cancel))
+                    }
+                }
+            }
+        }
+        if (savedKey.isBlank()) {
+            Surface(
+                color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = stringResource(R.string.guide_claude_optional_title),
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.W700),
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                    )
+                    Text(
+                        text = stringResource(R.string.guide_claude_optional_body),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun NoClaudeKeyAlert(onRegister: () -> Unit, onContinue: () -> Unit) {
+    AlertScaffold(
+        // Unfrosted inside the guide's own window, so there is nothing to blur.
+        hazeState = remember { HazeState() },
+        onDismiss = onRegister,
+        frosted = false,
+        actions = {
+            AlertRule()
+            AlertAction(label = stringResource(R.string.guide_claude_warn_register), emphasised = true, onClick = onRegister)
+            AlertRule()
+            AlertAction(label = stringResource(R.string.guide_claude_warn_continue), emphasised = false, onClick = onContinue)
+        },
+    ) {
+        Column(
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 19.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Text(
+                text = stringResource(R.string.guide_claude_warn_title),
+                style = MaterialTheme.typography.bodyLarge.copy(fontSize = 17.sp, fontWeight = FontWeight.W600),
+                color = MaterialTheme.colorScheme.onSurface,
+                textAlign = TextAlign.Center,
+            )
+            Text(
+                text = stringResource(R.string.guide_claude_warn_body),
+                modifier = Modifier.padding(top = 4.dp),
+                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp, lineHeight = 17.sp),
+                color = MaterialTheme.colorScheme.onSurface,
+                textAlign = TextAlign.Center,
+            )
         }
     }
 }
@@ -530,12 +779,20 @@ private fun Checklist(signedIn: StateFlow<Boolean>?, onShortcut: ((GuideShortcut
                     color = if (entry.done) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.width(24.dp).semantics { contentDescription = state },
                 )
-                Text(
-                    text = stringResource(entry.name),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.weight(1f),
-                )
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        text = stringResource(entry.name),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    if (entry.name == R.string.guide_check_claude && !entry.done) {
+                        Text(
+                            text = stringResource(R.string.guide_check_claude_missing),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
                 if (onShortcut != null) {
                     TextButton(onClick = { onShortcut(entry.shortcut) }) {
                         Text(stringResource(if (entry.done) R.string.guide_check_open else R.string.guide_check_setup))
@@ -598,6 +855,6 @@ fun WelcomeGuideReplayRow(title: String) {
         icon = com.music.bitchord.ui.icons.SfIcons.Info,
         title = title,
         subtitle = stringResource(R.string.guide_replay_row_subtitle),
-        onClick = { WelcomeGuide.open.value = true },
+        onClick = { WelcomeGuide.openFresh() },
     )
 }

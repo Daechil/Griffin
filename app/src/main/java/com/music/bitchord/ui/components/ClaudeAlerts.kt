@@ -145,9 +145,10 @@ fun ClaudeAlerts(
     onDismissLog: () -> Unit = {},
     navigator: AppNavigator? = null,
     signedIn: StateFlow<Boolean>? = null,
+    suspendReturn: () -> Boolean = { false },
 ) {
     TranslateAheadAlerts(hazeState)
-    KoHealthAlerts(hazeState = hazeState, navigator = navigator, signedIn = signedIn)
+    KoHealthAlerts(hazeState = hazeState, navigator = navigator, signedIn = signedIn, suspendReturn = suspendReturn)
     TranslationStatusAlerts(hazeState)
     DuplicatesAlerts()
     SameSongAlerts()

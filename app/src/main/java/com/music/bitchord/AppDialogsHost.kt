@@ -685,6 +685,11 @@ internal fun AppDialogsHost(
         hazeState = hazeState,
         navigator = navigator,
         signedIn = viewModel.signedIn,
+        // KO: the guide waits under a sign-in page rather than opening over it.
+        suspendReturn = {
+            dialogs.webSession != null || dialogs.showSpotifyLogin || dialogs.showSpotifyCanvasAuth ||
+                dialogs.showAccountSelector || dialogs.showDiscordLogin
+        },
         showKey = dialogs.showClaudeKey,
         onDismissKey = { dialogs.showClaudeKey = false },
         showModel = dialogs.showClaudeModel,
