@@ -121,6 +121,13 @@ fun SpotifyLibraryScreen(
                 }
             }
         } else {
+            item(key = "spotify-library-tip") {
+                com.music.bitchord.ui.components.GuideTipBanner(
+                    com.music.bitchord.ui.components.GuideTips.SPOTIFY,
+                    stringResource(R.string.guide_tip_spotify_title),
+                    stringResource(R.string.guide_tip_spotify_body),
+                )
+            }
             if (loading) {
                 item {
                     Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {

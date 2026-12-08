@@ -683,6 +683,8 @@ internal fun AppDialogsHost(
 
     ClaudeAlerts(
         hazeState = hazeState,
+        navigator = navigator,
+        signedIn = viewModel.signedIn,
         showKey = dialogs.showClaudeKey,
         onDismissKey = { dialogs.showClaudeKey = false },
         showModel = dialogs.showClaudeModel,

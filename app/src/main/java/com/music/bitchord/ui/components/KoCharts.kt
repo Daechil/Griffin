@@ -143,6 +143,9 @@ object KoCharts {
 /** Explore's rows for the charts: a heading with the country, then the chart shelves. */
 fun chartRows(onItemClick: (ShelfItem) -> Unit): LazyListScope.() -> Unit = {
     item(key = "ko-charts-head") { ChartsHeading() }
+    item(key = "ko-charts-tip") {
+        GuideTipBanner(GuideTips.CHART, stringResource(R.string.guide_tip_chart_title), stringResource(R.string.guide_tip_chart_body))
+    }
     item(key = "ko-charts-body") { ChartsBody(onItemClick) }
 }
 

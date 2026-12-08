@@ -637,6 +637,9 @@ object AppSettings {
      */
     val welcomeGuideState = MutableStateFlow(0)
 
+    /** KO: ids of the one-time screen tips already closed. See GuideTips. */
+    val dismissedGuideTips = MutableStateFlow<Set<String>>(emptySet())
+
     /** The user's own Claude API key from the Anthropic Console. Stays on this device. */
     val claudeApiKey = MutableStateFlow("")
 
@@ -1595,6 +1598,7 @@ object AppSettings {
             if (prefs.getBoolean(KEY_AUTO_CLAUDE_TRANSLATION, false)) AUTO_TRANSLATE_CLAUDE else AUTO_TRANSLATE_OFF,
         ).coerceIn(AUTO_TRANSLATE_OFF, AUTO_TRANSLATE_ANY)
         welcomeGuideState.value = prefs.getInt(KEY_WELCOME_GUIDE_STATE, 0)
+        dismissedGuideTips.value = parseGuideTips(prefs.getString(KEY_DISMISSED_GUIDE_TIPS, null))
         com.music.bitchord.data.lyrics.LyricsTranslation.claudeApiKey = claudeApiKey.value
         com.music.bitchord.data.lyrics.LyricsTranslation.claudeEnabled = claudeTranslation.value
         claudeModel.value = prefs.getString(KEY_CLAUDE_MODEL, null)
@@ -2320,6 +2324,12 @@ object AppSettings {
     fun setTranslationLanguage(value: String) {
         translationLanguage.value = value
         prefs.edit().putString(KEY_TRANSLATION_LANGUAGE, value).apply()
+    }
+
+    fun dismissGuideTip(id: String) {
+        if (!this::prefs.isInitialized || id in dismissedGuideTips.value) return
+        dismissedGuideTips.value = dismissedGuideTips.value + id
+        prefs.edit().putString(KEY_DISMISSED_GUIDE_TIPS, encodeGuideTips(dismissedGuideTips.value)).apply()
     }
 
     fun setWelcomeGuideState(value: Int) {
@@ -3645,6 +3655,7 @@ object AppSettings {
     const val AUTO_TRANSLATE_CLAUDE = 1
     const val AUTO_TRANSLATE_ANY = 2
     private const val KEY_WELCOME_GUIDE_STATE = "ko_welcome_guide_state"
+    private const val KEY_DISMISSED_GUIDE_TIPS = "ko_dismissed_guide_tips"
     private const val KEY_CLAUDE_MODEL = "claude_model"
     private const val KEY_CLAUDE_SPEECH = "claude_speech"
     private const val KEY_CLAUDE_MODE = "claude_mode"
@@ -3789,5 +3800,7 @@ object AppSettings {
     private const val KEY_LAST_VERSION_CODE = "last_version_code"
 }
 
+internal fun encodeGuideTips(ids: Set<String>): String = ids.joinToString(",")
 
-
+internal fun parseGuideTips(raw: String?): Set<String> =
+    raw.orEmpty().split(',').filter { it.isNotBlank() }.toSet()

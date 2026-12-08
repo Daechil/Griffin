@@ -37,7 +37,9 @@ import com.music.bitchord.data.AppUpdateChecker
 import com.music.bitchord.data.CrashRecord
 import com.music.bitchord.data.TrackLog
 import com.music.bitchord.playback.PlaybackTrouble
+import com.music.bitchord.ui.navigation.AppNavigator
 import dev.chrisbanes.haze.HazeState
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 
 /**
@@ -121,7 +123,7 @@ fun BetaUpdatesRow(title: String) {
  * already at its method-size limit — gains nothing.
  */
 @Composable
-fun KoHealthAlerts(hazeState: HazeState) {
+fun KoHealthAlerts(hazeState: HazeState, navigator: AppNavigator? = null, signedIn: StateFlow<Boolean>? = null) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
@@ -158,7 +160,7 @@ fun KoHealthAlerts(hazeState: HazeState) {
     }
 
     // KO: the first-use guide for a new install, then what this build brought after an update.
-    WelcomeGuideHost()
+    WelcomeGuideHost(navigator = navigator, signedIn = signedIn)
     LegacyAppMigration.Host(hazeState)
     WhatsNewAlerts(hazeState)
     SpotifyPickWindow()

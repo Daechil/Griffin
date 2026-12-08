@@ -1,5 +1,8 @@
 package com.music.bitchord.ui.components
 
+import com.music.bitchord.data.settings.encodeGuideTips
+import com.music.bitchord.data.settings.parseGuideTips
+import com.music.bitchord.ui.navigation.AppRoute
 import java.io.File
 import javax.xml.parsers.DocumentBuilderFactory
 import org.junit.Assert.assertEquals
@@ -69,6 +72,76 @@ class WelcomeGuideTest {
         }
         assertEquals(7, WelcomeGuide.pages.size)
         assertTrue(WelcomeGuide.pages.drop(1).all { it.rows.isNotEmpty() })
+    }
+
+    @Test
+    fun `every shortcut opens a page over Settings`() {
+        val targets = GuideShortcut.entries.map { shortcut ->
+            val routes = routesFor(shortcut)
+            if (shortcut == GuideShortcut.SPOTIFY) {
+                assertEquals(
+                    listOf(AppRoute.Settings, AppRoute.AccountScrobbling, AppRoute.Spotify),
+                    routes.toList(),
+                )
+            } else {
+                assertEquals(shortcut.name, 2, routes.size)
+            }
+            assertEquals(shortcut.name, AppRoute.Settings, routes.first())
+            routes.last()
+        }
+        assertFalse(AppRoute.Sources in targets)
+        assertFalse(AppRoute.Settings in targets)
+    }
+
+    @Test
+    fun `the checklist reflects what is set up`() {
+        val none = checklistItems(ChecklistSnapshot(false, false, false, false, false))
+        assertEquals(5, none.size)
+        assertEquals(0, none.count { it.done })
+        val some = checklistItems(ChecklistSnapshot(true, false, true, false, true))
+        assertEquals(listOf(true, false, true, false, true), some.map { it.done })
+        assertEquals(
+            listOf(
+                GuideShortcut.ACCOUNT_INTEGRATIONS,
+                GuideShortcut.LYRICS_SETTINGS,
+                GuideShortcut.CLAUDE_SETTINGS,
+                GuideShortcut.LYRICS_SETTINGS,
+                GuideShortcut.SPOTIFY,
+            ),
+            some.map { it.shortcut },
+        )
+    }
+
+    @Test
+    fun `a tip shows once, after onboarding and outside the guide`() {
+        val id = GuideTips.CHART
+        assertTrue(shouldShowGuideTip(id, onboarded = true, guideOpen = false, dismissed = emptySet()))
+        assertFalse(shouldShowGuideTip(id, onboarded = false, guideOpen = false, dismissed = emptySet()))
+        assertFalse(shouldShowGuideTip(id, onboarded = true, guideOpen = true, dismissed = emptySet()))
+        assertFalse(shouldShowGuideTip(id, onboarded = true, guideOpen = false, dismissed = setOf(id)))
+        val all = setOf(GuideTips.CHART, GuideTips.SPOTIFY, GuideTips.PARTY)
+        assertEquals(all, parseGuideTips(encodeGuideTips(all)))
+        assertEquals(emptySet<String>(), parseGuideTips(null))
+        assertEquals(emptySet<String>(), parseGuideTips(""))
+    }
+
+    @Test
+    fun `furigana sits over its own kanji`() {
+        assertEquals(
+            listOf("星" to "ほし", "空" to "ぞら", "の" to null, "下" to "した", "で" to null),
+            rubySegments("星(ほし)空(ぞら)の下(した)で"),
+        )
+    }
+
+    @Test
+    fun `the guide leaves audio quality sources out`() {
+        val banned = listOf("무손실", "lossless", "tidal", "qobuz", "flac", "hi-res", "하이레스")
+        for (locale in listOf("values", "values-ko")) {
+            val offenders = strings(locale).filter { (name, text) ->
+                name.startsWith("guide_") && banned.any { text.contains(it, ignoreCase = true) }
+            }
+            assertTrue("$locale: ${offenders.keys}", offenders.isEmpty())
+        }
     }
 
     private fun strings(locale: String): Map<String, String> {

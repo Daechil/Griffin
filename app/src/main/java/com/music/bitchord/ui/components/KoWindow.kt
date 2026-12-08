@@ -9,6 +9,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -85,6 +86,28 @@ internal fun KoWindow(
     overlay: @Composable BoxScope.() -> Unit = {},
     content: LazyListScope.() -> Unit,
 ) {
+    KoWindowShell(title = title, onBack = onBack, overlay = overlay) {
+        val bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+        LazyColumn(
+            state = listState,
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f)
+                .imePadding(),
+            contentPadding = PaddingValues(bottom = bottom + 32.dp),
+            content = content,
+        )
+    }
+}
+
+/** [KoWindow]'s window and bar, for a [body] that is not one list (the guide's pager). */
+@Composable
+internal fun KoWindowShell(
+    title: String,
+    onBack: () -> Unit,
+    overlay: @Composable BoxScope.() -> Unit = {},
+    body: @Composable ColumnScope.() -> Unit,
+) {
     Dialog(
         onDismissRequest = onBack,
         properties = DialogProperties(
@@ -118,16 +141,7 @@ internal fun KoWindow(
             ) {
                 Column(Modifier.fillMaxSize()) {
                     WindowBar(title = title, onBack = onBack)
-                    val bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-                    LazyColumn(
-                        state = listState,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .weight(1f)
-                            .imePadding(),
-                        contentPadding = PaddingValues(bottom = bottom + 32.dp),
-                        content = content,
-                    )
+                    body()
                 }
                 overlay()
             }

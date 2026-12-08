@@ -36,6 +36,8 @@ import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.music.bitchord.R
 import com.music.bitchord.data.settings.AppSettings
+import com.music.bitchord.ui.navigation.AppNavigator
+import kotlinx.coroutines.flow.StateFlow
 import dev.chrisbanes.haze.HazeState
 import kotlinx.coroutines.flow.MutableStateFlow
 
@@ -141,9 +143,11 @@ fun ClaudeAlerts(
     onDismissUsage: () -> Unit,
     showLog: Boolean = false,
     onDismissLog: () -> Unit = {},
+    navigator: AppNavigator? = null,
+    signedIn: StateFlow<Boolean>? = null,
 ) {
     TranslateAheadAlerts(hazeState)
-    KoHealthAlerts(hazeState)
+    KoHealthAlerts(hazeState = hazeState, navigator = navigator, signedIn = signedIn)
     TranslationStatusAlerts(hazeState)
     DuplicatesAlerts()
     SameSongAlerts()

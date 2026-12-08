@@ -480,6 +480,14 @@ fun ListenTogetherScreen(
     ) {
         SettingsPageTitle(stringResource(R.string.listen_together))
 
+        if (signedIn) {
+            com.music.bitchord.ui.components.GuideTipBanner(
+                com.music.bitchord.ui.components.GuideTips.PARTY,
+                stringResource(R.string.guide_tip_party_title),
+                stringResource(R.string.guide_tip_party_body),
+            )
+        }
+
         if (!signedIn) {
             SettingsGroup(footer = stringResource(R.string.listen_together_sign_in_footer), topSpacing = 0.dp) {
                 SettingsRow(
