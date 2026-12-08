@@ -185,7 +185,7 @@ object SourceRegistry {
      * one bad enum value and the user's real, working module config is
      * silently gone along with it.
      */
-    private fun decodeStored(raw: String): List<SourceConfig> {
+    internal fun decodeStored(raw: String): List<SourceConfig> {
         val elements = runCatching { json.parseToJsonElement(raw).jsonArray }
             .getOrElse { return emptyList() }
         return elements.mapNotNull { element ->

@@ -558,8 +558,11 @@ object AudioCache {
         val key = keyFactory.buildCacheKey(DataSpec(uri))
         return runCatching { cache.getContentMetadata(key).get(META_ORIGIN, null as String?) }
             .getOrNull()
-            ?.let { name -> Origin.values().firstOrNull { it.name == name } }
+            ?.let(::originTag)
     }
+
+    /** A stored origin tag; one no longer in [Origin] (a removed source's) counts as [Origin.OTHER]. */
+    private fun originTag(raw: String): Origin = Origin.entries.firstOrNull { it.name == raw } ?: Origin.OTHER
 
     /**
      * Whether [key] already holds bytes of YouTube's own stream.
@@ -847,7 +850,7 @@ object AudioCache {
         for (key in cache.keys) {
             val meta = runCatching { cache.getContentMetadata(key) }.getOrNull() ?: continue
             val origin = meta.get(META_ORIGIN, null as String?)
-                ?.let { runCatching { Origin.valueOf(it) }.getOrNull() }
+                ?.let(::originTag)
                 ?: continue
             if (meta.get(META_PLAYED, null as String?) == null) continue
             val mediaId = meta.get(META_MEDIA_ID, null as String?) ?: continue
@@ -985,7 +988,7 @@ object AudioCache {
             // so the network route decides instead, where that rule is applied.
             .filterNot { key ->
                 runCatching { cache.getContentMetadata(key).get(META_ORIGIN, null as String?) }
-                    .getOrNull() == Origin.OTHER.name
+                    .getOrNull()?.let(::originTag) == Origin.OTHER
             }
             .mapNotNull { key ->
                 val length = runCatching { ContentMetadata.getContentLength(cache.getContentMetadata(key)) }
@@ -1075,7 +1078,7 @@ object AudioCache {
             var dropped = 0
             cache.keys.toList().forEach { key ->
                 val meta = runCatching { cache.getContentMetadata(key) }.getOrNull() ?: return@forEach
-                val foreign = meta.get(META_ORIGIN, null as String?) == Origin.OTHER.name &&
+                val foreign = meta.get(META_ORIGIN, null as String?)?.let(::originTag) == Origin.OTHER &&
                     !keepsAddonCopy(key)
                 val analysisOnly = !keepAnalysis &&
                     meta.get(META_ANALYSIS, null as String?) != null &&

@@ -62,6 +62,24 @@ class SourcesTest {
         assertNull(SourceRegistry.parseTrackKey(""))
     }
 
+    /** A stored entry of a kind this build no longer has drops alone, not the whole list. */
+    @Test
+    fun `an unknown stored kind skips only that entry`() {
+        val raw = """[
+            {"id":"t","kind":"TIDAL"},
+            {"id":"gone","kind":"REMOVED_PROVIDER"},
+            {"id":"q","kind":"QOBUZ"},
+            {"id":"a","kind":"ADDON","baseUrl":"https://addon.example"},
+            {"id":"y","kind":"YOUTUBE"}
+        ]"""
+        val decoded = SourceRegistry.decodeStored(raw)
+        assertEquals(listOf("t", "q", "a", "y"), decoded.map { it.id })
+        assertEquals(
+            listOf(SourceKind.TIDAL, SourceKind.QOBUZ, SourceKind.ADDON, SourceKind.YOUTUBE),
+            decoded.map { it.kind },
+        )
+    }
+
     // ---- Format reporting ---------------------------------------------------
 
     @Test

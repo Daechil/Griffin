@@ -8,6 +8,7 @@ import android.view.ViewGroup
 import android.webkit.JavascriptInterface
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Toast
@@ -131,6 +132,13 @@ internal fun <V : WebView> V.loadVerification(
         override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
             if (request.isForMainFrame && !granted) {
                 onMainFrameError(error.description?.toString())
+            }
+        }
+
+        // An expired single-use challenge answers with an HTTP error page, not a load error.
+        override fun onReceivedHttpError(view: WebView, request: WebResourceRequest?, errorResponse: WebResourceResponse?) {
+            if (request?.isForMainFrame == true && !granted && (errorResponse?.statusCode ?: 0) >= 400) {
+                onMainFrameError("HTTP ${errorResponse?.statusCode}")
             }
         }
     }
