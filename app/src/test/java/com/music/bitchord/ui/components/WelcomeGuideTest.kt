@@ -169,6 +169,46 @@ class WelcomeGuideTest {
         }
     }
 
+    @Test
+    fun `the Claude key guide has five steps and opens only https links`() {
+        val steps = ClaudeKeyGuide.steps
+        assertEquals((1..5).toList(), steps.map { it.stepNumber })
+        val urls = steps.mapNotNull { it.actionUrl }
+        assertEquals(listOf(ClaudeKeyGuide.BILLING_URL, ClaudeKeyGuide.KEYS_URL), urls)
+        assertTrue(urls.all { it.startsWith("https://") })
+        assertTrue(steps.all { (it.actionUrl == null) == (it.actionLabelRes == null) })
+    }
+
+    @Test
+    fun `the Claude key guide's answers name the menus the screens show`() {
+        val paths = mapOf(
+            "claude_key_guide_faq_google_a" to listOf("settings", "ko_cat_claude", "claude_key_recheck"),
+            "claude_key_guide_faq_cost_a" to listOf("settings", "ko_cat_claude", "ko_group_cost"),
+        )
+        val expected = mapOf(
+            "values" to listOf("Settings", "Claude translation", "Check the key again", "Cost and log"),
+            "values-ko" to listOf("설정", "Claude 번역", "키 다시 확인", "비용과 기록"),
+        )
+        for ((locale, labels) in expected) {
+            val strings = strings(locale)
+            for ((path, keys) in paths) {
+                val text = strings.getValue(path)
+                val shownPath = keys.joinToString(" › ") { strings.getValue(it) }
+                assertTrue("$locale/$path \"$text\" should name \"$shownPath\"", text.contains(shownPath))
+            }
+            val answers = paths.keys.joinToString(" ") { strings.getValue(it) }
+            for (label in labels) assertTrue("$locale should say \"$label\"", answers.contains(label))
+        }
+    }
+
+    @Test
+    fun `the Claude key guide has the same strings in both languages`() {
+        val en = strings("values").keys.filter { it.startsWith("claude_key_guide_") }.toSet()
+        val ko = strings("values-ko").keys.filter { it.startsWith("claude_key_guide_") }.toSet()
+        assertTrue(en.isNotEmpty())
+        assertEquals(en, ko)
+    }
+
     private fun strings(locale: String): Map<String, String> {
         val root = File(".").canonicalFile
         val res = if (File(root, "app/src/main/res").exists()) File(root, "app/src/main/res") else File(root, "src/main/res")

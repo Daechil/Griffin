@@ -40,6 +40,9 @@ fun ApiKeyAlert(
     onRemove: () -> Unit,
     onDismiss: () -> Unit,
     error: String? = null,
+    /** KO: opens a how-to for getting the key; shown only with [guideLabelRes]. */
+    onGuide: (() -> Unit)? = null,
+    @StringRes guideLabelRes: Int? = null,
 ) {
     val title = stringResource(titleRes)
     AlertScaffold(hazeState = hazeState, onDismiss = onDismiss) {
@@ -88,6 +91,10 @@ fun ApiKeyAlert(
             onClick = onSave,
             enabled = value.isNotBlank(),
         )
+        if (onGuide != null && guideLabelRes != null) {
+            AlertRule()
+            AlertAction(label = stringResource(guideLabelRes), emphasised = false, onClick = onGuide)
+        }
         if (hasSavedKey) {
             AlertRule()
             AlertAction(label = stringResource(R.string.remove), emphasised = false, onClick = onRemove, destructive = true)

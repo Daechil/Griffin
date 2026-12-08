@@ -391,6 +391,8 @@ private fun WelcomeGuideWindow(
     val claudeKey by AppSettings.claudeApiKey.collectAsStateWithLifecycle()
     val claudeSkipWarned by WelcomeGuide.claudeSkipWarned.collectAsStateWithLifecycle()
     var showNoClaudeWarning by remember { mutableStateOf(false) }
+    // KO: held here, not in the page's lazy card, so the key how-to window outlives a recomposed page.
+    var showKeyGuide by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val index = pagerState.currentPage
     val last = index == pages.lastIndex
@@ -404,7 +406,13 @@ private fun WelcomeGuideWindow(
     KoWindowShell(
         title = stringResource(R.string.guide_title),
         // Back is "skip": the guide is never in the way of the app.
-        onBack = { if (showNoClaudeWarning) showNoClaudeWarning = false else onFinish(!last) },
+        onBack = {
+            when {
+                showKeyGuide -> showKeyGuide = false
+                showNoClaudeWarning -> showNoClaudeWarning = false
+                else -> onFinish(!last)
+            }
+        },
         overlay = {
             Column(
                 Modifier
@@ -458,8 +466,18 @@ private fun WelcomeGuideWindow(
         },
     ) {
         HorizontalPager(state = pagerState, modifier = Modifier.fillMaxWidth().weight(1f)) { number ->
-            GuidePage(pages[number], signedIn, onShortcut?.let { send -> { shortcut: GuideShortcut -> send(shortcut, number) } }, bottom)
+            GuidePage(
+                pages[number],
+                signedIn,
+                onShortcut?.let { send -> { shortcut: GuideShortcut -> send(shortcut, number) } },
+                bottom,
+                onKeyGuide = { showKeyGuide = true },
+            )
         }
+    }
+    // Its own Dialog over the guide's: Back closes only it, the page and the typed key stay.
+    if (showKeyGuide) {
+        ClaudeKeyGuideWindow(onDismiss = { showKeyGuide = false })
     }
 }
 
@@ -469,6 +487,7 @@ private fun GuidePage(
     signedIn: StateFlow<Boolean>?,
     onShortcut: ((GuideShortcut) -> Unit)?,
     bottom: Dp,
+    onKeyGuide: () -> Unit,
 ) {
     val title = stringResource(page.title)
     val intro = page.intro?.let { stringResource(it) }
@@ -490,7 +509,7 @@ private fun GuidePage(
         when (page.extra) {
             WelcomeGuide.Extra.FEATURES -> windowCard(rows = listOf(Unit)) { FeatureBadges() }
             WelcomeGuide.Extra.LYRICS_PREVIEW -> windowCard(rows = listOf(Unit)) { LyricsPreview() }
-            WelcomeGuide.Extra.CLAUDE_SETUP -> windowCard(rows = listOf(Unit)) { ClaudeSetupCard() }
+            WelcomeGuide.Extra.CLAUDE_SETUP -> windowCard(rows = listOf(Unit)) { ClaudeSetupCard(onKeyGuide) }
             WelcomeGuide.Extra.CHECKLIST -> windowCard(rows = listOf(Unit)) { Checklist(signedIn, onShortcut) }
             null -> Unit
         }
@@ -547,8 +566,10 @@ private fun FeatureBadges() {
 }
 
 /** Page 3: the Claude key, entered right here. The key is only ever shown masked. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ClaudeSetupCard() {
+private fun ClaudeSetupCard(onKeyGuide: () -> Unit) {
+    val context = LocalContext.current
     val savedKey by AppSettings.claudeApiKey.collectAsStateWithLifecycle()
     val claudeOn by AppSettings.claudeTranslation.collectAsStateWithLifecycle()
     var editing by remember { mutableStateOf(false) }
@@ -592,6 +613,7 @@ private fun ClaudeSetupCard() {
                     Text(stringResource(R.string.guide_claude_key_delete), color = MaterialTheme.colorScheme.error)
                 }
             }
+            TextButton(onClick = onKeyGuide) { Text(stringResource(R.string.claude_key_guide_open)) }
         } else {
             Text(
                 text = stringResource(R.string.claude_api_key),
@@ -603,6 +625,17 @@ private fun ClaudeSetupCard() {
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            Text(
+                text = stringResource(R.string.claude_key_guide_summary),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                TextButton(onClick = onKeyGuide) { Text(stringResource(R.string.claude_key_guide_open)) }
+                TextButton(onClick = { ClaudeKeyGuide.openInBrowser(context, ClaudeKeyGuide.KEYS_URL) }) {
+                    Text(stringResource(R.string.claude_key_guide_open_keys))
+                }
+            }
             PillTextField(
                 value = input,
                 onValueChange = { input = it; invalid = false },

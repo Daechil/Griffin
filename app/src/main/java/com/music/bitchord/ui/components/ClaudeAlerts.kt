@@ -235,7 +235,9 @@ fun ClaudeAlerts(
         ClaudeLogWindow(onDismiss = onDismissLog)
     }
     if (showKey) {
-        BackHandler { onDismissKey() }
+        var showKeyGuide by remember { mutableStateOf(false) }
+        // While the guide is open, Back closes only the guide: the key being typed stays.
+        BackHandler(enabled = !showKeyGuide) { onDismissKey() }
         val savedKey by AppSettings.claudeApiKey.collectAsStateWithLifecycle()
         var keyInput by remember { mutableStateOf(savedKey) }
         var keyError by remember { mutableStateOf<String?>(null) }
@@ -266,7 +268,12 @@ fun ClaudeAlerts(
                 onDismissKey()
             },
             onDismiss = { onDismissKey() },
+            onGuide = { showKeyGuide = true },
+            guideLabelRes = R.string.claude_key_guide_open,
         )
+        if (showKeyGuide) {
+            ClaudeKeyGuideWindow(onDismiss = { showKeyGuide = false })
+        }
     }
 
     if (showModel) {
