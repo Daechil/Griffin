@@ -114,7 +114,7 @@ val arm64Only = providers.gradleProperty("bitchord.arm64Only").orNull == "true"
 val koBuild = providers.gradleProperty("bitchord.koBuild").orNull?.toIntOrNull()
 /*
  * KO: since 2.0.0 Griffin numbers its own releases (SemVer): `-Pbitchord.versionName=2.0.0-beta.1`,
- * taken by the workflow from the newest KO_CHANGELOG entry. It replaces the versionName only; the
+ * taken by the workflow from the newest CHANGELOG.md entry. It replaces the versionName only; the
  * versionCode above still counts runs, so every build keeps installing over the last.
  */
 val koVersionName = providers.gradleProperty("bitchord.versionName").orNull?.trim()?.takeIf { it.isNotEmpty() }

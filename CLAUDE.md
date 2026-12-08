@@ -11,14 +11,14 @@ Work happens on `ko-1.10.1`. applicationId is com.griffin.music since 2.2.0 (dev
   (a code change on `main` starts a stable build).
 
 ## Builds and release notes
-- Since 2.0.0 Griffin has its own SemVer version, taken from the newest `KO_CHANGELOG.md` heading:
+- Since 2.0.0 Griffin has its own SemVer version, taken from the newest `CHANGELOG.md` heading:
   pushing `beta` publishes `v2.0.0-beta.N` (pre-release), pushing `main` publishes `v2.0.0` (Latest).
   The workflow fails before building if that heading doesn't fit the branch or is already released.
   The run number stays the build number (versionCode = upstream code × 1000 + run, "빌드 N" in the notes
   and in Griffin 정보, beside the BitChord version it is built on). A newer push cancels a running build.
   Next beta: bump `-beta.N`; a new feature after a stable goes to `X.(Y+1).0-beta.1`, fixes only to `X.Y.(Z+1)-beta.1`.
 - Tags before 2.0.0 are `v1.10.1-ko.<run>[-beta]`; the updater and notes script read both.
-- Every beta needs an entry in `KO_CHANGELOG.md`: `## v2.0.0-beta.N · date`, then `### ` sections
+- Every beta needs an entry in `CHANGELOG.md`: `## v2.0.0-beta.N · date`, then `### ` sections
   (each becomes a page in the app's update window). An entry whose build never published is folded
   into the next release's notes by `.github/scripts/ko_release_notes.py`.
 - A stable entry sums up the betas since the last stable (its notes never fold beta entries).

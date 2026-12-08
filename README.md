@@ -38,7 +38,7 @@ YouTube Music을 바탕으로, 가사를 자연스럽게 번역하고 FLAC으로
 | 공식 앱과 따로 | 패키지 이름이 `com.griffin.music`이라서 공식 BitChord와 **따로 설치돼요**. 로그인·설정·다운로드도 따로 관리돼요. *(2.1.x 이하 `com.music.bitchord.ko`에서는 먼저 **2.1.1**로 업데이트한 뒤 2.2.0을 설치하고, Google 드라이브 백업 또는 데이터 내보내기·가져오기로 옮겨 주세요.)* |
 | 업데이트 | 앱이 **이 저장소의 Releases**에서 새 버전을 확인해요. 설정 › 앱 정보·업데이트 › **업데이트 확인**으로 바로 확인할 수도 있어요. |
 | 버전 표기 | 2.0.0부터 Griffin만의 버전(`주.부.수`, 예: `2.1.0`)을 써요. 바탕이 된 BitChord 버전과 빌드 번호는 설정 › 기타 › **Griffin 정보**에 나와요. 그 전 버전은 `1.10.1-ko.N` 형식이었어요. |
-| 바뀐 내용 | 각 릴리스 설명과 [KO_CHANGELOG.md](KO_CHANGELOG.md)에 적혀 있어요. |
+| 바뀐 내용 | 각 릴리스 설명과 [CHANGELOG.md](CHANGELOG.md)에 적혀 있어요. |
 
 ### 정식 버전과 베타 버전
 
@@ -60,7 +60,7 @@ YouTube Music을 바탕으로, 가사를 자연스럽게 번역하고 FLAC으로
 ## 최근 업데이트
 
 > [!TIP]
-> 정식 **2.1.1**까지의 내용이에요. 자세한 내용은 [Releases](https://github.com/Daechil/Griffin/releases)와 [KO_CHANGELOG.md](KO_CHANGELOG.md)에 있어요.
+> 정식 **2.1.1**까지의 내용이에요. 자세한 내용은 [Releases](https://github.com/Daechil/Griffin/releases)와 [CHANGELOG.md](CHANGELOG.md)에 있어요.
 
 | | 새로 생긴 것 |
 |---|---|
@@ -394,7 +394,7 @@ GitHub Actions의 **`Korean build (arm64)`** 워크플로가 빌드하고 릴리
 | `main`에 푸시 | 정식 릴리스 `v<주.부.수>` (예: `v2.0.0`) |
 | `beta`에 푸시 | 베타 릴리스 `v<주.부.수>-beta.<N>` (Pre-release) |
 
-버전은 [KO_CHANGELOG.md](KO_CHANGELOG.md) 맨 위 항목의 제목에서 가져오고, 릴리스 설명도 그 항목을 써요. 워크플로 실행 번호는 빌드 번호가 돼요. `.md` 파일만 바꾼 푸시에서는 앱을 빌드하지 않아요.
+버전은 [CHANGELOG.md](CHANGELOG.md) 맨 위 항목의 제목에서 가져오고, 릴리스 설명도 그 항목을 써요. 워크플로 실행 번호는 빌드 번호가 돼요. `.md` 파일만 바꾼 푸시에서는 앱을 빌드하지 않아요.
 
 포크해서 직접 빌드하려면 이렇게 해요.
 
