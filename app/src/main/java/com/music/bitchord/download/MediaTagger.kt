@@ -13,6 +13,8 @@ import kotlinx.coroutines.sync.withLock
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStream
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
 import kotlin.math.max
 
@@ -41,6 +43,9 @@ object MediaTagger {
 
     /** Long side of the embedded cover — plenty for a lock screen or a car head unit, without ballooning the file. */
     private const val COVER_MAX_SIDE = 1000
+
+    /** Hard ceiling on fetched cover response size to guard heap before decoding. */
+    internal const val MAX_COVER_BYTES = 10 * 1024 * 1024
 
     /**
      * How much of a FLAC has to be read to be sure the whole metadata chain is
@@ -362,7 +367,12 @@ object MediaTagger {
             wordLyrics = wordLyrics,
         ) ?: return wholeFile
 
-        val temp = File(context.cacheDir, "tagging-${track.videoId.hashCode()}-${System.nanoTime()}.flac")
+        val tempDir = if (uri.scheme == "file") {
+            uri.path?.let(::File)?.parentFile?.takeIf { it.isDirectory && it.canWrite() } ?: context.cacheDir
+        } else {
+            context.cacheDir
+        }
+        val temp = File(tempDir, ".tagging-${track.videoId.hashCode()}-${System.nanoTime()}.flac")
         return runCatching {
             temp.outputStream().buffered().use { sink ->
                 sink.write(rewrite.metadata)
@@ -383,20 +393,83 @@ object MediaTagger {
     private fun replaceWith(context: Context, uri: Uri, temp: File) {
         if (uri.scheme == "file") {
             val target = File(requireNotNull(uri.path))
-            // Both live under the app's own data directory, so this is a rename
-            // within one filesystem and the file is never half-replaced.
-            if (temp.renameTo(target)) return
+            replaceFileAtomically(target, temp)
+            return
         }
-        temp.inputStream().use { source ->
-            val sink = if (uri.scheme == "file") {
-                File(requireNotNull(uri.path)).outputStream()
-            } else {
-                context.contentResolver.openOutputStream(uri, "wt")
+        try {
+            temp.inputStream().use { source ->
+                val sink = context.contentResolver.openOutputStream(uri, "wt")
                     ?: error("could not open $uri for writing")
+                sink.use { source.copyTo(it, COPY_BUFFER) }
             }
-            sink.use { source.copyTo(it, COPY_BUFFER) }
+        } finally {
+            temp.delete()
         }
-        temp.delete()
+    }
+
+    /**
+     * Replaces [target] with [source] without truncating [target] in place.
+     *
+     * If a direct atomic move fails (for example across filesystems), stages a
+     * sibling temp file in [target]'s own directory first so ENOSPC or crash
+     * mid-copy leaves the original [target] untouched, then swaps via
+     * [Files.move] or a backup-rename fallback.
+     */
+    internal fun replaceFileAtomically(target: File, source: File) {
+        val parent = target.parentFile
+        if (parent != null && !parent.exists()) {
+            parent.mkdirs()
+        }
+        if (tryAtomicMove(source, target)) return
+
+        val stageDir = parent ?: error("No parent directory for ${target.path}")
+        val staged = File(stageDir, ".${target.name}.${System.nanoTime()}.tmp")
+        try {
+            source.inputStream().use { input ->
+                staged.outputStream().use { output ->
+                    input.copyTo(output, COPY_BUFFER)
+                    runCatching { output.fd.sync() }
+                }
+            }
+            moveStagedOverTarget(staged, target)
+            source.delete()
+        } finally {
+            if (staged.exists()) staged.delete()
+        }
+    }
+
+    private fun tryAtomicMove(from: File, to: File): Boolean = runCatching {
+        Files.move(
+            from.toPath(),
+            to.toPath(),
+            StandardCopyOption.REPLACE_EXISTING,
+            StandardCopyOption.ATOMIC_MOVE,
+        )
+        true
+    }.getOrDefault(false)
+
+    private fun moveStagedOverTarget(staged: File, target: File) {
+        if (tryAtomicMove(staged, target)) return
+        val moved = runCatching {
+            Files.move(staged.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            true
+        }.getOrDefault(false)
+        if (moved) return
+
+        val parent = target.parentFile ?: error("No parent directory for ${target.path}")
+        val backup = File(parent, ".${target.name}.${System.nanoTime()}.bak")
+        val hadTarget = target.exists()
+        if (hadTarget && !target.renameTo(backup)) {
+            error("Could not back up ${target.name} before replacing")
+        }
+        if (staged.renameTo(target)) {
+            if (hadTarget) backup.delete()
+            return
+        }
+        if (hadTarget) {
+            backup.renameTo(target)
+        }
+        error("Could not replace ${target.name} atomically")
     }
 
     /** At most [max] bytes from the front of [uri], or null if it can't be read. */
@@ -451,14 +524,58 @@ object MediaTagger {
             val request = okhttp3.Request.Builder().url(url).build()
             Http.client.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) return@runCatching null
-                val raw = response.body?.bytes() ?: return@runCatching null
-                val bitmap = BitmapFactory.decodeByteArray(raw, 0, raw.size) ?: return@runCatching null
-                val scaled = downscale(bitmap, COVER_MAX_SIDE)
-                val out = ByteArrayOutputStream()
-                scaled.compress(Bitmap.CompressFormat.JPEG, 92, out)
-                Artwork(out.toByteArray(), "image/jpeg")
+                val body = response.body
+                val declared = body.contentLength()
+                if (declared > MAX_COVER_BYTES) return@runCatching null
+                val raw = readBounded(body.byteStream(), MAX_COVER_BYTES) ?: return@runCatching null
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeByteArray(raw, 0, raw.size, bounds)
+                if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@runCatching null
+                val decodeOptions = BitmapFactory.Options().apply {
+                    inSampleSize = computeInSampleSize(bounds.outWidth, bounds.outHeight, COVER_MAX_SIDE)
+                }
+                val bitmap = BitmapFactory.decodeByteArray(raw, 0, raw.size, decodeOptions)
+                    ?: return@runCatching null
+                var scaled: Bitmap? = null
+                try {
+                    scaled = downscale(bitmap, COVER_MAX_SIDE)
+                    val out = ByteArrayOutputStream()
+                    scaled.compress(Bitmap.CompressFormat.JPEG, 92, out)
+                    Artwork(out.toByteArray(), "image/jpeg")
+                } finally {
+                    if (scaled != null && scaled !== bitmap) {
+                        scaled.recycle()
+                    }
+                    bitmap.recycle()
+                }
             }
         }.onFailure { Log.d(TAG, "no cover saved for $logId: ${it.message}") }.getOrNull()
+    }
+
+    /** Reads at most [maxBytes] from [input], returning null if the stream exceeds the cap. */
+    internal fun readBounded(input: InputStream, maxBytes: Int): ByteArray? {
+        val out = ByteArrayOutputStream()
+        val buffer = ByteArray(16 * 1024)
+        var total = 0
+        while (true) {
+            val read = input.read(buffer)
+            if (read == -1) break
+            total += read
+            if (total > maxBytes) return null
+            out.write(buffer, 0, read)
+        }
+        return if (total > 0) out.toByteArray() else null
+    }
+
+    /** Largest power-of-two subsampling factor keeping the decoded long side >= [maxSide]. */
+    internal fun computeInSampleSize(width: Int, height: Int, maxSide: Int): Int {
+        val longest = max(width, height)
+        if (longest <= maxSide || maxSide <= 0) return 1
+        var sample = 1
+        while (longest / (sample * 2) >= maxSide) {
+            sample *= 2
+        }
+        return sample
     }
 
     private fun downscale(bitmap: Bitmap, maxSide: Int): Bitmap {
@@ -484,7 +601,15 @@ object MediaTagger {
     private fun writeAll(context: Context, uri: Uri, bytes: ByteArray) {
         runCatching {
             if (uri.scheme == "file") {
-                File(requireNotNull(uri.path)).writeBytes(bytes)
+                val target = File(requireNotNull(uri.path))
+                val parent = target.parentFile ?: error("No parent directory for ${target.path}")
+                val temp = File(parent, ".${target.name}.${System.nanoTime()}.tmp")
+                try {
+                    temp.writeBytes(bytes)
+                    replaceFileAtomically(target, temp)
+                } finally {
+                    if (temp.exists()) temp.delete()
+                }
             } else {
                 context.contentResolver.openOutputStream(uri, "wt")?.use { it.write(bytes) }
             }

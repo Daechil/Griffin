@@ -6,8 +6,10 @@ import com.music.bitchord.playback.EqLayout
 import com.music.bitchord.playback.EqualizerPreset
 import com.music.bitchord.playback.EqualizerProcessor
 import com.music.bitchord.playback.PeakLimiter
+import com.music.bitchord.playback.audio.AudioBlock
 import com.music.bitchord.playback.manualCurve
 import com.music.bitchord.playback.toneCurve
+import org.junit.Assert.assertFalse
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.PI
@@ -216,6 +218,114 @@ class EqualizerProcessorTest {
             if (preset == EqualizerPreset.CUSTOM) continue
             val preamp = manualCurve(preset.bands).preampDb
             assertTrue("${preset.name} asked for $preamp dB of make-up", preamp <= 0.001f)
+        }
+    }
+
+    @Test
+    fun `float settled fast path matches freshly snapped output and resets on tuning change`() {
+        val rock = manualCurve(EqualizerPreset.ROCK.bands)
+        val gliding = EqualizerProcessor()
+        gliding.configure(SAMPLE_RATE, 2)
+        // Change tuning mid-stream so the processor glides before settling.
+        gliding.setTuning(enabled = true, curve = rock, balance = 0.25f)
+
+        val probeBlock = AudioBlock(channelCount = 2, capacityFrames = 2048)
+        fillFloatTone(probeBlock, 440.0, frames = 2048)
+        gliding.process(probeBlock)
+        assertFalse("should still be gliding after one 2048-frame block", gliding.isSettledFastPath)
+
+        // Feed ~1 second of audio so the glide fully converges into the fast path.
+        repeat(24) {
+            fillFloatTone(probeBlock, 440.0, frames = 2048)
+            gliding.process(probeBlock)
+        }
+        assertTrue("processor should converge to settled fast path", gliding.isSettledFastPath)
+
+        // Compare settled fast-path output against a freshly snapped reference processor
+        // after both warm up their SVF states on identical input.
+        val reference = EqualizerProcessor()
+        reference.setTuning(enabled = true, curve = rock, balance = 0.25f)
+        reference.configure(SAMPLE_RATE, 2)
+        assertTrue(reference.isSettledFastPath)
+
+        val a = AudioBlock(channelCount = 2, capacityFrames = 2048)
+        val b = AudioBlock(channelCount = 2, capacityFrames = 2048)
+        repeat(6) { blockIndex ->
+            fillFloatTone(a, 1_000.0, frames = 2048, frameOffset = blockIndex * 2048)
+            fillFloatTone(b, 1_000.0, frames = 2048, frameOffset = blockIndex * 2048)
+            gliding.process(a)
+            reference.process(b)
+        }
+        for (i in 0 until a.sampleCount) {
+            assertEquals(
+                "float sample $i mismatch between converged and snapped fast path",
+                b.samples[i],
+                a.samples[i],
+                1e-4f,
+            )
+        }
+
+        // Changing only Q (broad vs focused at the same tone steps) must leave the fast path and re-converge.
+        gliding.setTuning(enabled = true, curve = toneCurve(0, EqLayout.TONE_STEPS, focused = false), balance = 0f)
+        repeat(24) {
+            fillFloatTone(a, 500.0, frames = 2048)
+            gliding.process(a)
+        }
+        assertTrue(gliding.isSettledFastPath)
+
+        gliding.setTuning(enabled = true, curve = toneCurve(0, EqLayout.TONE_STEPS, focused = true), balance = 0f)
+        fillFloatTone(a, 500.0, frames = 64)
+        gliding.process(a)
+        assertFalse("Q-only change must reset settled fast path during glide", gliding.isSettledFastPath)
+
+        repeat(24) {
+            fillFloatTone(a, 500.0, frames = 2048)
+            gliding.process(a)
+        }
+        assertTrue("Q-only change should re-converge to settled fast path", gliding.isSettledFastPath)
+    }
+
+    @Test
+    fun `pcm16 settled fast path matches snapped output after glide convergence`() {
+        val curve = manualCurve(EqualizerPreset.BASS_BOOST.bands)
+        val format = AudioProcessor.AudioFormat(SAMPLE_RATE, 2, C.ENCODING_PCM_16BIT)
+
+        val gliding = EqualizerProcessor()
+        gliding.configure(format)
+        gliding.flush(AudioProcessor.StreamMetadata.DEFAULT)
+        gliding.setTuning(enabled = true, curve = curve, balance = -0.2f)
+
+        val chunk = stereoTone(250.0, frames = 4_096)
+        repeat(12) { drain(gliding, chunk) }
+        assertTrue("16-bit path should converge to settled fast path", gliding.isSettledFastPath)
+
+        val snapped = EqualizerProcessor()
+        snapped.setTuning(enabled = true, curve = curve, balance = -0.2f)
+        snapped.configure(format)
+        snapped.flush(AudioProcessor.StreamMetadata.DEFAULT)
+
+        // Warm both up with identical chunks so filter integrator states align.
+        var outGliding = ShortArray(0)
+        var outSnapped = ShortArray(0)
+        repeat(6) {
+            outGliding = drain(gliding, chunk)
+            outSnapped = drain(snapped, chunk)
+        }
+        assertEquals(outSnapped.size, outGliding.size)
+        for (i in outSnapped.indices) {
+            assertTrue(
+                "pcm16 sample $i diverged: expected ${outSnapped[i]} got ${outGliding[i]}",
+                abs(outSnapped[i].toInt() - outGliding[i].toInt()) <= 2,
+            )
+        }
+    }
+
+    private fun fillFloatTone(block: AudioBlock, hz: Double, frames: Int, frameOffset: Int = 0) {
+        block.reset(frames)
+        for (f in 0 until frames) {
+            val sample = (0.25 * sin(2 * PI * hz * (frameOffset + f) / SAMPLE_RATE)).toFloat()
+            block.samples[f * 2] = sample
+            block.samples[f * 2 + 1] = sample
         }
     }
 

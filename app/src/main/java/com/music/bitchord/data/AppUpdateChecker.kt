@@ -2,23 +2,68 @@ package com.music.bitchord.data
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import androidx.core.content.FileProvider
 import com.music.bitchord.BuildConfig
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.Request
+import okhttp3.Response
 import java.io.File
+import java.io.IOException
 import java.security.MessageDigest
+import kotlin.coroutines.coroutineContext
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+import kotlin.math.abs
+
+/**
+ * Throttles frequent transfer progress updates so StateFlow collectors aren't
+ * flooded on every 64 KB buffer read while still emitting immediately on
+ * completion or meaningful progress steps.
+ */
+internal class ProgressThrottle(
+    private val minIntervalMs: Long = DEFAULT_MIN_INTERVAL_MS,
+    private val minDelta: Float = DEFAULT_MIN_DELTA,
+    private val nowMs: () -> Long = { System.nanoTime() / 1_000_000L },
+) {
+    private var lastEmitMs = Long.MIN_VALUE
+    private var lastFraction = -1f
+
+    fun shouldEmit(fraction: Float, force: Boolean = false): Boolean {
+        val clamped = fraction.coerceIn(0f, 1f)
+        val now = nowMs()
+        val completed = force || (clamped >= 1f && lastFraction < 1f)
+        val elapsedEnough = lastEmitMs == Long.MIN_VALUE || (now - lastEmitMs) >= minIntervalMs
+        val changedEnough = lastFraction < 0f || abs(clamped - lastFraction) >= minDelta
+        if (completed || elapsedEnough || changedEnough) {
+            lastEmitMs = now
+            lastFraction = clamped
+            return true
+        }
+        return false
+    }
+
+    companion object {
+        const val DEFAULT_MIN_INTERVAL_MS = 100L
+        const val DEFAULT_MIN_DELTA = 0.01f
+    }
+}
 
 /**
  * BitChord ships as a sideloaded APK off GitHub Releases rather than through
@@ -84,6 +129,10 @@ object AppUpdateChecker {
     @Volatile
     private var downloadCancelled = false
 
+    /** In-flight APK download call so [cancelDownload] aborts blocked socket reads immediately. */
+    @Volatile
+    private var activeDownloadCall: Call? = null
+
     /** What a check found: a newer build, none, or why it could not tell. */
     sealed interface CheckResult {
         data object UpToDate : CheckResult
@@ -104,15 +153,14 @@ object AppUpdateChecker {
         val beta = com.music.bitchord.data.settings.AppSettings.betaUpdates.value
         try {
             val request = Request.Builder().url(if (beta) RECENT_RELEASES_URL else LATEST_RELEASE_URL).build()
-            Http.client.newCall(request).execute().use { response ->
+            Http.transportClient.newCall(request).awaitResponse().use { response ->
                 if (!response.isSuccessful) {
                     return@withContext CheckResult.Failed(
                         failureFor(response.code, response.header("x-ratelimit-remaining")),
                         response.code,
                     )
                 }
-                val body = response.body?.string()
-                    ?: return@withContext CheckResult.Failed(FailReason.UNREADABLE)
+                val body = response.body.string()
                 val parsed = runCatching { json.parseToJsonElement(body) }.getOrNull()
                     ?: return@withContext CheckResult.Failed(FailReason.UNREADABLE)
                 val release = if (beta) {
@@ -151,9 +199,9 @@ object AppUpdateChecker {
                     CheckResult.UpToDate
                 }
             }
-        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+        } catch (cancelled: CancellationException) {
             throw cancelled
-        } catch (_: java.io.IOException) {
+        } catch (_: IOException) {
             CheckResult.Failed(FailReason.OFFLINE)
         } catch (_: Exception) {
             CheckResult.Failed(FailReason.UNREADABLE)
@@ -166,11 +214,11 @@ object AppUpdateChecker {
      * there is none to read or GitHub cannot be reached; asked again next launch.
      */
     suspend fun notesFor(version: String): String? = withContext(Dispatchers.IO) {
-        runCatching {
+        runCatchingCancellable {
             val url = "https://api.github.com/repos/${BuildConfig.UPDATE_REPO}/releases/tags/v$version"
-            Http.client.newCall(Request.Builder().url(url).build()).execute().use { response ->
+            Http.transportClient.newCall(Request.Builder().url(url).build()).awaitResponse().use { response ->
                 if (!response.isSuccessful) return@use null
-                val body = response.body?.string() ?: return@use null
+                val body = response.body.string()
                 (json.parseToJsonElement(body) as? JsonObject)?.get("body")?.jsonPrimitive?.contentOrNull
                     ?.takeIf { it.isNotBlank() }
             }
@@ -185,10 +233,10 @@ object AppUpdateChecker {
      */
     suspend fun notesSince(seen: String?, current: String, includeBeta: Boolean): String? = withContext(Dispatchers.IO) {
         if (seen.isNullOrBlank()) return@withContext notesFor(current)
-        runCatching {
-            Http.client.newCall(Request.Builder().url(RECENT_RELEASES_URL).build()).execute().use { response ->
+        runCatchingCancellable {
+            Http.transportClient.newCall(Request.Builder().url(RECENT_RELEASES_URL).build()).awaitResponse().use { response ->
                 if (!response.isSuccessful) return@use null
-                val list = json.parseToJsonElement(response.body?.string() ?: return@use null)
+                val list = json.parseToJsonElement(response.body.string())
                     as? kotlinx.serialization.json.JsonArray ?: return@use null
                 notesBetween(list, seen, current, includeBeta)
             }
@@ -323,71 +371,109 @@ object AppUpdateChecker {
         val info = _available.value ?: return@withContext
         val url = info.apkUrl ?: return@withContext
         downloadCancelled = false
+        val progressThrottle = ProgressThrottle()
         _download.value = DownloadState.Downloading(0f)
+        progressThrottle.shouldEmit(0f)
 
-        runCatching {
-            val dir = File(context.cacheDir, CACHE_SUBDIR).apply { mkdirs() }
-            // Drop anything left over from an earlier attempt.
-            dir.listFiles()?.forEach { it.delete() }
-            val target = File(dir, "bitchord-${info.version}.apk")
+        var target: File? = null
+        try {
+            runCatchingCancellable {
+                val dir = File(context.cacheDir, CACHE_SUBDIR).apply { mkdirs() }
+                // Drop anything left over from an earlier attempt.
+                dir.listFiles()?.forEach { it.delete() }
+                val file = File(dir, "bitchord-${info.version}.apk")
+                target = file
 
-            val request = Request.Builder().url(url).build()
-            val digest = MessageDigest.getInstance("SHA-256")
-            var readTotal = 0L
-            Http.client.newCall(request).execute().use { response ->
-                check(response.isSuccessful) { "Download failed: HTTP ${response.code}" }
-                val body = response.body ?: error("Empty download body")
-                val total = body.contentLength().takeIf { it > 0 }
+                val request = Request.Builder().url(url).build()
+                val digest = MessageDigest.getInstance("SHA-256")
+                var readTotal = 0L
+                val call = Http.transportClient.newCall(request)
+                activeDownloadCall = call
+                call.awaitResponse().use { response ->
+                    check(response.isSuccessful) { "Download failed: HTTP ${response.code}" }
+                    val body = response.body
+                    val total = body.contentLength().takeIf { it > 0 }
 
-                body.byteStream().use { input ->
-                    target.outputStream().use { output ->
-                        val buffer = ByteArray(64 * 1024)
-                        while (true) {
-                            if (downloadCancelled) {
-                                target.delete()
-                                _download.value = DownloadState.Idle
-                                return@withContext
-                            }
-                            val read = input.read(buffer)
-                            if (read == -1) break
-                            output.write(buffer, 0, read)
-                            digest.update(buffer, 0, read)
-                            readTotal += read
-                            total?.let {
-                                _download.value =
-                                    DownloadState.Downloading((readTotal.toFloat() / it).coerceIn(0f, 1f))
+                    body.byteStream().use { input ->
+                        file.outputStream().use { output ->
+                            val buffer = ByteArray(64 * 1024)
+                            while (true) {
+                                coroutineContext.ensureActive()
+                                if (downloadCancelled) {
+                                    file.delete()
+                                    _download.value = DownloadState.Idle
+                                    return@withContext
+                                }
+                                val read = input.read(buffer)
+                                if (read == -1) break
+                                output.write(buffer, 0, read)
+                                digest.update(buffer, 0, read)
+                                readTotal += read
+                                total?.let {
+                                    val fraction = (readTotal.toFloat() / it).coerceIn(0f, 1f)
+                                    if (progressThrottle.shouldEmit(fraction, force = readTotal >= it)) {
+                                        _download.value = DownloadState.Downloading(fraction)
+                                    }
+                                }
                             }
                         }
                     }
                 }
+                val actual = digest.digest().joinToString("") { "%02x".format(java.util.Locale.ROOT, it) }
+                val expectedSize = info.apkSize
+                val failure = when {
+                    expectedSize != null && readTotal != expectedSize -> "Downloaded APK size does not match the release"
+                    info.apkSha256 != null && !info.apkSha256.equals(actual, ignoreCase = true) ->
+                        "Downloaded APK failed its SHA-256 check"
+                    else -> null
+                }
+                if (failure != null) {
+                    // Never leave a file that failed verification where a later
+                    // install could pick it up.
+                    file.delete()
+                    error(failure)
+                }
+                // Verify the archive's package on IO right after download so the
+                // UI Install click never blocks parsing a large APK on the main thread.
+                val archive = runCatching {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        context.packageManager.getPackageArchiveInfo(
+                            file.absolutePath,
+                            PackageManager.PackageInfoFlags.of(0),
+                        )
+                    } else {
+                        @Suppress("DEPRECATION")
+                        context.packageManager.getPackageArchiveInfo(file.absolutePath, 0)
+                    }
+                }.getOrNull()
+                if (!isExpectedPackage(archive?.packageName, context.packageName)) {
+                    file.delete()
+                    error("Downloaded APK is not ${context.packageName}")
+                }
+                _download.value = DownloadState.Ready(file)
+            }.onFailure { error ->
+                target?.delete()
+                _download.value = if (downloadCancelled) {
+                    DownloadState.Idle
+                } else {
+                    DownloadState.Failed(error.message ?: "Download failed")
+                }
             }
-            val actual = digest.digest().joinToString("") { "%02x".format(java.util.Locale.ROOT, it) }
-            val expectedSize = info.apkSize
-            val failure = when {
-                expectedSize != null && readTotal != expectedSize -> "Downloaded APK size does not match the release"
-                info.apkSha256 != null && !info.apkSha256.equals(actual, ignoreCase = true) ->
-                    "Downloaded APK failed its SHA-256 check"
-                else -> null
+        } catch (cancelled: CancellationException) {
+            target?.delete()
+            if (_download.value is DownloadState.Downloading) {
+                _download.value = DownloadState.Idle
             }
-            if (failure != null) {
-                // Never leave a file that failed verification where a later
-                // install could pick it up.
-                target.delete()
-                error(failure)
-            }
-            _download.value = DownloadState.Ready(target)
-        }.onFailure { error ->
-            _download.value = if (downloadCancelled) {
-                DownloadState.Idle
-            } else {
-                DownloadState.Failed(error.message ?: "Download failed")
-            }
+            throw cancelled
+        } finally {
+            activeDownloadCall = null
         }
     }
 
-    /** Stops an in-flight download; the next read loop sees this and bails. */
+    /** Stops an in-flight download; cancels the active HTTP call and aborts the read loop. */
     fun cancelDownload() {
         downloadCancelled = true
+        activeDownloadCall?.cancel()
     }
 
     /** Back to square one after a failure, so the dialog offers Download again. */
@@ -417,20 +503,8 @@ object AppUpdateChecker {
             }.isSuccess
             if (opened) return
         }
-        // Digest and size are checked before this point; also refuse an APK
-        // that is a different package, which would otherwise hand the user a
-        // silent failed install after a 100 MB download.
-        //
-        // Reported through the download state, never thrown: both the phone
-        // and TV dialogs call this straight from a click handler, so an
-        // exception here would crash the app (e.g. a dev build offered the
-        // release package).
-        val archive = runCatching { context.packageManager.getPackageArchiveInfo(file.absolutePath, 0) }.getOrNull()
-        if (!isExpectedPackage(archive?.packageName, context.packageName)) {
-            file.delete()
-            _download.value = DownloadState.Failed("Downloaded APK is not ${context.packageName}")
-            return
-        }
+        // Digest, size and package identity were already verified on Dispatchers.IO
+        // during [downloadApk], so tapping Install stays non-blocking on the UI thread.
         val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
         context.startActivity(
             Intent(Intent.ACTION_INSTALL_PACKAGE)
@@ -511,5 +585,19 @@ object AppUpdateChecker {
             if (ln != cn) return ln > cn
         }
         return c.isPreRelease && !l.isPreRelease
+    }
+
+    /** Cancellable OkHttp execution: cancels the underlying [Call] if the coroutine is cancelled. */
+    private suspend fun Call.awaitResponse(): Response = suspendCancellableCoroutine { continuation ->
+        continuation.invokeOnCancellation { cancel() }
+        enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                if (continuation.isActive) continuation.resumeWithException(e)
+            }
+
+            override fun onResponse(call: Call, response: Response) {
+                if (continuation.isActive) continuation.resume(response) else response.close()
+            }
+        })
     }
 }

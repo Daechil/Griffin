@@ -15,6 +15,7 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.OutOfQuotaPolicy
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
+import com.music.bitchord.data.ProgressThrottle
 import com.music.bitchord.data.innertube.StreamResolver
 import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.settings.AppSettings
@@ -1370,10 +1371,13 @@ object Downloads {
 
                 val manifest = route.offlineHls
                 if (manifest != null) {
+                    val segmentThrottle = ProgressThrottle()
                     val onSegment: (Long, Long) -> Unit = { written, total ->
-                        val fraction = written.toFloat() / total
-                        _active.update { it + (id to DownloadState.Running(fraction)) }
-                        DownloadSession.running(id, fraction)
+                        val fraction = (written.toFloat() / total).coerceIn(0f, 1f)
+                        if (segmentThrottle.shouldEmit(fraction, force = written >= total)) {
+                            _active.update { it + (id to DownloadState.Running(fraction)) }
+                            DownloadSession.running(id, fraction)
+                        }
                     }
                     val savedUri = if (manifest.dash) {
                         OfflineDash.save(
@@ -1409,10 +1413,13 @@ object Downloads {
                 pending = destination
                 destination.openStream().use { sink ->
                     var checkedAt = 0L
+                    val progressThrottle = ProgressThrottle()
                     route.write(sink) { written, total ->
-                        val fraction = written.toFloat() / total
-                        _active.update { it + (id to DownloadState.Running(fraction)) }
-                        DownloadSession.running(id, fraction)
+                        val fraction = (written.toFloat() / total).coerceIn(0f, 1f)
+                        if (progressThrottle.shouldEmit(fraction, force = written >= total)) {
+                            _active.update { it + (id to DownloadState.Running(fraction)) }
+                            DownloadSession.running(id, fraction)
+                        }
                         // The length is known here, so the remainder is exact
                         // rather than estimated: this is the one place a doomed
                         // transfer can be stopped with a real number to report.

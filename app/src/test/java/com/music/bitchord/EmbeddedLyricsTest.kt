@@ -14,7 +14,11 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.ByteArrayInputStream
 import java.io.File
+import java.io.FilterInputStream
+import java.io.InputStream
+import java.io.RandomAccessFile
 import kotlin.io.path.createTempDirectory
 
 /**
@@ -267,6 +271,149 @@ class EmbeddedLyricsTest {
         // A downloaded .flac has no sidecar and never should be given one.
         assertNull(EmbeddedLyrics.sidecar(File(packageDir("lyrics.lrc" to lrc), "song.flac").path))
         assertNull(EmbeddedLyrics.sidecar(null))
+    }
+
+    // ---- Partial header/tail reads (>8 MB files & stream fallback) ----------
+
+    @Test
+    fun `non-faststart mp4 over 8MB locates trailing moov via random access`() {
+        // Build a tagged moov, then place it AFTER a >8 MB mdat box.
+        val taggedSmall = Mp4Tagger.tag(minimalMp4(), "t", "a", null, lrc, null, false)
+        val ftyp = box("ftyp", "isom".toByteArray())
+        val moov = taggedSmall.copyOfRange(ftyp.size, taggedSmall.size)
+        val mdatPayloadSize = 9 * 1024 * 1024
+        val mdatHeader = boxHeader("mdat", 8L + mdatPayloadSize)
+
+        val file = File(createTempDirectory("mp4-tail").toFile().also(File::deleteOnExit), "track.m4a")
+        RandomAccessFile(file, "rw").use { raf ->
+            raf.write(ftyp)
+            raf.write(mdatHeader)
+            raf.seek(ftyp.size.toLong() + mdatHeader.size + mdatPayloadSize)
+            raf.write(moov)
+        }
+        assertTrue("file should exceed old 8MB prefix cap", file.length() > 8 * 1024 * 1024)
+        assertEquals(lrc, EmbeddedLyrics.fromFile(file))
+    }
+
+    @Test
+    fun `faststart mp4 and flac stream fallback stops after metadata without reading audio`() {
+        val taggedMp4 = Mp4Tagger.tag(minimalMp4(), "t", "a", null, lrc, null, false)
+        val largeMdat = box("mdat", ByteArray(2 * 1024 * 1024))
+        val mp4Counting = CountingInputStream(ByteArrayInputStream(taggedMp4 + largeMdat))
+        assertEquals(lrc, EmbeddedLyrics.fromStream(mp4Counting))
+        assertTrue(
+            "faststart MP4 stream should not read 2MB mdat (read ${mp4Counting.bytesRead}B)",
+            mp4Counting.bytesRead < taggedMp4.size + 64,
+        )
+
+        val taggedFlac = FlacTagger.tag(minimalFlac(), "t", "a", null, lrc, null, "image/jpeg")
+        val flacCounting = CountingInputStream(ByteArrayInputStream(taggedFlac + ByteArray(2 * 1024 * 1024)))
+        assertEquals(lrc, EmbeddedLyrics.fromStream(flacCounting))
+        assertTrue(
+            "FLAC stream should stop at VORBIS_COMMENT (read ${flacCounting.bytesRead}B)",
+            flacCounting.bytesRead < taggedFlac.size + 64,
+        )
+    }
+
+    @Test
+    fun `webm over 8MB with tags at tail reads lyrics via random access and stream fallback`() {
+        val header = byteArrayOf(0x1A, 0x45, 0xDF.toByte(), 0xA3.toByte(), 0x84.toByte()) + ByteArray(4)
+        val unknownSegment = byteArrayOf(
+            0x18, 0x53, 0x80.toByte(), 0x67,
+            0x01, 0xFF.toByte(), 0xFF.toByte(), 0xFF.toByte(),
+            0xFF.toByte(), 0xFF.toByte(), 0xFF.toByte(), 0xFF.toByte(),
+        )
+        // Extract the Tags tail produced by the real WebmTagger.
+        val taggedMinimal = WebmTagger.tag(minimalWebm(), "t", "a", null, lrc, null, "image/jpeg")
+        val tail = taggedMinimal.copyOfRange(minimalWebm().size, taggedMinimal.size)
+
+        val file = File(createTempDirectory("webm-tail").toFile().also(File::deleteOnExit), "track.webm")
+        val audioPad = 9 * 1024 * 1024L
+        RandomAccessFile(file, "rw").use { raf ->
+            raf.write(header)
+            raf.write(unknownSegment)
+            raf.seek(header.size.toLong() + unknownSegment.size + audioPad)
+            raf.write(tail)
+        }
+        assertTrue("file should exceed old 8MB prefix cap", file.length() > 8 * 1024 * 1024)
+        assertEquals(lrc, EmbeddedLyrics.fromFile(file))
+        file.inputStream().use { stream ->
+            assertEquals(lrc, EmbeddedLyrics.fromStream(stream))
+        }
+    }
+
+    @Test
+    fun `webm over 8MB with large jpeg cover after tags still finds lyrics via extended tail`() {
+        val header = byteArrayOf(0x1A, 0x45, 0xDF.toByte(), 0xA3.toByte(), 0x84.toByte()) + ByteArray(4)
+        val unknownSegment = byteArrayOf(
+            0x18, 0x53, 0x80.toByte(), 0x67,
+            0x01, 0xFF.toByte(), 0xFF.toByte(), 0xFF.toByte(),
+            0xFF.toByte(), 0xFF.toByte(), 0xFF.toByte(), 0xFF.toByte(),
+        )
+        // 700 KB fake JPEG cover ending with JPEG EOI (FF D9), pushing Tags past the 512 KB initial tail.
+        val cover = ByteArray(700 * 1024).also {
+            it[0] = 0xFF.toByte()
+            it[1] = 0xD8.toByte()
+            it[it.size - 2] = 0xFF.toByte()
+            it[it.size - 1] = 0xD9.toByte()
+        }
+        val taggedMinimal = WebmTagger.tag(minimalWebm(), "t", "a", null, lrc, cover, "image/jpeg")
+        val tail = taggedMinimal.copyOfRange(minimalWebm().size, taggedMinimal.size)
+
+        val file = File(createTempDirectory("webm-cover").toFile().also(File::deleteOnExit), "cover.webm")
+        RandomAccessFile(file, "rw").use { raf ->
+            raf.write(header)
+            raf.write(unknownSegment)
+            raf.seek(header.size.toLong() + unknownSegment.size + 9 * 1024 * 1024L)
+            raf.write(tail)
+        }
+        assertEquals(lrc, EmbeddedLyrics.fromFile(file))
+    }
+
+    @Test
+    fun `mp3 random access skips large APIC frame and reads USLT`() {
+        val apicBody = ByteArray(128 * 1024) { 0x55 }
+        val apicFrame = "APIC".toByteArray() + u32be(apicBody.size) + byteArrayOf(0, 0) + apicBody
+        val usltBody = byteArrayOf(3) + "eng".toByteArray() + byteArrayOf(0) + lrc.toByteArray(Charsets.UTF_8)
+        val usltFrame = "USLT".toByteArray() + u32be(usltBody.size) + byteArrayOf(0, 0) + usltBody
+        val tagPayload = apicFrame + usltFrame
+        val id3Tag = byteArrayOf('I'.code.toByte(), 'D'.code.toByte(), '3'.code.toByte(), 3, 0, 0) +
+            syncsafe(tagPayload.size) + tagPayload
+
+        val file = File(createTempDirectory("id3-file").toFile().also(File::deleteOnExit), "track.mp3")
+        RandomAccessFile(file, "rw").use { raf ->
+            raf.write(id3Tag)
+            raf.seek(id3Tag.size.toLong() + 9 * 1024 * 1024L)
+            raf.write(byteArrayOf(0xFF.toByte(), 0xFB.toByte()))
+        }
+        assertEquals(lrc, EmbeddedLyrics.fromFile(file))
+    }
+
+    private fun boxHeader(type: String, size: Long): ByteArray =
+        u32be(size.toInt()) + type.toByteArray(Charsets.ISO_8859_1)
+
+    private fun u32be(v: Int): ByteArray = byteArrayOf(
+        (v ushr 24).toByte(),
+        (v ushr 16).toByte(),
+        (v ushr 8).toByte(),
+        v.toByte(),
+    )
+
+    private class CountingInputStream(input: InputStream) : FilterInputStream(input) {
+        var bytesRead: Long = 0L
+            private set
+
+        override fun read(): Int {
+            val b = super.read()
+            if (b != -1) bytesRead++
+            return b
+        }
+
+        override fun read(b: ByteArray, off: Int, len: Int): Int {
+            val n = super.read(b, off, len)
+            if (n > 0) bytesRead += n
+            return n
+        }
     }
 
     /** A package directory holding a playlist plus whatever [files] the case needs. */

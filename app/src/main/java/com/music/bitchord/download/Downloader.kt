@@ -2,6 +2,7 @@ package com.music.bitchord.download
 
 import com.music.bitchord.data.DebugLog as Log
 import com.music.bitchord.data.Http
+import com.music.bitchord.data.runCatchingCancellable
 import com.music.bitchord.data.innertube.PlayerClient
 import com.music.bitchord.data.innertube.StreamResolver
 import kotlinx.coroutines.CancellationException
@@ -117,7 +118,7 @@ object Downloader {
 
             response.use {
                 if (it.code !in 200..299) error("Download failed (HTTP ${it.code})")
-                val body = it.body ?: error("Download failed: empty response")
+                val body = it.body
                 val source = body.byteStream()
                 var readForChunk = 0L
                 while (readForChunk < length) {
@@ -179,9 +180,9 @@ object Downloader {
             .apply { headers.forEach { (name, value) -> header(name, value) } }
             .build()
 
-        Http.client.newCall(request).execute().use { response ->
+        Http.transportClient.newCall(request).awaitResponse().use { response ->
             if (response.code !in 200..299) error("Download failed (HTTP ${response.code})")
-            val body = response.body ?: error("Download failed: empty response")
+            val body = response.body
             val total = response.header("Content-Length")?.toLongOrNull()?.takeIf { it > 0 }
             val source = body.byteStream()
             val buffer = ByteArray(BUFFER_BYTES)
@@ -265,7 +266,7 @@ object Downloader {
         headers: Map<String, String>,
         statedCodec: String? = null,
     ): Probe? = withContext(Dispatchers.IO) {
-        runCatching {
+        runCatchingCancellable {
             val request = Request.Builder().url(url)
                 .header("Range", "bytes=0-${PROBE_BYTES - 1}")
                 .apply { headers.forEach { (name, value) -> header(name, value) } }
@@ -273,7 +274,7 @@ object Downloader {
             // Awaited rather than executed: this runs inside the download
             // lookup's race, which has a deadline to keep, and a blocking call
             // would hold that race open past it on a server that stalled.
-            Http.client.newCall(request).awaitResponse().use { response ->
+            Http.transportClient.newCall(request).awaitResponse().use { response ->
                 if (response.code !in 200..299) {
                     Log.w(TAG, "probe refused (HTTP ${response.code})")
                     return@use null
@@ -285,13 +286,12 @@ object Downloader {
                 } else {
                     response.header("Content-Length")?.toLongOrNull()
                 }?.takeIf { it > 0 }
-                val source = response.body?.source() ?: return@use null
+                val source = response.body.source()
                 source.request(PROBE_BYTES.toLong())
                 val head = source.buffer.readByteArray(minOf(source.buffer.size, PROBE_BYTES.toLong()))
                 sniff(head, response.header("Content-Type").orEmpty(), statedCodec, total)
             }
         }.onFailure {
-            if (it is CancellationException) throw it
             Log.w(TAG, "could not probe source file: ${it.message}")
         }.getOrNull()
     }
@@ -352,7 +352,7 @@ object Downloader {
     /** Enough to see past an XML prolog to an `<MPD`, and far more than any magic number needs. */
     private const val PROBE_BYTES = 512
 
-    private fun open(url: String, position: Long, length: Long) = Http.client
+    private suspend fun open(url: String, position: Long, length: Long): Response = Http.transportClient
         .newCall(
             Request.Builder()
                 .url(url)
@@ -363,7 +363,7 @@ object Downloader {
                 }
                 .build(),
         )
-        .execute()
+        .awaitResponse()
 
     /**
      * How many bytes the whole track is.
@@ -373,12 +373,12 @@ object Downloader {
      * don't — the extraction failsafe can produce one — and reads the total out
      * of the `Content-Range` header of a one-byte response.
      */
-    private fun contentLength(url: String): Long? {
+    private suspend fun contentLength(url: String): Long? {
         url.toHttpUrlOrNull()?.queryParameter("clen")?.toLongOrNull()
             ?.takeIf { it > 0 }
             ?.let { return it }
 
-        return runCatching {
+        return runCatchingCancellable {
             open(url, 0, 1).use { response ->
                 response.header("Content-Range")
                     ?.substringAfter('/', "")

@@ -6,7 +6,6 @@ import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.audio.BaseAudioProcessor
 import androidx.media3.common.util.UnstableApi
 import com.music.bitchord.playback.audio.AudioBlock
-import com.music.bitchord.playback.audio.FloatAudioProcessor
 import com.music.bitchord.playback.audio.PcmBoundary
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -87,6 +86,14 @@ class EqualizerProcessor : BaseAudioProcessor() {
     private val activeSlots = IntArray(EqLayout.SLOTS)
     private val running = BooleanArray(EqLayout.SLOTS)
 
+    /** Audio-thread convergence tracking so settled curves skip per-sub-block transcendentals. */
+    private var settled = false
+    private var settledTuning: Tuning? = null
+    private var cachedActive = 0
+
+    internal val isSettledFastPath: Boolean
+        get() = settled
+
     /** Two integrator states per section, per channel. */
     private var state = FloatArray(0)
 
@@ -152,31 +159,47 @@ class EqualizerProcessor : BaseAudioProcessor() {
         if (frameCount == 0 || channelCount < 1 || sampleRate <= 0) return
 
         val tuning = target
-        if (isFlat(tuning) && isSettled(tuning)) {
+        if (tuning !== settledTuning) {
+            settled = false
+            settledTuning = tuning
+        }
+        if (isFlat(tuning) && (settled || isSettled(tuning))) {
+            if (!settled) {
+                snapToTarget(tuning)
+                cachedActive = prepareSections()
+                prepareChannelGains()
+                settled = true
+            }
             isShaping = false
             return
         }
         isShaping = true
 
+        if (settled) {
+            processFloatRange(block.samples, 0, frameCount, cachedActive)
+            flushDenormals(cachedActive)
+            return
+        }
+
         var remaining = frameCount
         var frameOffset = 0
         while (remaining > 0) {
+            if (settled) {
+                processFloatRange(block.samples, frameOffset, remaining, cachedActive)
+                flushDenormals(cachedActive)
+                break
+            }
             val subBlock = min(remaining, GLIDE_FRAMES)
             glideTowards(tuning)
+            if (isFullySettled(tuning)) {
+                snapToTarget(tuning)
+                settled = true
+            }
             val active = prepareSections()
             prepareChannelGains()
+            cachedActive = active
 
-            for (f in 0 until subBlock) {
-                val baseIdx = (frameOffset + f) * channelCount
-                for (channel in 0 until channelCount) {
-                    var sample = block.samples[baseIdx + channel]
-                    for (index in 0 until active) {
-                        sample = section(activeSlots[index], channel, sample)
-                    }
-                    // Headroom is preserved: sample is stored directly as Float
-                    block.samples[baseIdx + channel] = sample * channelGain[channel]
-                }
-            }
+            processFloatRange(block.samples, frameOffset, subBlock, active)
             flushDenormals(active)
             frameOffset += subBlock
             remaining -= subBlock
@@ -213,6 +236,9 @@ class EqualizerProcessor : BaseAudioProcessor() {
         running.fill(false)
         limiter.reset()
         isShaping = false
+        settled = false
+        settledTuning = null
+        cachedActive = 0
         channelCount = 0
         sampleRate = 0
     }
@@ -225,7 +251,17 @@ class EqualizerProcessor : BaseAudioProcessor() {
         val outputBuffer = replaceOutputBuffer(frameCount * bytesPerFrame)
 
         val tuning = target
-        if (isFlat(tuning) && isSettled(tuning)) {
+        if (tuning !== settledTuning) {
+            settled = false
+            settledTuning = tuning
+        }
+        if (isFlat(tuning) && (settled || isSettled(tuning))) {
+            if (!settled) {
+                snapToTarget(tuning)
+                cachedActive = prepareSections()
+                prepareChannelGains()
+                settled = true
+            }
             limiter.reset()
             outputBuffer.put(inputBuffer)
             outputBuffer.flip()
@@ -236,41 +272,103 @@ class EqualizerProcessor : BaseAudioProcessor() {
         outputBuffer.order(ByteOrder.nativeOrder())
 
         val invScale = 1.0f / 32768.0f
+        if (settled) {
+            processPcm16Range(inputBuffer, outputBuffer, frameCount, cachedActive, invScale)
+            flushDenormals(cachedActive)
+            outputBuffer.flip()
+            return
+        }
+
         var remaining = frameCount
         while (remaining > 0) {
+            if (settled) {
+                processPcm16Range(inputBuffer, outputBuffer, remaining, cachedActive, invScale)
+                flushDenormals(cachedActive)
+                break
+            }
             val block = min(remaining, GLIDE_FRAMES)
             glideTowards(tuning)
+            if (isFullySettled(tuning)) {
+                snapToTarget(tuning)
+                settled = true
+            }
             val active = prepareSections()
             prepareChannelGains()
+            cachedActive = active
 
-            repeat(block) {
-                var peak = 0f
-                for (channel in 0 until channelCount) {
-                    var sample = inputBuffer.short.toFloat() * invScale
-                    for (index in 0 until active) {
-                        sample = section(activeSlots[index], channel, sample)
-                    }
-                    sample *= channelGain[channel]
-                    frame[channel] = sample
-                    if (abs(sample) > peak) peak = abs(sample)
-                }
-                val gain = limiter.gainFor(peak)
-                for (channel in 0 until channelCount) {
-                    outputBuffer.putShort(PcmBoundary.clamp16FromFloat(frame[channel] * gain))
-                }
-            }
+            processPcm16Range(inputBuffer, outputBuffer, block, active, invScale)
             flushDenormals(active)
             remaining -= block
         }
         outputBuffer.flip()
     }
 
+    private fun processFloatRange(samples: FloatArray, frameOffset: Int, frameCount: Int, active: Int) {
+        val channels = channelCount
+        val slots = activeSlots
+        val gains = channelGain
+        for (f in 0 until frameCount) {
+            val baseIdx = (frameOffset + f) * channels
+            for (channel in 0 until channels) {
+                var sample = samples[baseIdx + channel]
+                for (index in 0 until active) {
+                    sample = section(slots[index], channel, sample)
+                }
+                // Headroom is preserved: sample is stored directly as Float
+                samples[baseIdx + channel] = sample * gains[channel]
+            }
+        }
+    }
+
+    private fun processPcm16Range(
+        inputBuffer: ByteBuffer,
+        outputBuffer: ByteBuffer,
+        frameCount: Int,
+        active: Int,
+        invScale: Float,
+    ) {
+        val channels = channelCount
+        val slots = activeSlots
+        val gains = channelGain
+        repeat(frameCount) {
+            var peak = 0f
+            for (channel in 0 until channels) {
+                var sample = inputBuffer.short.toFloat() * invScale
+                for (index in 0 until active) {
+                    sample = section(slots[index], channel, sample)
+                }
+                sample *= gains[channel]
+                frame[channel] = sample
+                if (abs(sample) > peak) peak = abs(sample)
+            }
+            val gain = limiter.gainFor(peak)
+            for (channel in 0 until channels) {
+                outputBuffer.putShort(PcmBoundary.clamp16FromFloat(frame[channel] * gain))
+            }
+        }
+    }
+
     // ---- Gliding -----------------------------------------------------------
 
     private fun snapToTarget() {
         val tuning = target
+        snapToTarget(tuning)
+        settledTuning = tuning
+        if (sampleRate > 0 && channelCount >= 1) {
+            cachedActive = prepareSections()
+            prepareChannelGains()
+            settled = true
+        } else {
+            cachedActive = 0
+            settled = false
+        }
+    }
+
+    private fun snapToTarget(tuning: Tuning) {
         tuning.curve.gainsDb.copyInto(currentGainDb)
-        tuning.curve.qs.copyInto(currentQ)
+        for (slot in 0 until EqLayout.SLOTS) {
+            currentQ[slot] = tuning.curve.qs[slot].coerceAtLeast(MIN_Q)
+        }
         currentPreampDb = tuning.curve.preampDb
         currentBalance = tuning.balance
     }
@@ -303,6 +401,17 @@ class EqualizerProcessor : BaseAudioProcessor() {
         if (abs(currentPreampDb - tuning.curve.preampDb) >= SETTLED_DB) return false
         for (slot in 0 until EqLayout.SLOTS) {
             if (abs(currentGainDb[slot] - tuning.curve.gainsDb[slot]) >= SETTLED_DB) return false
+        }
+        return true
+    }
+
+    private fun isFullySettled(tuning: Tuning): Boolean {
+        if (abs(currentBalance - tuning.balance) >= CONVERGED_BALANCE) return false
+        if (abs(currentPreampDb - tuning.curve.preampDb) >= CONVERGED_DB) return false
+        for (slot in 0 until EqLayout.SLOTS) {
+            if (abs(currentGainDb[slot] - tuning.curve.gainsDb[slot]) >= CONVERGED_DB) return false
+            val targetQ = tuning.curve.qs[slot].coerceAtLeast(MIN_Q)
+            if (abs(currentQ[slot] - targetQ) >= CONVERGED_Q) return false
         }
         return true
     }
@@ -423,6 +532,11 @@ class EqualizerProcessor : BaseAudioProcessor() {
 
         /** Same idea for the balance trim, where the scale is -1 to 1. */
         private const val SETTLED_BALANCE = 0.0005f
+
+        /** Tighter thresholds before locking the settled fast path so snapping is inaudible. */
+        private const val CONVERGED_DB = 0.001f
+        private const val CONVERGED_BALANCE = 0.0001f
+        private const val CONVERGED_Q = 0.001f
 
         private const val MIN_Q = 0.05f
         private const val MIN_HZ = 10f

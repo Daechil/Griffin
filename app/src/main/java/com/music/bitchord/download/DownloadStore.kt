@@ -105,23 +105,56 @@ object DownloadStore {
      * the other. The reservation closes the gap between choosing and writing,
      * and is released by [Pending.commit] or [Pending.abort].
      */
-    fun reserveAndBegin(context: Context, baseName: String, mimeType: String): Pending = synchronized(nameLock) {
+    fun reserveAndBegin(context: Context, baseName: String, mimeType: String): Pending =
+        reserveNameAndRun(
+            baseName = baseName,
+            exists = { existing(context, it) != null },
+            onReserved = { candidate, release ->
+                begin(context, candidate, mimeType).also { pending ->
+                    pending.releaseReservation = release
+                }
+            },
+        )
+
+    /**
+     * Guards only the in-memory [reservedNames] set under [nameLock]; all disk,
+     * MediaStore, and [StatFs] I/O runs outside the lock, and failed or collided
+     * attempts always release their reservation in `finally`.
+     */
+    internal fun <T> reserveNameAndRun(
+        baseName: String,
+        exists: (String) -> Boolean,
+        onReserved: (candidate: String, release: () -> Unit) -> T,
+    ): T {
         val dot = baseName.lastIndexOf('.')
         val stem = if (dot > 0) baseName.substring(0, dot) else baseName
         val extension = if (dot > 0) baseName.substring(dot) else ""
-        var candidate = baseName
-        var suffix = 2
-        while (candidate in reservedNames || existing(context, candidate) != null) {
-            candidate = "$stem (${suffix++})$extension"
-        }
-        reservedNames += candidate
-        try {
-            begin(context, candidate, mimeType).also { pending ->
-                pending.releaseReservation = { synchronized(nameLock) { reservedNames.remove(candidate) } }
+        var suffix = 1
+        while (true) {
+            val candidate = synchronized(nameLock) {
+                var next = if (suffix == 1) baseName else "$stem ($suffix)$extension"
+                while (next in reservedNames) {
+                    suffix++
+                    next = "$stem ($suffix)$extension"
+                }
+                reservedNames += next
+                next
             }
-        } catch (t: Throwable) {
-            reservedNames.remove(candidate)
-            throw t
+            val release: () -> Unit = { synchronized(nameLock) { reservedNames.remove(candidate) } }
+            var handedOff = false
+            try {
+                if (exists(candidate)) {
+                    suffix++
+                    continue
+                }
+                val result = onReserved(candidate, release)
+                handedOff = true
+                return result
+            } finally {
+                if (!handedOff) {
+                    release()
+                }
+            }
         }
     }
 
