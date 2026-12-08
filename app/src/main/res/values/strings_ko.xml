@@ -816,4 +816,22 @@ Adding: %4$s
     <string name="legacy_migration_body">In the old app, go to Settings › Backup and Restore to back up with Google Drive, or export a backup file and import it here to move your settings and listening history. Your YouTube sign-in, Claude API key, lossless sign-in, and downloaded tracks are not included and need to be set up again. Once everything is moved, please uninstall the old app.</string>
     <string name="legacy_migration_open_old">Open old app</string>
     <string name="legacy_migration_open_failed">Couldn\'t open the old app. It may already be uninstalled.</string>
+    <string name="folded_less">Less</string>
+    <string name="listen_together_activity_all">View all activity</string>
+    <string name="spotify_import_lang_tamil">Tamil</string>
+    <string name="spotify_import_lang_telugu">Telugu</string>
+    <string name="spotify_import_lang_kannada">Kannada</string>
+    <string name="spotify_import_lang_malayalam">Malayalam</string>
+    <string name="spotify_import_lang_hindi">Hindi</string>
+    <string name="spotify_import_lang_english">English</string>
+    <string name="spotify_import_lang_multilingual">Multilingual</string>
+    <string name="spotify_import_lang_none">No Preference</string>
+    <string name="spotify_import_lang_manual">Manual / Other</string>
+    <string name="account_channel_loading">Looking up your channels…</string>
+    <string name="account_channel_list_failed">Couldn\'t list this account\'s channels. You can still pick one in YouTube Music itself.</string>
+    <string name="account_channel_body">Your library, likes and history come from the channel you pick here.</string>
+    <string name="account_channel_choose_in_ytm">Choose in YouTube Music</string>
+    <string name="account_channel_brand">Brand channel</string>
+    <string name="account_channel_personal">Your channel</string>
+    <string name="account_channel_default">%1$s · default</string>
 </resources>

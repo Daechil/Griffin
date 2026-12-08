@@ -37,6 +37,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.remember
@@ -140,7 +141,7 @@ private fun WindowBar(title: String, onBack: () -> Unit) {
         Modifier
             .fillMaxWidth()
             .statusBarsPadding()
-            .height(52.dp),
+            .heightIn(min = 52.dp),
     ) {
         IconButton(
             onClick = onBack,
@@ -163,7 +164,7 @@ private fun WindowBar(title: String, onBack: () -> Unit) {
             style = MaterialTheme.typography.titleMedium,
             color = MaterialTheme.colorScheme.onBackground,
             textAlign = TextAlign.Center,
-            maxLines = 1,
+            maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )
     }
@@ -221,12 +222,10 @@ internal fun <T> LazyListScope.windowCard(
     }
     if (footer != null) {
         item(contentType = "footer") {
-            FoldedText(
+            Text(
                 text = footer,
-                style = MaterialTheme.typography.bodyMedium,
+                style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 3,
-                title = header,
                 modifier = Modifier.padding(start = GROUP_INSET + 4.dp, end = GROUP_INSET + 4.dp, top = 8.dp),
             )
         }
@@ -319,6 +318,7 @@ internal fun WindowLine(
                 style = MaterialTheme.typography.labelSmall,
                 color = badge.color,
                 maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
                 modifier = Modifier
                     .clip(RoundedCornerShape(6.dp))
                     .background(badge.color.copy(alpha = 0.16f))
@@ -420,15 +420,15 @@ internal fun WindowChoice(
                 color = MaterialTheme.colorScheme.onBackground,
             )
             if (!detail.isNullOrEmpty()) {
-                FoldedText(
+                Text(
                     text = detail,
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    title = label,
                 )
             }
         }
         if (checked) {
+            Spacer(Modifier.width(12.dp))
             Icon(
                 imageVector = Icons.Rounded.Check,
                 contentDescription = stringResource(R.string.selected),
@@ -494,11 +494,10 @@ internal fun WindowSwitch(label: String, detail: String? = null, checked: Boolea
                 color = MaterialTheme.colorScheme.onBackground,
             )
             if (!detail.isNullOrEmpty()) {
-                FoldedText(
+                Text(
                     text = detail,
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    title = label,
                 )
             }
         }
@@ -518,37 +517,38 @@ internal fun WindowStepper(
     onLower: () -> Unit,
     onRaise: () -> Unit,
 ) {
-    Row(
+    Column(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 48.dp)
             .padding(start = ROW_INSET, end = 6.dp, top = 6.dp, bottom = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Column(Modifier.weight(1f)) {
+        // Label and controls share the top line; the detail gets the row's full width under them.
+        Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
                 text = label,
+                modifier = Modifier.weight(1f),
                 style = MaterialTheme.typography.bodyLarge,
                 color = MaterialTheme.colorScheme.onBackground,
             )
-            if (!detail.isNullOrEmpty()) {
-                FoldedText(
-                    text = detail,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    title = label,
-                )
-            }
+            StepButton(text = "−", enabled = canLower, onClick = onLower)
+            Text(
+                text = value,
+                modifier = Modifier.width(64.dp),
+                style = MaterialTheme.typography.bodyLarge,
+                color = MaterialTheme.colorScheme.onBackground,
+                textAlign = TextAlign.Center,
+            )
+            StepButton(text = "+", enabled = canRaise, onClick = onRaise)
         }
-        StepButton(text = "−", enabled = canLower, onClick = onLower)
-        Text(
-            text = value,
-            modifier = Modifier.width(64.dp),
-            style = MaterialTheme.typography.bodyLarge,
-            color = MaterialTheme.colorScheme.onBackground,
-            textAlign = TextAlign.Center,
-        )
-        StepButton(text = "+", enabled = canRaise, onClick = onRaise)
+        if (!detail.isNullOrEmpty()) {
+            Text(
+                text = detail,
+                modifier = Modifier.padding(end = ROW_INSET - 6.dp, bottom = 4.dp),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
     }
 }
 
@@ -556,6 +556,7 @@ internal fun WindowStepper(
 private fun StepButton(text: String, enabled: Boolean, onClick: () -> Unit) {
     Box(
         modifier = Modifier
+            .minimumInteractiveComponentSize()
             .size(40.dp)
             .clip(androidx.compose.foundation.shape.CircleShape)
             .background(MaterialTheme.colorScheme.primary.copy(alpha = if (enabled) 0.14f else 0.05f))

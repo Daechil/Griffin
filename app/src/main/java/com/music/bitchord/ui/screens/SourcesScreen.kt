@@ -43,6 +43,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import com.music.bitchord.ui.components.IosSwitch
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.key
@@ -712,7 +713,6 @@ private fun AddSourceRow(onClick: () -> Unit) {
                 text = stringResource(R.string.add_addon_detail),
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 2,
             )
         }
     }
@@ -872,16 +872,17 @@ private fun SourceRow(
             // Read off the stored manifest, so it can still be set while the
             // addon is down or waiting on a lossless output. One line whatever
             // the label's length, so it adds the same height to every addon;
-            // the full label is in the list it opens.
+            // the full label is in the list it opens. The pill stays small but
+            // its tap area is a full 48dp, so a near miss doesn't open the source.
             val quality = config.activeQuality
             if (config.kind == SourceKind.ADDON && config.isComplete && quality != null) {
                 Row(
                     modifier = Modifier
+                        .minimumInteractiveComponentSize()
                         .clickable(
                             onClickLabel = stringResource(R.string.audio_quality),
                             onClick = onChooseQuality,
-                        )
-                        .padding(vertical = 3.dp),
+                        ),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Icon(

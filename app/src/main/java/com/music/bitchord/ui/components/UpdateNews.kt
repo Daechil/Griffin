@@ -15,10 +15,12 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -176,7 +178,8 @@ internal fun UpdateNewsHighlights(notes: String, onShowAll: () -> Unit, modifier
                 modifier = Modifier
                     .padding(top = 6.dp)
                     .clickable(role = Role.Button, onClick = onShowAll)
-                    .padding(vertical = 6.dp),
+                    .heightIn(min = 44.dp)
+                    .wrapContentHeight(Alignment.CenterVertically),
             )
         }
     }
@@ -212,7 +215,6 @@ private fun NewsRow(page: ReleaseNotesPages.Page, names: Map<Kind?, String>, lab
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 3,
-                title = page.title,
                 modifier = Modifier.padding(top = 4.dp),
             )
         }
@@ -238,6 +240,8 @@ private fun KindLabel(kind: Kind, name: String) {
 internal fun FilterChip(label: String, selected: Boolean, onClick: () -> Unit) {
     Box(
         Modifier
+            // A 32dp pill drawn inside a 48dp tap target.
+            .minimumInteractiveComponentSize()
             .heightIn(min = 32.dp)
             .clip(RoundedCornerShape(16.dp))
             .background(if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant)

@@ -19,6 +19,8 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -93,7 +95,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
-import com.music.bitchord.ui.components.FoldedText
 import com.music.bitchord.ui.components.IosSwitch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -116,7 +117,9 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.input.pointer.positionChanged
@@ -2228,10 +2231,27 @@ fun SettingsScreen(
             row(appIconTitle, "icon", "launcher", "logo") {
                 var selectedIcon by remember { mutableStateOf(AppIcon.current(context)) }
                 SettingsRow(icon = SfIcons.Apps, title = appIconTitle)
+                val iconScroll = rememberScrollState()
+                val fadeColor = MaterialTheme.colorScheme.surfaceVariant
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
+                        // A fade on the right edge says more icons lie past it.
+                        .drawWithContent {
+                            drawContent()
+                            if (iconScroll.canScrollForward) {
+                                val fade = 32.dp.toPx()
+                                drawRect(
+                                    brush = Brush.horizontalGradient(
+                                        listOf(Color.Transparent, fadeColor),
+                                        startX = size.width - fade,
+                                        endX = size.width,
+                                    ),
+                                    topLeft = Offset(size.width - fade, 0f),
+                                )
+                            }
+                        }
+                        .horizontalScroll(iconScroll)
                         .padding(start = ROW_INSET, end = ROW_INSET, bottom = 14.dp),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
@@ -3210,7 +3230,7 @@ internal fun AccountCard(
                     ),
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
         }
@@ -3492,7 +3512,6 @@ private fun SettingsGroupScope.autoTranslationRow() {
                             stringResource(R.string.auto_translation_any_short),
                         ),
                         selected = if (mode == AppSettings.AUTO_TRANSLATE_CLAUDE) 0 else 1,
-                        subtitleLines = 2,
                     ) { AppSettings.setAutoTranslation(if (it == 0) AppSettings.AUTO_TRANSLATE_CLAUDE else AppSettings.AUTO_TRANSLATE_ANY) }
                 },
             )
@@ -3502,15 +3521,17 @@ private fun SettingsGroupScope.autoTranslationRow() {
 
 /** KO: one line saying what the choice in force does, then the choices as chips. */
 @Composable
-private fun ChoiceChips(subtitle: String, labels: List<String>, selected: Int, subtitleLines: Int = 1, onPick: (Int) -> Unit) {
+private fun ChoiceChips(subtitle: String, labels: List<String>, selected: Int, onPick: (Int) -> Unit) {
     Text(
         text = subtitle,
         style = MaterialTheme.typography.bodyMedium,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
-        maxLines = subtitleLines,
-        overflow = TextOverflow.Ellipsis,
     )
-    Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    FlowRow(
+        Modifier.padding(top = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
         labels.forEachIndexed { index, label ->
             com.music.bitchord.ui.components.FilterChip(label, selected = index == selected) { onPick(index) }
         }
@@ -3665,16 +3686,15 @@ internal fun SettingsGroup(
         content()
     }
     if (footer != null) {
-        FoldedText(
+        Text(
             text = footer,
-            style = MaterialTheme.typography.bodyMedium,
+            style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 3,
-            title = header,
             modifier = Modifier.padding(
                 start = GROUP_INSET + 4.dp,
                 end = GROUP_INSET + 4.dp,
-                top = 8.dp,
+                top = 6.dp,
+                bottom = 4.dp,
             ),
         )
     }
@@ -3703,7 +3723,6 @@ private fun SubtitleWithAction(
         text = subtitle,
         style = MaterialTheme.typography.bodyMedium,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
-        maxLines = 5,
     )
     Text(
         text = action,
@@ -3768,33 +3787,29 @@ internal fun SettingsRow(
         }
         Spacer(Modifier.width(ICON_GAP))
         Column(Modifier.weight(1f)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            // A long title keeps its words; the tag and badge wrap under it instead.
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+                itemVerticalAlignment = Alignment.CenterVertically,
+            ) {
                 Text(
                     text = title,
                     style = MaterialTheme.typography.bodyLarge,
                     color = MaterialTheme.colorScheme.onBackground,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
-                    // A long title gives way to the tag and badge rather than pushing them off.
-                    modifier = Modifier.weight(1f, fill = false),
                 )
-                if (LocalGriffinRow.current) {
-                    Spacer(Modifier.width(8.dp))
-                    GriffinTag()
-                }
-                if (badge != null) {
-                    Spacer(Modifier.width(8.dp))
-                    Badge(badge)
-                }
+                if (LocalGriffinRow.current) GriffinTag()
+                if (badge != null) Badge(badge)
             }
             if (subtitleContent != null) {
                 subtitleContent()
             } else if (subtitle != null) {
-                FoldedText(
+                Text(
                     text = subtitle,
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    title = title,
                 )
             }
         }
@@ -3808,6 +3823,8 @@ internal fun SettingsRow(
                     style = MaterialTheme.typography.bodyLarge,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.widthIn(max = 120.dp),
                 )
                 Spacer(Modifier.width(4.dp))
             }
@@ -3863,7 +3880,7 @@ internal fun SettingsSubRow(
      */
     aligned: Boolean = false,
     indent: Dp = 0.dp,
-    titleMaxLines: Int = 1,
+    titleMaxLines: Int = 2,
     subtitleEndPadding: Dp = 0.dp,
 ) {
     Row(
@@ -3885,8 +3902,9 @@ internal fun SettingsSubRow(
                     text = title,
                     style = MaterialTheme.typography.bodyLarge,
                     color = MaterialTheme.colorScheme.onBackground,
-                    maxLines = if (aligned) 2 else titleMaxLines,
+                    maxLines = titleMaxLines,
                     overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
                 )
                 if (badge != null) {
                     Spacer(Modifier.width(8.dp))
@@ -3894,16 +3912,15 @@ internal fun SettingsSubRow(
                 }
             }
             if (subtitle != null) {
-                FoldedText(
+                Text(
                     text = subtitle,
                     modifier = Modifier.padding(end = subtitleEndPadding),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    title = title,
                 )
             }
         }
-        if (aligned) Spacer(Modifier.width(12.dp))
+        Spacer(Modifier.width(12.dp))
         IosSwitch(
             checked = checked,
             onCheckedChange = onCheckedChange,
