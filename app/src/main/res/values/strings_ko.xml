@@ -878,7 +878,7 @@ Adding: %4$s
     <string name="guide_claude_key_turn_on">Turn on Claude translation</string>
     <string name="guide_claude_key_change">Change key</string>
     <string name="guide_claude_key_delete">Delete</string>
-    <string name="guide_claude_optional_title">⚠️ You can continue without a key (optional)</string>
+    <string name="guide_claude_optional_title">You can continue without a key (optional)</string>
     <string name="guide_claude_optional_body">Free (Google) translation and normal playback work right away without a key. But without one you may not be able to use several features, such as natural Claude translation, Japanese furigana (ふ), translating lyrics ahead, and automatic Up Next tidying.</string>
     <string name="guide_claude_warn_title">Continue without a Claude API key?</string>
     <string name="guide_claude_warn_body">Free (Google) translation and normal playback work without a key. But many features, such as Claude AI translation, Japanese furigana (ふ), translating lyrics ahead, and automatic Up Next tidying, will not be available. You can add a key any time in Settings › Claude translation.</string>

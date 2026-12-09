@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.annotation.StringRes
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -12,6 +13,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -19,6 +21,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.pager.HorizontalPager
@@ -27,12 +30,13 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -47,6 +51,9 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -55,6 +62,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -66,6 +74,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.music.bitchord.R
 import com.music.bitchord.data.settings.AppSettings
+import com.music.bitchord.ui.icons.SfIcons
 import com.music.bitchord.ui.navigation.AppNavigator
 import com.music.bitchord.ui.navigation.AppRoute
 import com.music.bitchord.ui.navigation.RouteEntry
@@ -152,7 +161,7 @@ internal object WelcomeGuide {
     enum class Extra { FEATURES, LYRICS_PREVIEW, CLAUDE_SETUP, CHECKLIST }
 
     class Page(
-        val mark: String,
+        val icon: ImageVector,
         @param:StringRes val title: Int,
         @param:StringRes val intro: Int? = null,
         val rows: List<Row>,
@@ -162,9 +171,9 @@ internal object WelcomeGuide {
     )
 
     val pages: List<Page> = listOf(
-        Page("👋", R.string.guide_p1_title, R.string.guide_p1_intro, emptyList(), extra = Extra.FEATURES),
+        Page(SfIcons.MusicNote, R.string.guide_p1_title, R.string.guide_p1_intro, emptyList(), extra = Extra.FEATURES),
         Page(
-            "🎤", R.string.guide_p2_title, null,
+            SfIcons.Translate, R.string.guide_p2_title, null,
             listOf(
                 Row(R.string.guide_lyrics_translate_name, R.string.guide_lyrics_translate_body, R.string.guide_where_player_lyrics),
                 Row(R.string.guide_lyrics_retranslate_name, R.string.guide_lyrics_retranslate_body),
@@ -176,7 +185,7 @@ internal object WelcomeGuide {
             focus = SettingsFocus.LYRICS_SOURCES,
         ),
         Page(
-            "✨", R.string.guide_p3_title, R.string.guide_p3_intro,
+            SfIcons.AutoAwesome, R.string.guide_p3_title, R.string.guide_p3_intro,
             listOf(
                 Row(R.string.claude_translation, R.string.guide_claude_on_body, R.string.guide_where_ko_claude),
                 Row(R.string.auto_translation, R.string.guide_auto_translation_body, R.string.guide_where_ko_playback),
@@ -188,7 +197,7 @@ internal object WelcomeGuide {
             focus = SettingsFocus.CLAUDE_TRANSLATION,
         ),
         Page(
-            "🎧", R.string.guide_p4_title, null,
+            SfIcons.Bluetooth, R.string.guide_p4_title, null,
             listOf(
                 Row(R.string.floating_lyrics, R.string.guide_listen_floating_body, R.string.guide_where_ko_playback, shortcut = GuideShortcut.LYRICS_SETTINGS, focus = SettingsFocus.FLOATING_LYRICS),
                 Row(R.string.bluetooth_lyrics, R.string.guide_listen_bluetooth_body, R.string.guide_where_ko_playback, shortcut = GuideShortcut.LYRICS_SETTINGS, focus = SettingsFocus.BLUETOOTH_LYRICS),
@@ -197,7 +206,7 @@ internal object WelcomeGuide {
             ),
         ),
         Page(
-            "🎵", R.string.guide_p5_title, null,
+            SfIcons.BarChart, R.string.guide_p5_title, null,
             listOf(
                 Row(R.string.guide_charts_name, R.string.guide_charts_body, R.string.guide_where_charts),
                 Row(R.string.guide_spotify_play_name, R.string.guide_spotify_play_body, R.string.guide_where_spotify),
@@ -207,7 +216,7 @@ internal object WelcomeGuide {
             shortcut = GuideShortcut.SPOTIFY,
         ),
         Page(
-            "👥", R.string.listen_together, null,
+            SfIcons.Groups, R.string.listen_together, null,
             listOf(
                 Row(R.string.listen_together, R.string.guide_party_body, R.string.guide_where_party),
                 Row(R.string.guide_party_link_name, R.string.guide_party_link_body),
@@ -215,7 +224,7 @@ internal object WelcomeGuide {
             shortcut = GuideShortcut.LISTEN_TOGETHER,
         ),
         Page(
-            "✅", R.string.guide_p7_title, null,
+            SfIcons.Downloaded, R.string.guide_p7_title, null,
             listOf(
                 Row(R.string.guide_more_chips_name, R.string.guide_more_chips_body, R.string.guide_where_ko),
                 Row(R.string.whats_new_row, R.string.guide_more_whats_new_body, R.string.guide_where_whats_new),
@@ -326,12 +335,23 @@ internal fun GuideTipBanner(tipId: String, title: String, body: String, modifier
         color = MaterialTheme.colorScheme.surfaceVariant,
         modifier = modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
     ) {
-        Column(Modifier.padding(start = 16.dp, end = 4.dp, top = 12.dp)) {
-            Text(
-                text = "💡 $title",
-                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.W700),
-                color = MaterialTheme.colorScheme.primary,
-            )
+        Column(Modifier.padding(start = 16.dp, end = 4.dp, top = 12.dp, bottom = 4.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Icon(
+                    imageVector = SfIcons.Info,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(16.dp),
+                )
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.W700),
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
             Text(
                 text = body,
                 style = MaterialTheme.typography.bodySmall,
@@ -448,39 +468,45 @@ private fun WelcomeGuideWindow(
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
                     .onSizeChanged { barHeight = it.height }
-                    .background(MaterialTheme.colorScheme.background)
-                    .navigationBarsPadding()
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                    .background(MaterialTheme.colorScheme.background),
             ) {
-                PageDots(count = pages.size, current = index)
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
+                HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outline)
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
                 ) {
-                    GuideTextButton(stringResource(R.string.guide_back), enabled = index > 0) { go(-1) }
-                    Text(
-                        text = stringResource(R.string.guide_page, index + 1, pages.size),
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    PageDots(count = pages.size, current = index)
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        GuideTextButton(stringResource(R.string.guide_back), enabled = index > 0) { go(-1) }
+                        Text(
+                            text = stringResource(R.string.guide_page, index + 1, pages.size),
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        GuideTextButton(stringResource(R.string.guide_skip), enabled = !last) { onFinish(true) }
+                    }
+                    GuidePrimaryButton(
+                        label = stringResource(if (last) R.string.guide_done else R.string.guide_next),
+                        modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                        onClick = {
+                            when {
+                                last -> onFinish(false)
+                                shouldWarnNoClaudeKey(
+                                    currentPage = index,
+                                    hasClaudeKey = claudeKey.isNotBlank(),
+                                    alreadyWarned = claudeSkipWarned,
+                                ) -> showNoClaudeWarning = true
+                                else -> go(1)
+                            }
+                        },
                     )
-                    GuideTextButton(stringResource(R.string.guide_skip), enabled = !last) { onFinish(true) }
                 }
-                AlertAction(
-                    label = stringResource(if (last) R.string.guide_done else R.string.guide_next),
-                    emphasised = true,
-                    onClick = {
-                        when {
-                            last -> onFinish(false)
-                            shouldWarnNoClaudeKey(
-                                currentPage = index,
-                                hasClaudeKey = claudeKey.isNotBlank(),
-                                alreadyWarned = claudeSkipWarned,
-                            ) -> showNoClaudeWarning = true
-                            else -> go(1)
-                        }
-                    },
-                )
             }
             if (showNoClaudeWarning) {
                 NoClaudeKeyAlert(
@@ -525,12 +551,25 @@ private fun GuidePage(
     LazyColumn(Modifier.fillMaxSize().imePadding(), contentPadding = PaddingValues(bottom = bottom)) {
         item(contentType = "page-title") {
             Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 16.dp)) {
-                Text(text = page.mark, style = MaterialTheme.typography.displaySmall)
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.10f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = page.icon,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(26.dp),
+                    )
+                }
                 Text(
                     text = title,
                     style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.W700),
                     color = MaterialTheme.colorScheme.onBackground,
-                    modifier = Modifier.padding(top = 8.dp),
+                    modifier = Modifier.padding(top = 12.dp),
                 )
             }
         }
@@ -549,7 +588,9 @@ private fun GuidePage(
         if (shortcut != null && onShortcut != null) {
             item(contentType = "shortcut") {
                 Box(Modifier.fillMaxWidth().padding(top = 12.dp), contentAlignment = Alignment.Center) {
-                    FilledTonalButton(onClick = { onShortcut(shortcut, page.focus) }) { Text(stringResource(R.string.guide_go)) }
+                    GuidePillButton(stringResource(R.string.guide_go), trailingIcon = SfIcons.ChevronRight) {
+                        onShortcut(shortcut, page.focus)
+                    }
                 }
             }
         }
@@ -619,7 +660,7 @@ private fun ClaudeSetupCard(onKeyGuide: () -> Unit) {
         editing = false
         focus.clearFocus()
     }
-    Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         if (savedKey.isNotBlank() && !editing) {
             Text(
                 text = stringResource(R.string.guide_claude_key_saved),
@@ -627,12 +668,19 @@ private fun ClaudeSetupCard(onKeyGuide: () -> Unit) {
                 color = MaterialTheme.colorScheme.primary,
             )
             if (!claudeOn) {
-                FilledTonalButton(onClick = { AppSettings.setClaudeTranslation(true) }) {
-                    Text(stringResource(R.string.guide_claude_key_turn_on))
-                }
+                GuidePrimaryButton(
+                    label = stringResource(R.string.guide_claude_key_turn_on),
+                    compact = true,
+                    onClick = { AppSettings.setClaudeTranslation(true) },
+                )
             }
-            Row {
-                TextButton(onClick = { editing = true }) { Text(stringResource(R.string.guide_claude_key_change)) }
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+                itemVerticalAlignment = Alignment.CenterVertically,
+            ) {
+                GuidePillButton(stringResource(R.string.guide_claude_key_change)) { editing = true }
+                GuidePillButton(stringResource(R.string.claude_key_guide_open), trailingIcon = SfIcons.ChevronRight, onClick = onKeyGuide)
                 TextButton(
                     onClick = {
                         AppSettings.setClaudeApiKey("")
@@ -642,7 +690,6 @@ private fun ClaudeSetupCard(onKeyGuide: () -> Unit) {
                     Text(stringResource(R.string.guide_claude_key_delete), color = MaterialTheme.colorScheme.error)
                 }
             }
-            TextButton(onClick = onKeyGuide) { Text(stringResource(R.string.claude_key_guide_open)) }
         } else {
             Text(
                 text = stringResource(R.string.claude_api_key),
@@ -654,16 +701,35 @@ private fun ClaudeSetupCard(onKeyGuide: () -> Unit) {
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            Text(
-                text = stringResource(R.string.claude_key_guide_summary),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurface,
-            )
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                TextButton(onClick = onKeyGuide) { Text(stringResource(R.string.claude_key_guide_open)) }
-                TextButton(onClick = { ClaudeKeyGuide.openInBrowser(context, ClaudeKeyGuide.KEYS_URL) }) {
-                    Text(stringResource(R.string.claude_key_guide_open_keys))
-                }
+            val summaryShape = RoundedCornerShape(10.dp)
+            Surface(
+                color = MaterialTheme.colorScheme.surface,
+                shape = summaryShape,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(0.5.dp, MaterialTheme.colorScheme.outline, summaryShape),
+            ) {
+                Text(
+                    text = stringResource(R.string.claude_key_guide_summary),
+                    style = MaterialTheme.typography.bodySmall.copy(lineHeight = 19.sp),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.padding(12.dp),
+                )
+            }
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                GuidePillButton(
+                    label = stringResource(R.string.claude_key_guide_open),
+                    trailingIcon = SfIcons.ChevronRight,
+                    onClick = onKeyGuide,
+                )
+                GuidePillButton(
+                    label = stringResource(R.string.claude_key_guide_open_keys),
+                    trailingIcon = SfIcons.Open,
+                    onClick = { ClaudeKeyGuide.openInBrowser(context, ClaudeKeyGuide.KEYS_URL) },
+                )
             }
             PillTextField(
                 value = input,
@@ -682,10 +748,13 @@ private fun ClaudeSetupCard(onKeyGuide: () -> Unit) {
                     color = MaterialTheme.colorScheme.error,
                 )
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilledTonalButton(onClick = { save() }, enabled = input.isNotBlank()) {
-                    Text(stringResource(R.string.guide_claude_key_save))
-                }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                GuidePrimaryButton(
+                    label = stringResource(R.string.guide_claude_key_save),
+                    enabled = input.isNotBlank(),
+                    compact = true,
+                    onClick = { save() },
+                )
                 if (savedKey.isNotBlank()) {
                     TextButton(onClick = { editing = false; input = ""; invalid = false }) {
                         Text(stringResource(R.string.cancel))
@@ -694,21 +763,37 @@ private fun ClaudeSetupCard(onKeyGuide: () -> Unit) {
             }
         }
         if (savedKey.isBlank()) {
+            val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+            val amber = if (dark) Color(0xFFFFB86B) else Color(0xFFB35A00)
+            val warnShape = RoundedCornerShape(12.dp)
             Surface(
-                color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f),
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.fillMaxWidth(),
+                color = amber.copy(alpha = 0.12f),
+                shape = warnShape,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, amber.copy(alpha = 0.30f), warnShape),
             ) {
                 Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(
-                        text = stringResource(R.string.guide_claude_optional_title),
-                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.W700),
-                        color = MaterialTheme.colorScheme.onErrorContainer,
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Icon(
+                            imageVector = SfIcons.Warning,
+                            contentDescription = null,
+                            tint = amber,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Text(
+                            text = stringResource(R.string.guide_claude_optional_title),
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.W700),
+                            color = amber,
+                        )
+                    }
                     Text(
                         text = stringResource(R.string.guide_claude_optional_body),
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        color = MaterialTheme.colorScheme.onSurface,
                     )
                 }
             }
@@ -792,9 +877,32 @@ private fun LyricsPreview() {
                 Text(line, style = lineStyle, color = MaterialTheme.colorScheme.onSurface)
             }
         }
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
             chips.forEachIndexed { i, chip ->
-                FilterChip(selected = i == mode, onClick = { mode = i }, label = { Text(stringResource(chip)) })
+                val selected = i == mode
+                Box(
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .heightIn(min = 34.dp)
+                        .clip(CircleShape)
+                        .background(if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface)
+                        .then(
+                            if (selected) Modifier else Modifier.border(0.5.dp, MaterialTheme.colorScheme.outline, CircleShape),
+                        )
+                        .semantics { this.selected = selected }
+                        .clickable(role = Role.Tab) { mode = i }
+                        .padding(horizontal = 14.dp, vertical = 6.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = stringResource(chip),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                    )
+                }
             }
         }
     }
@@ -818,8 +926,12 @@ private fun Checklist(signedIn: StateFlow<Boolean>?, onShortcut: ((GuideShortcut
             spotifyConnected = spotifyToken.isNotBlank(),
         ),
     )
-    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp)) {
+        Row(
+            Modifier.fillMaxWidth().padding(bottom = 10.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             Text(
                 text = stringResource(R.string.guide_check_title),
                 style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.W700),
@@ -832,16 +944,36 @@ private fun Checklist(signedIn: StateFlow<Boolean>?, onShortcut: ((GuideShortcut
                 color = MaterialTheme.colorScheme.primary,
             )
         }
-        items.forEach { entry ->
-            Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+        items.forEachIndexed { idx, entry ->
+            if (idx > 0) {
+                HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outline)
+            }
+            Row(
+                Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 val state = stringResource(if (entry.done) R.string.guide_check_done else R.string.guide_check_todo)
-                Text(
-                    text = if (entry.done) "✓" else "○",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = if (entry.done) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.width(24.dp).semantics { contentDescription = state },
-                )
-                Column(Modifier.weight(1f)) {
+                Box(
+                    modifier = Modifier.size(20.dp).semantics { contentDescription = state },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (entry.done) {
+                        Icon(
+                            imageVector = SfIcons.Check,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    } else {
+                        Box(
+                            Modifier
+                                .size(16.dp)
+                                .border(1.5.dp, MaterialTheme.colorScheme.onSurfaceVariant, CircleShape),
+                        )
+                    }
+                }
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f).padding(end = 8.dp)) {
                     Text(
                         text = stringResource(entry.name),
                         style = MaterialTheme.typography.bodyMedium,
@@ -852,12 +984,13 @@ private fun Checklist(signedIn: StateFlow<Boolean>?, onShortcut: ((GuideShortcut
                             text = stringResource(R.string.guide_check_claude_missing),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(top = 2.dp),
                         )
                     }
                 }
                 if (onShortcut != null) {
-                    TextButton(onClick = { onShortcut(entry.shortcut, entry.focus) }) {
-                        Text(stringResource(if (entry.done) R.string.guide_check_open else R.string.guide_check_setup))
+                    GuidePillButton(stringResource(if (entry.done) R.string.guide_check_open else R.string.guide_check_setup)) {
+                        onShortcut(entry.shortcut, entry.focus)
                     }
                 }
             }
@@ -867,7 +1000,7 @@ private fun Checklist(signedIn: StateFlow<Boolean>?, onShortcut: ((GuideShortcut
 
 @Composable
 private fun GuideRowView(row: WelcomeGuide.Row, whereLabel: String, onShortcut: ((GuideShortcut, SettingsFocus?) -> Unit)?) {
-    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp)) {
         Text(
             text = stringResource(row.name),
             style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.W600),
@@ -879,19 +1012,102 @@ private fun GuideRowView(row: WelcomeGuide.Row, whereLabel: String, onShortcut: 
             color = MaterialTheme.colorScheme.onSurface,
             modifier = Modifier.padding(top = 4.dp),
         )
-        row.where?.let { where ->
-            Text(
+        val shortcut = row.shortcut
+        val where = row.where
+        when {
+            where != null && shortcut != null && onShortcut != null -> Row(
+                modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "$whereLabel ${stringResource(where)}",
+                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.W600),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f).padding(end = 10.dp),
+                )
+                GuidePillButton(stringResource(R.string.guide_go), trailingIcon = SfIcons.ChevronRight) {
+                    onShortcut(shortcut, row.focus)
+                }
+            }
+            where != null -> Text(
                 text = "$whereLabel ${stringResource(where)}",
                 style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.W600),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(top = 6.dp),
             )
-        }
-        val shortcut = row.shortcut
-        if (shortcut != null && onShortcut != null) {
-            TextButton(onClick = { onShortcut(shortcut, row.focus) }, modifier = Modifier.align(Alignment.End)) {
-                Text(stringResource(R.string.guide_go))
+            shortcut != null && onShortcut != null -> Box(Modifier.fillMaxWidth().padding(top = 8.dp), contentAlignment = Alignment.CenterEnd) {
+                GuidePillButton(stringResource(R.string.guide_go), trailingIcon = SfIcons.ChevronRight) {
+                    onShortcut(shortcut, row.focus)
+                }
             }
+        }
+    }
+}
+
+@Composable
+private fun GuidePrimaryButton(
+    label: String,
+    enabled: Boolean = true,
+    compact: Boolean = false,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    val shape = RoundedCornerShape(if (compact) 12.dp else 14.dp)
+    Box(
+        modifier = modifier
+            .heightIn(min = if (compact) 44.dp else 50.dp)
+            .clip(shape)
+            .background(MaterialTheme.colorScheme.primary.copy(alpha = if (enabled) 1f else 0.35f))
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .padding(horizontal = 20.dp, vertical = if (compact) 10.dp else 13.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = label,
+            style = (if (compact) MaterialTheme.typography.labelLarge else MaterialTheme.typography.titleMedium)
+                .copy(fontWeight = FontWeight.W600),
+            color = MaterialTheme.colorScheme.onPrimary,
+            textAlign = TextAlign.Center,
+        )
+    }
+}
+
+@Composable
+private fun GuidePillButton(
+    label: String,
+    trailingIcon: ImageVector? = null,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier = modifier
+            .minimumInteractiveComponentSize()
+            .heightIn(min = 34.dp)
+            .clip(CircleShape)
+            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f))
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(
+                start = 12.dp,
+                end = if (trailingIcon != null) 9.dp else 12.dp,
+                top = 6.dp,
+                bottom = 6.dp,
+            ),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.W600),
+            color = MaterialTheme.colorScheme.primary,
+        )
+        if (trailingIcon != null) {
+            Icon(
+                imageVector = trailingIcon,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(14.dp),
+            )
         }
     }
 }

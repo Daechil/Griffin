@@ -23,13 +23,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
@@ -37,6 +40,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import com.music.bitchord.ui.components.KoNotice
+import com.music.bitchord.ui.theme.AccentRed
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.PI
 import kotlin.math.floor
@@ -143,7 +147,13 @@ internal val LocalSettingsSpotlight = staticCompositionLocalOf<SettingsSpotlight
 internal fun Modifier.settingsSpotlight(target: SettingsFocus?): Modifier {
     val host = LocalSettingsSpotlight.current ?: return this
     if (target == null) return this
-    val primary = MaterialTheme.colorScheme.primary
+    val isLight = MaterialTheme.colorScheme.background.luminance() > 0.5f
+    val tintColor = if (isLight) AccentRed else Color.White
+    val tintMaxAlpha = if (isLight) 0.10f else 0.13f
+    val sheenTint = if (isLight) lerp(AccentRed, Color.White, 0.72f) else Color.White
+    val sheenMaxAlpha = if (isLight) 0.45f else 0.30f
+    val strokeColor = if (isLight) AccentRed else Color.White
+    val strokeMaxAlpha = if (isLight) 0.42f else 0.38f
     DisposableEffect(host, target) { onDispose { host.forget(target) } }
     return onGloballyPositioned { host.anchor(target, it) }
         .drawWithCache {
@@ -151,7 +161,7 @@ internal fun Modifier.settingsSpotlight(target: SettingsFocus?): Modifier {
             val strokeWidth = 1.5.dp.toPx()
             val strokeStyle = Stroke(strokeWidth)
             val cornerRadius = CornerRadius(14.dp.toPx()) // GroupShape's corners
-            val sheenTint = lerp(primary, Color.White, 0.5f)
+            val roundPath = Path().apply { addRoundRect(RoundRect(0f, 0f, size.width, size.height, cornerRadius)) }
             val band = size.width * 0.35f
             val sheenBrush = Brush.linearGradient(
                 listOf(Color.Transparent, sheenTint, Color.Transparent),
@@ -166,20 +176,24 @@ internal fun Modifier.settingsSpotlight(target: SettingsFocus?): Modifier {
                 val phase = progress - floor(progress)
                 val pulse = sin(PI.toFloat() * phase)
                 if (pulse <= 0f) return@onDrawWithContent
-                drawRect(primary, alpha = 0.15f * pulse)
-                clipRect {
+                drawRoundRect(
+                    color = tintColor,
+                    alpha = tintMaxAlpha * pulse,
+                    cornerRadius = cornerRadius,
+                )
+                clipPath(roundPath) {
                     translate(left = -band + (size.width + 2f * band) * phase) {
                         drawRect(
                             brush = sheenBrush,
                             topLeft = Offset.Zero,
                             size = Size(band * 2f, size.height),
-                            alpha = 0.3f * pulse,
+                            alpha = sheenMaxAlpha * pulse,
                         )
                     }
                 }
                 drawRoundRect(
-                    color = primary,
-                    alpha = 0.35f * pulse,
+                    color = strokeColor,
+                    alpha = strokeMaxAlpha * pulse,
                     topLeft = Offset(strokeWidth / 2f, strokeWidth / 2f),
                     size = Size(size.width - strokeWidth, size.height - strokeWidth),
                     cornerRadius = cornerRadius,

@@ -5,11 +5,33 @@ import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
 import androidx.annotation.StringRes
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.music.bitchord.R
+import com.music.bitchord.ui.icons.SfIcons
 
 /** KO: how to make a Claude API key on platform.claude.com, step by step. */
 internal object ClaudeKeyGuide {
@@ -68,17 +90,129 @@ internal fun ClaudeKeyGuideWindow(onDismiss: () -> Unit) {
     val stepsHeader = stringResource(R.string.claude_key_guide_steps_header)
     val faqHeader = stringResource(R.string.claude_key_guide_faq_header)
     KoWindow(title = stringResource(R.string.claude_key_guide_title), onBack = onDismiss) {
-        windowCard(rows = notes, header = notesHeader) { WindowLine(title = it, mark = "•") }
+        windowCard(rows = notes, header = notesHeader) { NoteRow(it) }
         windowCard(rows = steps, header = stepsHeader) { (text, actionLabel) ->
             val (step, title, body) = text
-            Column {
-                WindowLine(title = title, detail = body, mark = step.stepNumber.toString())
-                val url = step.actionUrl
-                if (url != null && actionLabel != null) {
-                    WindowAction(label = actionLabel, onClick = { ClaudeKeyGuide.openInBrowser(context, url) })
+            StepRow(
+                stepNumber = step.stepNumber,
+                title = title,
+                body = body,
+                actionLabel = actionLabel,
+                onAction = step.actionUrl?.let { url -> { ClaudeKeyGuide.openInBrowser(context, url) } },
+            )
+        }
+        windowCard(rows = faq, header = faqHeader) { (q, a) -> FaqRow(question = q, answer = a) }
+    }
+}
+
+@Composable
+private fun NoteRow(text: String) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.Top,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .padding(top = 7.dp)
+                .size(6.dp)
+                .clip(CircleShape)
+                .background(MaterialTheme.colorScheme.primary),
+        )
+        Text(
+            text = text,
+            style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 20.sp),
+            color = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.weight(1f),
+        )
+    }
+}
+
+@Composable
+private fun StepRow(
+    stepNumber: Int,
+    title: String,
+    body: String,
+    actionLabel: String?,
+    onAction: (() -> Unit)?,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.Top,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(24.dp)
+                .clip(CircleShape)
+                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = stepNumber.toString(),
+                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.W700),
+                color = MaterialTheme.colorScheme.primary,
+            )
+        }
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.W600),
+                color = MaterialTheme.colorScheme.onBackground,
+            )
+            Text(
+                text = body,
+                style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 20.sp),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (actionLabel != null && onAction != null) {
+                Row(
+                    modifier = Modifier
+                        .padding(top = 6.dp)
+                        .minimumInteractiveComponentSize()
+                        .heightIn(min = 34.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f))
+                        .clickable(role = Role.Button, onClick = onAction)
+                        .padding(start = 12.dp, end = 9.dp, top = 6.dp, bottom = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    Text(
+                        text = actionLabel,
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.W600),
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    Icon(
+                        imageVector = SfIcons.ChevronRight,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(14.dp),
+                    )
                 }
             }
         }
-        windowCard(rows = faq, header = faqHeader) { (q, a) -> WindowLine(title = q, detail = a) }
+    }
+}
+
+@Composable
+private fun FaqRow(question: String, answer: String) {
+    Column(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Text(
+            text = question,
+            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.W600),
+            color = MaterialTheme.colorScheme.onBackground,
+        )
+        Text(
+            text = answer,
+            style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 20.sp),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
 }
