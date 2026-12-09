@@ -150,4 +150,127 @@ class SourceResolverFallbackTest {
         assertNull(ask(Catalogue(row("IU", "4:13"), broken = true)))
         assertEquals(0, namesAsked)
     }
+
+    @Test
+    fun `hangul artist skips unrelated same-length row on first pass and retries with english name`() = runBlocking {
+        SourceResolver.otherNames = { _, _, onCandidate ->
+            namesAsked++
+            onCandidate(OriginalNames.Name("ROBOT", "Lee Young Ji"))
+        }
+        val catalogue = object : MusicSource {
+            override val displayName = "Tidal"
+            override val configId = "tidal"
+            override val kind = SourceKind.TIDAL
+            override suspend fun health() = SourceHealth.Ok()
+            override suspend fun search(
+                query: String,
+                limit: Int,
+                waitForAll: Boolean,
+                request: StreamRequest?,
+                target: TrackMatcher.Target?,
+            ): List<Song> = when (query.lowercase()) {
+                "robot" -> listOf(Song("wrong-1", "Robot", "Trip Lee", null, durationText = "3:30"))
+                "robot lee young ji" -> listOf(Song("right-1", "ROBOT", "Lee Young Ji", null, durationText = "3:30"))
+                else -> emptyList()
+            }
+
+            override suspend fun stream(trackId: String, request: StreamRequest) =
+                SourceStream(url = "https://tidal/$trackId", format = StreamFormat(codec = "flac"))
+        }
+
+        val robotTarget = TrackMatcher.Target("ROBOT", "이영지", durationSec = 210)
+        val picked = SourceResolver.bestAcross(
+            listOf(catalogue),
+            robotTarget,
+            StreamRequest.Lossless,
+            strictLength = false,
+            requireSharedArtist = false,
+            allowClaude = false,
+        )?.second
+
+        assertEquals("https://tidal/right-1", picked?.url)
+        assertEquals(1, namesAsked)
+    }
+
+    @Test
+    fun `unspaced romanised english name matches spaced catalogue artist`() = runBlocking {
+        SourceResolver.otherNames = { _, _, onCandidate ->
+            namesAsked++
+            onCandidate(OriginalNames.Name("ROBOT", "LEE YOUNGJI"))
+        }
+        val catalogue = object : MusicSource {
+            override val displayName = "Tidal"
+            override val configId = "tidal"
+            override val kind = SourceKind.TIDAL
+            override suspend fun health() = SourceHealth.Ok()
+            override suspend fun search(
+                query: String,
+                limit: Int,
+                waitForAll: Boolean,
+                request: StreamRequest?,
+                target: TrackMatcher.Target?,
+            ): List<Song> = when (query.lowercase()) {
+                "robot" -> listOf(Song("wrong-1", "Robot", "Space 92", null, durationText = "3:30"))
+                "robot lee youngji" -> listOf(
+                    Song("wrong-2", "Robot", "Trip Lee", null, durationText = "3:30"),
+                    Song("right-2", "ROBOT", "Lee Young Ji", null, durationText = "3:30"),
+                )
+                else -> emptyList()
+            }
+
+            override suspend fun stream(trackId: String, request: StreamRequest) =
+                SourceStream(url = "https://tidal/$trackId", format = StreamFormat(codec = "flac"))
+        }
+
+        val robotTarget = TrackMatcher.Target("ROBOT", "이영지", durationSec = 210)
+        val picked = SourceResolver.bestAcross(
+            listOf(catalogue),
+            robotTarget,
+            StreamRequest.Lossless,
+            strictLength = false,
+            requireSharedArtist = false,
+            allowClaude = false,
+        )?.second
+
+        assertEquals("https://tidal/right-2", picked?.url)
+    }
+
+    @Test
+    fun `unrelated exact-length track never wins retry when catalogue lacks artist`() = runBlocking {
+        SourceResolver.otherNames = { _, _, onCandidate ->
+            namesAsked++
+            onCandidate(OriginalNames.Name("ROBOT", "Lee Young Ji"))
+        }
+        val wrongCatalogue = object : MusicSource {
+            override val displayName = "Qobuz"
+            override val configId = "qobuz"
+            override val kind = SourceKind.QOBUZ
+            override suspend fun health() = SourceHealth.Ok()
+            override suspend fun search(
+                query: String,
+                limit: Int,
+                waitForAll: Boolean,
+                request: StreamRequest?,
+                target: TrackMatcher.Target?,
+            ): List<Song> = when (query.lowercase()) {
+                "robot" -> listOf(Song("wrong-1", "Robot", "Unrelated Artist", null, durationText = "3:30"))
+                else -> emptyList()
+            }
+
+            override suspend fun stream(trackId: String, request: StreamRequest) =
+                SourceStream(url = "https://qobuz/$trackId", format = StreamFormat(codec = "flac"))
+        }
+
+        val robotTarget = TrackMatcher.Target("ROBOT", "이영지", durationSec = 210)
+        val picked = SourceResolver.bestAcross(
+            listOf(wrongCatalogue),
+            robotTarget,
+            StreamRequest.Lossless,
+            strictLength = false,
+            requireSharedArtist = false,
+            allowClaude = false,
+        )
+
+        assertNull(picked)
+    }
 }

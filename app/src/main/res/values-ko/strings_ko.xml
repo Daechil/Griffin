@@ -911,4 +911,7 @@
     <string name="claude_key_guide_faq_google_a">크레딧 잔액이 부족하거나, 키 앞뒤에 공백이나 다른 문자가 섞여 복사됐을 때 그래요. 크레딧을 충전한 뒤 설정 › Claude 번역 › 키 다시 확인 에서 키를 다시 붙여 넣어 주세요.</string>
     <string name="claude_key_guide_faq_cost_q">요금이 많이 나올까 걱정돼요</string>
     <string name="claude_key_guide_faq_cost_a">Haiku 기준 한 곡에 1센트도 안 들어요. 설정 › Claude 번역 › 비용과 기록 에서 하루·한 달 사용 한도를 정할 수 있어요.</string>
+    <string name="cast_no_devices">Cast 기기를 찾지 못했어요</string>
+    <string name="cast_retry">다시 검색</string>
+    <string name="cast_system_picker">Cast 기기 선택 창</string>
 </resources>

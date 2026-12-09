@@ -1180,6 +1180,7 @@ class PlaybackService : MediaLibraryService() {
         }
 
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            if (replacingRendition) return
             // KO: a track change the listener heard (not a quality swap replacing the item).
             if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO || reason == Player.MEDIA_ITEM_TRANSITION_REASON_SEEK) {
                 skipThrottle.onTrackStarted(SystemClock.elapsedRealtime(), skipped = reason == Player.MEDIA_ITEM_TRANSITION_REASON_SEEK)
@@ -1342,6 +1343,7 @@ class PlaybackService : MediaLibraryService() {
          * timeline has changed.
          */
         override fun onTimelineChanged(timeline: Timeline, reason: Int) {
+            if (replacingRendition) return
             // The player this fired on, which is by definition the one the
             // session is currently pointed at.
             val exoPlayer = player ?: return
@@ -1353,6 +1355,9 @@ class PlaybackService : MediaLibraryService() {
             // stage switches to that track on its own at the boundary.
             activeLoudness().nextMediaId = nextMediaIdOf(exoPlayer)
             if (reason == Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED) {
+                if (timeline.isEmpty && boundedContextWindow != null && !ListenTogether.state.value.inParty) {
+                    clearBoundedContext()
+                }
                 crossfade?.checkAutoMixVisualTimeline(exoPlayer)
                 speakers.onLocalQueueChanged()
                 saveQueueSnapshot(exoPlayer)
@@ -3019,11 +3024,10 @@ class PlaybackService : MediaLibraryService() {
         OriginalVersion.pin(song.videoId)
         val position = activePlayer.currentPosition
         val wasPlaying = activePlayer.isPlaying
-        swappingMediaId = song.videoId
-        activePlayer.replaceMediaItem(index, song.toDirectYouTubeMediaItem())
-        activePlayer.seekTo(index, position)
-        if (wasPlaying) activePlayer.play()
-        refreshCustomLayouts()
+        if (applyRendition(activePlayer, song.toDirectYouTubeMediaItem(), position)) {
+            if (wasPlaying) activePlayer.play()
+            refreshCustomLayouts()
+        }
     }
 
     /**
@@ -5075,10 +5079,7 @@ class PlaybackService : MediaLibraryService() {
             withContext(Dispatchers.Main) {
                 val live = this@PlaybackService.player ?: return@withContext
                 if (live.currentMediaItem?.mediaId != mediaId) return@withContext
-                swappingMediaId = mediaId
-                live.replaceMediaItem(live.currentMediaItemIndex, fallback)
-                live.seekTo(live.currentMediaItemIndex, position)
-                live.prepare()
+                applyRendition(live, fallback, position)
             }
         }
         return true
@@ -5140,9 +5141,7 @@ class PlaybackService : MediaLibraryService() {
         // entirely. Letting the transition clear the count is the right answer
         // here — a stream that has never been tried deserves the full budget.
         recoveries.remove(mediaId)
-        player.replaceMediaItem(player.currentMediaItemIndex, restreamed)
-        player.seekTo(player.currentMediaItemIndex, position)
-        player.prepare()
+        applyRendition(player, restreamed, position)
         return true
     }
 
@@ -5222,9 +5221,7 @@ class PlaybackService : MediaLibraryService() {
                 // current item then would rewrite whatever the listener skipped
                 // to instead.
                 if (live.currentMediaItem?.mediaId != mediaId) return@withContext
-                live.replaceMediaItem(live.currentMediaItemIndex, declared)
-                live.seekTo(live.currentMediaItemIndex, position)
-                live.prepare()
+                applyRendition(live, declared, position)
             }
         }
         return true
@@ -5346,6 +5343,28 @@ class PlaybackService : MediaLibraryService() {
      * queue actually moving on. Cleared by the transition it describes.
      */
     private var swappingMediaId: String? = null
+
+    /** Intermediate playlist edits of a rendition swap must not fire transition or persistence side effects. */
+    private var replacingRendition = false
+
+    private fun applyRendition(
+        player: ExoPlayer,
+        replacement: MediaItem,
+        positionMs: Long,
+        prepare: Boolean = true,
+    ): Boolean {
+        replacingRendition = true
+        val changed = try {
+            player.replaceCurrentRendition(replacement, positionMs)
+        } finally {
+            replacingRendition = false
+        }
+        if (changed) {
+            playbackListener.onTimelineChanged(player.currentTimeline, Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED)
+            if (prepare) player.prepare()
+        }
+        return changed
+    }
 
     /**
      * When the audio was last cut for a quality swap, so the analytics listener
@@ -5837,27 +5856,26 @@ class PlaybackService : MediaLibraryService() {
             // NerdStats cleanup for why the pre-upgrade claim has to be
             // captured here rather than looked up again on revert.
             val previousFormat = NerdStats.declaredFormat(mediaId)
-            swappingMediaId = mediaId
             swapCutAt = SystemClock.elapsedRealtime()
             val upgradedMetadata = now.item.mediaMetadata.buildUpon()
                 .setExtras(Bundle(now.item.mediaMetadata.extras ?: Bundle()).apply {
                     putBoolean(EXTRA_QUALITY_UPGRADED, true)
                 })
                 .build()
-            player.replaceMediaItem(
-                player.currentMediaItemIndex,
-                now.item.buildUpon()
-                    .setUri(upgradedUri)
-                    .setMediaMetadata(upgradedMetadata)
-                    .withResolvedStreamType(stream.url)
-                    .build(),
-            )
+            val upgradedItem = now.item.buildUpon()
+                .setUri(upgradedUri)
+                .setMediaMetadata(upgradedMetadata)
+                .withResolvedStreamType(stream.url)
+                .build()
+            if (!applyRendition(player, upgradedItem, now.position)) {
+                swapCutAt = null
+                QualityUpgrade.shelve(mediaId, stream)
+                return@withContext
+            }
             val upgradedSourceName = stream.sourceConfigId?.let { SourceRegistry.config(it)?.displayName }
                 ?: "Upgrade"
             NerdStats.onSourceStream(mediaId, stream.format, upgradedSourceName)
             NerdStats.recordSource(mediaId, upgradedSourceName)
-            player.seekTo(player.currentMediaItemIndex, now.position)
-            player.prepare()
             QualityUpgrade.unshelve(mediaId)
             TrackLog.d("BitChord", "upgraded to ${stream.format.summary} at ${now.position}ms ($upgradedSourceName)")
             watchUpgrade(mediaId, now.uri, now.position, now.duration, previousFormat)
@@ -6274,19 +6292,14 @@ class PlaybackService : MediaLibraryService() {
             } else {
                 NerdStats.clearDeclared(mediaId)
             }
-            swappingMediaId = mediaId
             val abandoned = item.localConfiguration?.uri
-            player.replaceMediaItem(
-                player.currentMediaItemIndex,
-                item.buildUpon()
-                    .setUri(previousUri)
-                    // The item being reverted may have declared DASH/HLS for
-                    // its upgrade. The previous stream must be sniffed afresh.
-                    .setMimeType(null)
-                    .build(),
-            )
-            player.seekTo(player.currentMediaItemIndex, position)
-            player.prepare()
+            val restored = item.buildUpon()
+                .setUri(previousUri)
+                // The item being reverted may have declared DASH/HLS for
+                // its upgrade. The previous stream must be sniffed afresh.
+                .setMimeType(null)
+                .build()
+            if (!applyRendition(player, restored, position)) return@launch
             // Whatever the replacement wrote is a prefix of a file nothing will
             // ever finish, under a key the *next* upgrade of this track would
             // key to as well — see [AudioCache.discardRendition]. Off the main
@@ -6995,7 +7008,7 @@ class PlaybackService : MediaLibraryService() {
 
     /** Capture logical state and only the materialized bounded projection. */
     private fun saveBoundedContextSnapshot(player: ExoPlayer, immediately: Boolean = false) {
-        if (ListenTogether.state.value.inParty) return
+        if (player.mediaItemCount == 0 || ListenTogether.state.value.inParty) return
         val window = boundedContextWindow ?: return
         val context = boundedContextRegistry.snapshot() ?: return
         val source = boundedContextSource ?: return

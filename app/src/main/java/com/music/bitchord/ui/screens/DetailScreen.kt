@@ -190,6 +190,7 @@ import com.music.bitchord.ui.theme.rememberArtworkPalette
 import kotlin.math.roundToInt
 import java.util.Locale
 
+const val ARTIST_TRACKS_PAGE_PREFIX = "artist-tracks:"
 private const val MAX_ARTIST_SONGS = 20
 private const val SONGS_PER_COLUMN = 4
 private const val ARTIST_ROW_MAX_ITEMS = 5
@@ -371,6 +372,7 @@ fun DetailScreen(
      * [ArtworkPalette] so it reads as this page rather than a sheet over it.
      */
     reorder: (@Composable (ArtworkPalette) -> Unit)? = null,
+    onShowAllArtistSongs: ((DetailPage) -> Unit)? = null,
 ) {
     val rawSongs = (page.songs as? UiState.Success)?.data.orEmpty()
     // A folder keeps its own sort — the one its top bar menu sets — rather
@@ -734,9 +736,23 @@ fun DetailScreen(
                     item {
                         val top = state.data.take(MAX_ARTIST_SONGS)
                         val isCurrentRow = playingRowMatcher(top, currentSong)
+                        val tracksTitle = stringResource(R.string.top_songs)
                         SectionHeading(
-                            title = stringResource(R.string.top_songs),
+                            title = tracksTitle,
                             palette = palette,
+                            onShowAll = onShowAllArtistSongs?.takeIf { state.data.isNotEmpty() }?.let { open ->
+                                {
+                                    open(
+                                        DetailPage(
+                                            browseId = ARTIST_TRACKS_PAGE_PREFIX + page.browseId,
+                                            title = tracksTitle,
+                                            subtitle = page.title,
+                                            thumbnailUrl = page.thumbnailUrl,
+                                            songs = state,
+                                        ),
+                                    )
+                                }
+                            },
                             horizontalPadding = ARTIST_CONTENT_GUTTER,
                         )
                         BoxWithConstraints {

@@ -1161,7 +1161,10 @@ object SourceResolver {
             checkFileLength,
         )
 
-        when (val first = attemptAs(target, strictLength, driftSec)) {
+        val nonLatinArtist = source.kind != SourceKind.YOUTUBE &&
+            target.artist.isNotBlank() &&
+            !TrackMatcher.hasLatinArtistName(target.artist)
+        when (val first = attemptAs(target, strictLength, driftSec, sharedArtist = requireSharedArtist || nonLatinArtist)) {
             is Attempt.Found -> return first.stream
             Attempt.Failed -> return null
             Attempt.Missed -> Unit
@@ -1173,10 +1176,15 @@ object SourceResolver {
         var found: SourceStream? = null
         otherNames(matchOn, allowClaude) { alt ->
             val renamed = matchOn.copy(title = alt.title, artist = alt.artist)
-            // A name from elsewhere is only as good as the runtime agreeing with it;
-            // with no runtime to check, the row has to share the artist instead.
+            // A name from elsewhere is only as good as the runtime agreeing with it,
+            // and must still credit the resolved artist so missing tracks never hijack onto another artist.
             val drift = if (strictLength) driftSec else SAME_RECORDING_SEC
-            val retry = attemptAs(renamed, strict = true, drift = drift, sharedArtist = requireSharedArtist || matchOn.durationSec == null)
+            val retry = attemptAs(
+                renamed,
+                strict = true,
+                drift = drift,
+                sharedArtist = requireSharedArtist || renamed.artist.isNotBlank(),
+            )
             when (retry) {
                 is Attempt.Found -> {
                     found = retry.stream

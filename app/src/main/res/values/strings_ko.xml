@@ -912,4 +912,7 @@ Adding: %4$s
     <string name="claude_key_guide_faq_google_a">This happens when the credit balance has run out, or when spaces or other characters were copied along with the key. Top up credits, then paste the key again in Settings › Claude translation › Check the key again.</string>
     <string name="claude_key_guide_faq_cost_q">I am worried it will cost a lot</string>
     <string name="claude_key_guide_faq_cost_a">With Haiku a song costs under one cent. You can set a daily and monthly limit in Settings › Claude translation › Cost and log.</string>
+    <string name="cast_no_devices">No Cast devices found</string>
+    <string name="cast_retry">Search again</string>
+    <string name="cast_system_picker">Cast device picker</string>
 </resources>

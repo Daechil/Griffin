@@ -3761,6 +3761,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** Opens an expanded track list pushed from an artist page without pushing duplicates. */
+    fun openArtistTracks(page: DetailPage) {
+        if (_detailStack.value.lastOrNull()?.browseId != page.browseId) {
+            _detailStack.value += page
+        }
+    }
+
     /** Pops one page; returns false when there was nothing to pop. */
     fun closeDetail(): Boolean {
         val stack = _detailStack.value

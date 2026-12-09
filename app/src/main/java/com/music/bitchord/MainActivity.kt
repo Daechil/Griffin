@@ -351,6 +351,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.ui.layout.onSizeChanged
 import com.music.bitchord.ui.player.LocalPlayerDock
 import com.music.bitchord.ui.player.PlayerDock
+import com.music.bitchord.ui.screens.ARTIST_TRACKS_PAGE_PREFIX
 import com.music.bitchord.ui.screens.DetailScreen
 import com.music.bitchord.ui.screens.sortedForDetail
 import com.music.bitchord.ui.screens.ExploreScreen
@@ -3343,9 +3344,9 @@ private fun BitChordApp(
                                     return
                                 }
                                 val source = QueueSource(
-                                    page.title,
+                                    if (page.browseId.startsWith(ARTIST_TRACKS_PAGE_PREFIX)) page.subtitle else page.title,
                                     PlaybackSourceType.BROWSE,
-                                    page.browseId,
+                                    page.browseId.removePrefix(ARTIST_TRACKS_PAGE_PREFIX),
                                 )
                                 val selected = songs.getOrNull(index)
                                 val pageKeys =
@@ -3391,6 +3392,7 @@ private fun BitChordApp(
                                     if (shelf != null) navigator.push(AppRoute.ArtistShelf(page.browseId, shelf))
                                     else navigator.pop()
                                 },
+                                onShowAllArtistSongs = viewModel::openArtistTracks,
                                 // Album/playlist playback hands the page snapshot to
                                 // the service, which then owns continuation loading.
                                 onSongClick = ::playDetailSongs,

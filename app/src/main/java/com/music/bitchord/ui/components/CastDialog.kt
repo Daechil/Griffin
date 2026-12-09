@@ -1,9 +1,11 @@
 package com.music.bitchord.ui.components
 
+import androidx.appcompat.view.ContextThemeWrapper
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -21,10 +23,12 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -36,12 +40,16 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.mediarouter.app.MediaRouteButton
+import com.google.android.gms.cast.framework.CastButtonFactory
 import com.music.bitchord.R
 import com.music.bitchord.playback.cast.CastController
 import com.music.bitchord.ui.haptics.Haptic
 import com.music.bitchord.ui.haptics.rememberHaptics
 import dev.chrisbanes.haze.HazeState
+import kotlinx.coroutines.delay
 
 /**
  * Where to send the music: the receivers on this network, opened from the
@@ -63,10 +71,17 @@ fun CastDialog(
     // Set by tapping a receiver, so the popup closes itself when that receiver
     // connects — but not when somebody opens it while already casting.
     var picked by remember { mutableStateOf(false) }
+    var scanAttempt by remember { mutableIntStateOf(0) }
+    var scanFinished by remember { mutableStateOf(false) }
 
-    DisposableEffect(cast.supported) {
+    DisposableEffect(cast.supported, scanAttempt) {
         val stop = CastController.discover(active = true)
         onDispose(stop)
+    }
+    LaunchedEffect(scanAttempt, cast.supported) {
+        scanFinished = false
+        delay(8_000)
+        scanFinished = true
     }
     LaunchedEffect(cast.connectedName, picked) {
         if (picked && cast.connectedName != null) onDismiss()
@@ -83,7 +98,46 @@ fun CastDialog(
         Column(Modifier.fillMaxWidth()) {
             PipelineRule(Modifier)
             if (cast.devices.isEmpty()) {
-                SearchingRow()
+                SearchingRow(scanFinished)
+                if (scanFinished) {
+                    TextButton(
+                        onClick = {
+                            haptics.play(Haptic.Select)
+                            scanAttempt++
+                        },
+                        modifier = Modifier.align(Alignment.CenterHorizontally),
+                    ) {
+                        Text(stringResource(R.string.cast_retry))
+                    }
+                    if (cast.supported) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 24.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center,
+                        ) {
+                            Text(
+                                text = stringResource(R.string.cast_system_picker),
+                                color = Color.White,
+                            )
+                            AndroidView(
+                                factory = { context ->
+                                    val themed = ContextThemeWrapper(
+                                        context,
+                                        androidx.appcompat.R.style.Theme_AppCompat_NoActionBar,
+                                    )
+                                    MediaRouteButton(themed).apply {
+                                        runCatching { CastButtonFactory.setUpMediaRouteButton(context, this) }
+                                        if (routeSelector.isEmpty) routeSelector = CastController.discoverySelector()
+                                        setAlwaysVisible(true)
+                                    }
+                                },
+                                modifier = Modifier.size(48.dp),
+                            )
+                        }
+                    }
+                }
             } else {
                 cast.devices.forEach { device ->
                     CastDeviceRow(
@@ -179,23 +233,25 @@ private fun CastDeviceRow(
     }
 }
 
-/** Shown until the first receiver turns up; it is also what an empty network looks like. */
+/** Shown while scanning for receivers, then switches to empty-network recovery controls. */
 @Composable
-private fun SearchingRow() {
+private fun SearchingRow(scanFinished: Boolean) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 24.dp, vertical = 22.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        CircularProgressIndicator(
-            modifier = Modifier.size(20.dp),
-            color = Color.White.copy(alpha = 0.7f),
-            strokeWidth = 2.dp,
-        )
-        Spacer(Modifier.height(12.dp))
+        if (!scanFinished) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(20.dp),
+                color = Color.White.copy(alpha = 0.7f),
+                strokeWidth = 2.dp,
+            )
+            Spacer(Modifier.height(12.dp))
+        }
         Text(
-            text = stringResource(R.string.cast_searching),
+            text = stringResource(if (scanFinished) R.string.cast_no_devices else R.string.cast_searching),
             style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp),
             color = Color.White,
         )
