@@ -67,6 +67,7 @@ fun SpotifyLibraryScreen(
 
     LaunchedEffect(cookie) {
         if (cookie.isBlank()) {
+            SpotifyLibrary.clearCache()
             playlists = emptyList()
             error = null
             return@LaunchedEffect

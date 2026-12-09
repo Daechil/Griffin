@@ -1,8 +1,6 @@
 package com.music.bitchord.ui.replay
 
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -43,6 +41,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -76,6 +75,7 @@ import com.music.bitchord.data.stats.ReplaySummary
 import com.music.bitchord.ui.player.MeshGradientBackground
 import com.music.bitchord.ui.player.MeshPalette
 import com.music.bitchord.ui.player.rememberArtworkColors
+import com.music.bitchord.ui.replay.year.computeStoryProgress
 import com.music.bitchord.ui.theme.AccentRed
 import kotlinx.coroutines.launch
 
@@ -186,16 +186,21 @@ fun ReplayStories(
     LaunchedEffect(current) { progress.snapTo(0f) }
     LaunchedEffect(current, held, paused) {
         if (held || paused) return@LaunchedEffect
-        // On the final slide: animate progress to 1f then close the replay.
+        // Resumed from where the hold left it rather than restarted, so letting
+        // go doesn't hand back a card that was nearly finished. Wall-clock, not
+        // an animation: the system animator scale (0x, 0.5x) must not touch it.
+        val startProgress = progress.value
+        val startNs = System.nanoTime()
+        while (progress.value < 1f) {
+            withFrameNanos { }
+            val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
+            progress.snapTo(computeStoryProgress(startProgress, elapsedMs, PAGE_MILLIS))
+        }
+        // On the final slide: close the replay.
         if (current == pages.lastIndex) {
-            progress.animateTo(1f, tween(PAGE_MILLIS.toInt(), easing = LinearEasing))
             scope.launch { onClose() }
             return@LaunchedEffect
         }
-        // Resumed from where the hold left it rather than restarted, so letting
-        // go doesn't hand back a card that was nearly finished.
-        val remaining = ((1f - progress.value) * PAGE_MILLIS).toInt().coerceAtLeast(0)
-        progress.animateTo(1f, tween(remaining, easing = LinearEasing))
         // Handed to [goTo] rather than scrolled from here, and that is the whole
         // fix for a card that stopped three-quarters of the way across on its
         // own but slid cleanly when tapped. This effect is keyed on the current

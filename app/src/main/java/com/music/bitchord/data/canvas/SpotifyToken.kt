@@ -88,6 +88,7 @@ object SpotifyToken {
         cachedClientId = null
         cachedClientToken = null
         clientTokenExpiresAtMs = 0L
+        com.music.bitchord.data.spotify.SpotifyLibrary.clearCache()
     }
 
     /**

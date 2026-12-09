@@ -245,7 +245,8 @@ object MusicVideoEngine {
                 load(id)
                 return
             }
-            noPicture += id
+            // A dropped connection, timeout or 5xx isn't a verdict on the video: asked again later.
+            if (!isTransientVideoError(error)) noPicture += id
             unload()
         }
     }
@@ -547,6 +548,25 @@ object MusicVideoEngine {
         StreamResolveException.Reason.AGE_RESTRICTED,
         StreamResolveException.Reason.NO_PLAYABLE_STREAM,
     )
+}
+
+/** Whether a playback failure is the network's, not the video's: worth asking again rather than giving up on. */
+@OptIn(UnstableApi::class)
+internal fun isTransientVideoError(error: PlaybackException): Boolean {
+    if (error.errorCode in setOf(
+            PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
+            PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT,
+            PlaybackException.ERROR_CODE_IO_UNSPECIFIED,
+            PlaybackException.ERROR_CODE_TIMEOUT,
+        )
+    ) return true
+    for (t in generateSequence<Throwable>(error) { it.cause }) {
+        if (t is HttpDataSource.InvalidResponseCodeException) {
+            return t.responseCode >= 500 || t.responseCode == 408 || t.responseCode == 429
+        }
+        if (t is HttpDataSource.HttpDataSourceException || t is java.io.IOException) return true
+    }
+    return false
 }
 
 /**

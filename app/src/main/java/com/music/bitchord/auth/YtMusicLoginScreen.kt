@@ -2,6 +2,7 @@ package com.music.bitchord.auth
 
 import android.annotation.SuppressLint
 import android.webkit.CookieManager
+import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.compose.foundation.layout.fillMaxSize
@@ -30,6 +31,42 @@ private const val LOGIN_URL =
     "&continue=https%3A%2F%2Fmusic.youtube.com%2F"
 
 private const val TAG = "BitChord"
+
+internal sealed interface YtLoginNavDecision {
+    data object Allow : YtLoginNavDecision
+    data class LoadFallback(val url: String) : YtLoginNavDecision
+    data object Block : YtLoginNavDecision
+}
+
+private val URL_ORIGIN = Regex("""^[a-zA-Z][a-zA-Z0-9+.-]*://[^/?#\\]*""")
+
+/** Parses the origin only: java.net.URI rejects `|`, `{` etc. that real login query strings carry. */
+internal fun schemeAndHost(raw: String): Pair<String?, String?> = runCatching {
+    val u = java.net.URI(URL_ORIGIN.find(raw)!!.value)
+    u.scheme.lowercase() to u.host?.lowercase()
+}.getOrDefault(null to null)
+
+/** Decoded `S.browser_fallback_url` of an `intent://` URL, only if it is an https URL with a host. */
+internal fun intentHttpsFallback(rawUrl: String?): String? {
+    if (rawUrl == null || !rawUrl.startsWith("intent://", ignoreCase = true)) return null
+    val extras = rawUrl.substringAfter("#Intent;", "")
+    val encoded = extras.split(";").firstOrNull { it.startsWith("S.browser_fallback_url=") }
+        ?.substringAfter("=") ?: return null
+    val decoded = runCatching { java.net.URLDecoder.decode(encoded, "UTF-8") }.getOrNull() ?: return null
+    val (scheme, host) = schemeAndHost(decoded)
+    return decoded.takeIf { scheme == "https" && !host.isNullOrEmpty() }
+}
+
+internal fun decideYtLoginNavigation(rawUrl: String?): YtLoginNavDecision {
+    if (rawUrl.isNullOrBlank()) return YtLoginNavDecision.Block
+    if (rawUrl == "about:blank") return YtLoginNavDecision.Allow
+    if (rawUrl.startsWith("intent://", ignoreCase = true)) {
+        return intentHttpsFallback(rawUrl)?.let { YtLoginNavDecision.LoadFallback(it) } ?: YtLoginNavDecision.Block
+    }
+    val (scheme, host) = schemeAndHost(rawUrl)
+    return if ((scheme == "http" || scheme == "https") && !host.isNullOrEmpty()) YtLoginNavDecision.Allow
+    else YtLoginNavDecision.Block
+}
 
 /**
  * In-app Google sign-in for YouTube Music, and the way to change which channel
@@ -104,6 +141,15 @@ fun YtMusicLoginScreen(
                 configureWebView(this)
 
                 webViewClient = object : WebViewClient() {
+                    override fun shouldOverrideUrlLoading(
+                        view: WebView,
+                        request: WebResourceRequest,
+                    ): Boolean = when (val d = decideYtLoginNavigation(request.url.toString())) {
+                        YtLoginNavDecision.Allow -> false
+                        is YtLoginNavDecision.LoadFallback -> { view.loadUrl(d.url); true }
+                        YtLoginNavDecision.Block -> true
+                    }
+
                     override fun onPageFinished(view: WebView?, url: String?) {
                         // Reaching the Music origin only enables confirmation.
                         // A multi-channel login can still be waiting for the

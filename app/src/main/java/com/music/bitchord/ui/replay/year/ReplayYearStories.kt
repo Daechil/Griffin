@@ -8,7 +8,6 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -57,6 +56,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -211,8 +211,14 @@ fun ReplayYearStories(
 
     LaunchedEffect(index, held, paused, hidden, ready) {
         if (!ready || held || paused || hidden) return@LaunchedEffect
-        val remaining = ((1f - progress) * PAGE_MS).toInt().coerceAtLeast(0)
-        animate(progress, 1f, animationSpec = tween(remaining, easing = LinearEasing)) { value, _ -> progress = value }
+        // Wall-clock, not an animation: the system animator scale (0x, 0.5x) must not stretch or freeze the card.
+        val startProgress = progress.coerceIn(0f, 1f)
+        val startNs = System.nanoTime()
+        while (progress < 1f) {
+            withFrameNanos { }
+            val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
+            progress = computeStoryProgress(startProgress, elapsedMs, PAGE_MS)
+        }
         // The last card waits out its time and then closes, as the Replay story does.
         if (index == slides.lastIndex) onClose() else goTo(index + 1)
     }
@@ -522,6 +528,18 @@ private fun writeMuted(context: Context, muted: Boolean) {
 
 /** How long a card holds before moving on. About the length of a chorus. */
 private const val PAGE_MS = 15_000f
+
+/** Story progress [elapsedMs] after resuming from [startProgress], clamped to 0..1. */
+internal fun computeStoryProgress(
+    startProgress: Float,
+    elapsedMs: Long,
+    pageDurationMs: Float,
+): Float {
+    if (pageDurationMs <= 0f) return 1f
+    val start = startProgress.coerceIn(0f, 1f)
+    val delta = elapsedMs.coerceAtLeast(0L).toFloat() / pageDurationMs
+    return (start + delta).coerceIn(0f, 1f)
+}
 
 /** The "building" screen shows at least this long, so it reads as a moment rather than a flicker… */
 private const val BUILD_MIN_MS = 1_200L

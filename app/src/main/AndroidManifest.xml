@@ -81,6 +81,10 @@
     <!-- KO: detect the previous package (com.music.bitchord.ko) so the migration notice can open it. -->
     <queries>
         <package android:name="com.music.bitchord.ko" />
+        <!-- Media3 isTrusted must see notification-listener controllers (widgets, Dynamic Island, OEM) on Android 11+. -->
+        <intent>
+            <action android:name="android.service.notification.NotificationListenerService" />
+        </intent>
     </queries>
 
     <!-- KO: largeHeap, for AutoMix. Its analysis decodes a whole track to the heap (about 80 MB

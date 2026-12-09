@@ -1,7 +1,6 @@
 package com.music.bitchord.auth
 
 import android.annotation.SuppressLint
-import android.net.Uri
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
@@ -32,16 +31,26 @@ private val SPOTIFY_COOKIE_URLS = listOf(
 )
 
 private val LOGIN_HOST_SUFFIXES = listOf(
-    "spotify.com", "scdn.co", "google.com", "gstatic.com", "facebook.com", "apple.com",
+    "spotify.com", "scdn.co", "google.com", "gstatic.com", "googleusercontent.com",
+    "facebook.com", "apple.com", "icloud.com", "recaptcha.net", "hcaptcha.com",
+    "challenges.cloudflare.com",
 )
 
-private fun hostMatches(uri: Uri?, suffixes: List<String>): Boolean {
-    if (uri?.scheme != "https") return false
-    val host = uri.host?.lowercase() ?: return false
-    return suffixes.any { host == it || host.endsWith(".$it") }
+internal fun isAllowedSpotifyLoginUrl(rawUrl: String?): Boolean {
+    val (scheme, host) = schemeAndHost(rawUrl ?: return false)
+    if (scheme != "https" || host == null) return false
+    return LOGIN_HOST_SUFFIXES.any { host == it || host.endsWith(".$it") }
 }
 
-private fun isLoginHost(uri: Uri?) = hostMatches(uri, LOGIN_HOST_SUFFIXES)
+internal fun spotifyIntentFallbackUrl(rawUrl: String?): String? =
+    intentHttpsFallback(rawUrl)?.takeIf(::isAllowedSpotifyLoginUrl)
+
+internal fun extractSpDcToken(cookieHeader: String?): String? =
+    cookieHeader?.split(";")
+        ?.map { it.trim() }
+        ?.firstOrNull { it.startsWith("sp_dc=") }
+        ?.substringAfter("=")
+        ?.takeIf { it.isNotBlank() }
 
 /**
  * Signs the login WebView out of Spotify. Disconnecting only forgot the
@@ -120,19 +129,35 @@ fun SpotifyLoginScreen(
                     override fun shouldOverrideUrlLoading(
                         view: WebView,
                         request: WebResourceRequest,
-                    ): Boolean = !isLoginHost(request.url)
+                    ): Boolean {
+                        // Captcha and other auth iframes must load.
+                        if (!request.isForMainFrame) return false
+                        val url = request.url.toString()
+                        if (url.startsWith("intent://", ignoreCase = true)) {
+                            spotifyIntentFallbackUrl(url)?.let(view::loadUrl)
+                            return true
+                        }
+                        return !isAllowedSpotifyLoginUrl(url)
+                    }
 
                     override fun onPageFinished(view: WebView, url: String?) {
                         canGoBack = view.canGoBack()
+                        tryCaptureToken(view, url)
+                    }
+
+                    // The web player routes client-side, where onPageFinished never fires.
+                    override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
+                        view?.let { tryCaptureToken(it, url) }
+                    }
+
+                    private fun tryCaptureToken(view: WebView, url: String?) {
                         if (sent || url?.startsWith("https://open.spotify.com") != true) return
-                        val raw = CookieManager.getInstance().getCookie("https://open.spotify.com") ?: return
-                        val token = raw.split(";")
-                            .map { it.trim() }
-                            .firstOrNull { it.startsWith("sp_dc=") }
-                            ?.substringAfter("=")
-                            ?.takeIf { it.isNotBlank() }
+                        val cookies = CookieManager.getInstance()
+                        val token = extractSpDcToken(cookies.getCookie("https://open.spotify.com"))
+                            ?: extractSpDcToken(cookies.getCookie("https://spotify.com"))
                             ?: return
                         sent = true
+                        cookies.flush()
                         // Hide before handing over, so the web player this
                         // landed on doesn't flash up as the overlay tears down.
                         view.visibility = View.GONE
