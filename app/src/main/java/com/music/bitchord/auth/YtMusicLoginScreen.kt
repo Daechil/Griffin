@@ -57,10 +57,11 @@ internal fun intentHttpsFallback(rawUrl: String?): String? {
     return decoded.takeIf { scheme == "https" && !host.isNullOrEmpty() }
 }
 
-internal fun decideYtLoginNavigation(rawUrl: String?): YtLoginNavDecision {
+internal fun decideYtLoginNavigation(rawUrl: String?, isForMainFrame: Boolean = true): YtLoginNavDecision {
     if (rawUrl.isNullOrBlank()) return YtLoginNavDecision.Block
     if (rawUrl == "about:blank") return YtLoginNavDecision.Allow
     if (rawUrl.startsWith("intent://", ignoreCase = true)) {
+        if (!isForMainFrame) return YtLoginNavDecision.Block
         return intentHttpsFallback(rawUrl)?.let { YtLoginNavDecision.LoadFallback(it) } ?: YtLoginNavDecision.Block
     }
     val (scheme, host) = schemeAndHost(rawUrl)
@@ -144,7 +145,7 @@ fun YtMusicLoginScreen(
                     override fun shouldOverrideUrlLoading(
                         view: WebView,
                         request: WebResourceRequest,
-                    ): Boolean = when (val d = decideYtLoginNavigation(request.url.toString())) {
+                    ): Boolean = when (val d = decideYtLoginNavigation(request.url.toString(), request.isForMainFrame)) {
                         YtLoginNavDecision.Allow -> false
                         is YtLoginNavDecision.LoadFallback -> { view.loadUrl(d.url); true }
                         YtLoginNavDecision.Block -> true

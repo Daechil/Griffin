@@ -243,7 +243,7 @@ public final class FfmpegAudioDecoder
   }
 
   @Nullable
-  private static byte[] getFlacExtraData(List<byte[]> initializationData) {
+  /* package */ static byte[] getFlacExtraData(List<byte[]> initializationData) {
     for (int i = 0; i < initializationData.size(); i++) {
       byte[] out = extractFlacStreamInfo(initializationData.get(i));
       if (out != null) {
@@ -254,7 +254,7 @@ public final class FfmpegAudioDecoder
   }
 
   @Nullable
-  private static byte[] extractFlacStreamInfo(byte[] data) {
+  /* package */ static byte[] extractFlacStreamInfo(byte[] data) {
     int offset = 0;
     if (arrayStartsWith(data, flacStreamMarker)) {
       offset = flacStreamMarker.length;

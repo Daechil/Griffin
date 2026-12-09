@@ -46,6 +46,18 @@ class LoginWebNavigationTest {
     }
 
     @Test
+    fun youtubeBlocksSubframeIntentFallback() {
+        assertEquals(
+            YtLoginNavDecision.Block,
+            decideYtLoginNavigation(intent("https%3A%2F%2Fmusic.youtube.com%2Fwatch%3Fv%3D1"), isForMainFrame = false),
+        )
+        assertEquals(
+            YtLoginNavDecision.Allow,
+            decideYtLoginNavigation("https://accounts.google.com/ServiceLogin", isForMainFrame = false),
+        )
+    }
+
+    @Test
     fun spDcTokenIsExtracted() {
         assertEquals("abc123%3D", extractSpDcToken("foo=bar; sp_dc=abc123%3D; sp_t=xyz"))
         listOf(null, "", "   ", "sp_dc=", "sp_dc=  ; sp_t=xyz", "sp_t=xyz")

@@ -1,5 +1,6 @@
 package com.music.bitchord.ui.player
 
+import androidx.media3.common.ParserException
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSpec
@@ -45,6 +46,17 @@ class MusicVideoErrorPolicyTest {
         assertFalse(isTransientVideoError(coded(PlaybackException.ERROR_CODE_DECODING_FAILED)))
         assertFalse(isTransientVideoError(http(404)))
         assertFalse(isTransientVideoError(http(403)))
+    }
+
+    @Test fun parserExceptionIsNotTransient() {
+        assertFalse(
+            isTransientVideoError(
+                coded(
+                    PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED,
+                    ParserException.createForMalformedContainer("bad", null),
+                ),
+            ),
+        )
     }
 
     @Test fun storyProgressIsWallClock() {

@@ -11115,15 +11115,20 @@ class PlaybackService : MediaLibraryService() {
  * MediaCodec renderer, so the DSP chain and the precision path see no
  * difference between the two.
  *
- * ALAC and AC-4 go to FFmpeg on every device, because MediaCodec is never
+ * ALAC, AC-4 and FLAC go to FFmpeg on every device, because MediaCodec is never
  * offered them ([withoutUnreliablePlatformDecoders]); the platform AC-4 decoders proved
  * unreliable, much as the ALAC ones below did. Samsung ships no ALAC codec, which is where FFmpeg
  * was proved; Qualcomm vendor images ship `c2.qti.alac.sw.decoder`, which
  * released itself on its first input buffer (realme RMX3842, Android 16) and
- * misreports position on the tracks it does play. A codec that fails mid-
- * playback is never retried on the next renderer — the track just falls to
+ * misreports position on the tracks it does play. AOSP's `c2.android.flac.decoder`
+ * can likewise lose sync mid-track (including on spurious frame splits) and emit
+ * permanent silence while the clock keeps advancing without raising an error,
+ * whereas FFmpeg skips malformed packets cleanly and recovers on the next frame.
+ * A codec that fails mid-playback is never retried on the next renderer — the track just falls to
  * YouTube — so the only fix is not to start there. Nothing is given up: the
- * vendor codec is software as well, and lossless decoders agree to the bit.
+ * vendor/platform codecs are software as well, and lossless decoders agree to the bit.
+ * The existing `PREFER_SOFTWARE` + [AudioOutputPolicy.isUnsafeFloatFlacDecoder] selector
+ * remains as the fallback if FFmpeg cannot decode FLAC on an unsupported build.
  *
  * Shared by the real players and the upgrade audition, which must be able to
  * decode whatever it is auditioning or it can never prove it — and with the
@@ -11155,29 +11160,37 @@ private open class FfmpegFallbackRenderersFactory(context: Context) : DefaultRen
 }
 
 /**
- * [selector] with no decoders for ALAC or AC-4, so `MediaCodecAudioRenderer`
+ * [selector] with no decoders for ALAC, AC-4 or FLAC, so `MediaCodecAudioRenderer`
  * reports them unsupported and the track selector hands them to FFmpeg —
  * unless this build's FFmpeg cannot decode one (an ABI it was not built for),
- * where a vendor codec is still better than none. Wraps rather than replaces,
- * so a subclass's own selector (the FLAC one) keeps working underneath.
+ * where a vendor/platform codec is still better than none. Wraps rather than replaces,
+ * so a subclass's own selector (including the FLAC `PREFER_SOFTWARE` + Samsung
+ * blacklist fallback) keeps working underneath.
  *
- * AC-4 joins ALAC for the same reason: the platform decoders that claim it
- * misbehave mid-track, and a codec that fails mid-playback is never retried
- * on the next renderer.
+ * AC-4 and FLAC join ALAC for the same reason: the platform decoders that claim
+ * them misbehave mid-track (silent hangs or stalled output), and a codec that
+ * fails mid-playback is never retried on the next renderer. Parameters accept
+ * lazy lambdas so checking [FfmpegLibrary.supportsFormat] stays off the main thread.
  */
-private fun withoutUnreliablePlatformDecoders(selector: MediaCodecSelector) =
-    MediaCodecSelector { mimeType, requiresSecureDecoder, requiresTunnelingDecoder ->
-        val ffmpegFirst = when (mimeType) {
-            MimeTypes.AUDIO_ALAC -> ffmpegDecodesAlac
-            MimeTypes.AUDIO_AC4 -> ffmpegDecodesAc4
-            else -> false
-        }
-        if (ffmpegFirst) {
-            emptyList()
-        } else {
-            selector.getDecoderInfos(mimeType, requiresSecureDecoder, requiresTunnelingDecoder)
-        }
+@androidx.annotation.OptIn(UnstableApi::class)
+internal fun withoutUnreliablePlatformDecoders(
+    selector: MediaCodecSelector,
+    alacSupported: () -> Boolean = { ffmpegDecodesAlac },
+    ac4Supported: () -> Boolean = { ffmpegDecodesAc4 },
+    flacSupported: () -> Boolean = { ffmpegDecodesFlac },
+) = MediaCodecSelector { mimeType, requiresSecureDecoder, requiresTunnelingDecoder ->
+    val ffmpegFirst = when (mimeType) {
+        MimeTypes.AUDIO_ALAC -> alacSupported()
+        MimeTypes.AUDIO_AC4 -> ac4Supported()
+        MimeTypes.AUDIO_FLAC -> flacSupported()
+        else -> false
     }
+    if (ffmpegFirst) {
+        emptyList()
+    } else {
+        selector.getDecoderInfos(mimeType, requiresSecureDecoder, requiresTunnelingDecoder)
+    }
+}
 
 /**
  * Asked once per process, and only when such a track is first looked at: the
@@ -11186,6 +11199,7 @@ private fun withoutUnreliablePlatformDecoders(selector: MediaCodecSelector) =
  */
 private val ffmpegDecodesAlac by lazy { FfmpegLibrary.supportsFormat(MimeTypes.AUDIO_ALAC) }
 private val ffmpegDecodesAc4 by lazy { FfmpegLibrary.supportsFormat(MimeTypes.AUDIO_AC4) }
+private val ffmpegDecodesFlac by lazy { FfmpegLibrary.supportsFormat(MimeTypes.AUDIO_FLAC) }
 
 /**
  * Every lyric setting the service's lyrics depend on, emitting once per real

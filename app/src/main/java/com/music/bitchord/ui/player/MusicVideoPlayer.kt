@@ -23,6 +23,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.ParserException
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
@@ -561,6 +562,7 @@ internal fun isTransientVideoError(error: PlaybackException): Boolean {
         )
     ) return true
     for (t in generateSequence<Throwable>(error) { it.cause }) {
+        if (t is ParserException) return false
         if (t is HttpDataSource.InvalidResponseCodeException) {
             return t.responseCode >= 500 || t.responseCode == 408 || t.responseCode == 429
         }
