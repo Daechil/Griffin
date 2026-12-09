@@ -272,7 +272,8 @@ android {
             isShrinkResources = true
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
-                "proguard-rules.pro"
+                "proguard-rules.pro",
+                "proguard-griffin.pro"
             )
             // Falls back to the debug key when no release keystore is present,
             // so a fork without the signing secrets still produces an

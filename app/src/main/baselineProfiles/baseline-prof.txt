@@ -1,0 +1,27 @@
+# Griffin-only baseline profile additions (kept separate from upstream
+# app/src/main/baseline-prof.txt to avoid merge conflicts).
+# Covers core runtime libraries verified not to bundle their own baseline-prof.txt:
+# Media3 1.11.0 playback/session/extractor, OkHttp/Okio, Ktor client,
+# kotlinx.serialization JSON, and Haze Materials.
+
+# Media3 playback, audio pipeline, session, extractors, and OkHttp datasource
+HPLandroidx/media3/exoplayer/**->**(**)**
+HPLandroidx/media3/session/**->**(**)**
+HPLandroidx/media3/extractor/**->**(**)**
+HPLandroidx/media3/common/**->**(**)**
+HPLandroidx/media3/datasource/**->**(**)**
+Landroidx/media3/exoplayer/**;
+Landroidx/media3/session/**;
+Landroidx/media3/common/**;
+
+# Networking and serialization hot paths (Coil, Media3, Innertube, lossless APIs)
+HPLokhttp3/**->**(**)**
+HPLokio/**->**(**)**
+HPLio/ktor/client/**->**(**)**
+HPLkotlinx/serialization/json/**->**(**)**
+Lokhttp3/**;
+Lokio/**;
+
+# Haze Materials (haze-release.aar ships a profile; haze-materials-release.aar does not)
+HPLdev/chrisbanes/haze/materials/**->**(**)**
+Ldev/chrisbanes/haze/materials/**;

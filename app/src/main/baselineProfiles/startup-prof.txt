@@ -1,0 +1,81 @@
+# Griffin cold-start profile for R8 DEX layout optimization (primary classes.dex).
+# Concrete class and lifecycle method descriptors only: AGP passes startup-prof.txt
+# directly to R8 without wildcard expansion.
+
+# Application & Activity entry
+Lcom/music/bitchord/BitChordApplication;
+HSPLcom/music/bitchord/BitChordApplication;->onCreate()V
+Lcom/music/bitchord/MainActivity;
+HSPLcom/music/bitchord/MainActivity;->onCreate(Landroid/os/Bundle;)V
+Lcom/music/bitchord/MainActivityKt;
+Lcom/music/bitchord/AppIcon;
+
+# Early host wiring & startup view model
+Lcom/music/bitchord/ui/MainViewModel;
+Lcom/music/bitchord/ui/MainViewModelKt;
+Lcom/music/bitchord/ui/AndroidAppUiHost;
+Lcom/music/bitchord/ui/AppUi;
+Lcom/music/bitchord/ui/AppUiHost;
+Lcom/music/bitchord/ui/AppUiKt;
+Lcom/music/bitchord/ui/player/AndroidPlayerHost;
+Lcom/music/bitchord/ui/player/AndroidPlayerHostKt;
+Lcom/music/bitchord/ui/player/PlayerPlatform;
+Lcom/music/bitchord/ui/player/PlayerPlatformUi_androidKt;
+
+# Initial theme, navigation shell, tab bar, home screen & display refresh rate
+Lcom/music/bitchord/ui/theme/ThemeKt;
+Lcom/music/bitchord/ui/theme/ArtworkKeyColors;
+Lcom/music/bitchord/ui/theme/ArtworkPalette;
+Lcom/music/bitchord/ui/theme/ArtworkPaletteKt;
+Lcom/music/bitchord/ui/theme/Seed;
+Lcom/music/bitchord/ui/theme/ScreenOrientation;
+Lcom/music/bitchord/ui/theme/ScreenOrientation_androidKt;
+Lcom/music/bitchord/ui/theme/ActivityOrientation;
+Lcom/music/bitchord/ui/theme/NoOrientation;
+Lcom/music/bitchord/ui/theme/StatusBarIcons_androidKt;
+Lcom/music/bitchord/ui/navigation/AppNavigator;
+Lcom/music/bitchord/ui/navigation/AppDestination;
+Lcom/music/bitchord/ui/navigation/AppDestination$Tab;
+Lcom/music/bitchord/ui/navigation/AppDestination$Route;
+Lcom/music/bitchord/ui/navigation/AppRoute;
+Lcom/music/bitchord/ui/navigation/RouteEntry;
+Lcom/music/bitchord/ui/components/floatingtabbar/FloatingTabBarKt;
+Lcom/music/bitchord/ui/components/floatingtabbar/FloatingTabBarColors;
+Lcom/music/bitchord/ui/components/floatingtabbar/FloatingTabBarDefaults;
+Lcom/music/bitchord/ui/components/floatingtabbar/FloatingTabBarElevations;
+Lcom/music/bitchord/ui/components/floatingtabbar/FloatingTabBarInlineBehavior;
+Lcom/music/bitchord/ui/components/floatingtabbar/FloatingTabBarScope;
+Lcom/music/bitchord/ui/components/floatingtabbar/FloatingTabBarScopeImpl;
+Lcom/music/bitchord/ui/components/floatingtabbar/FloatingTabBarScrollConnection;
+Lcom/music/bitchord/ui/components/floatingtabbar/FloatingTabBarShapes;
+Lcom/music/bitchord/ui/components/floatingtabbar/FloatingTabBarSizes;
+Lcom/music/bitchord/ui/components/floatingtabbar/FloatingTabBarTab;
+Lcom/music/bitchord/ui/components/floatingtabbar/GlassPillMotion;
+Lcom/music/bitchord/ui/components/floatingtabbar/GlassSelectionPillKt;
+Lcom/music/bitchord/ui/components/floatingtabbar/PillSquashModel;
+Lcom/music/bitchord/ui/components/floatingtabbar/SelectionPillBackdrop;
+Lcom/music/bitchord/ui/performance/DisplayRefreshRatesKt;
+Lcom/music/bitchord/ui/screens/HomeScreenKt;
+
+# Early crash hook, settings, auth & playback state restore
+Lcom/music/bitchord/data/CrashRecord;
+Lcom/music/bitchord/data/innertube/AndroidStreamHooks;
+Lcom/music/bitchord/data/settings/AppSettings;
+Lcom/music/bitchord/data/settings/AppSettingsKt;
+Lcom/music/bitchord/auth/AuthStore;
+Lcom/music/bitchord/auth/AccountSessionsKt;
+Lcom/music/bitchord/auth/EncryptedPrefs;
+Lcom/music/bitchord/auth/SignedIn;
+Lcom/music/bitchord/playback/LastPlayed;
+Lcom/music/bitchord/playback/AudioCache;
+Lcom/music/bitchord/playback/AudioCacheKt;
+Lcom/music/bitchord/playback/BoundedContextPersistence;
+Lcom/music/bitchord/playback/PlayerConnectionKt;
+
+# Core startup libraries
+Landroidx/profileinstaller/ProfileInstallerInitializer;
+HSPLandroidx/profileinstaller/ProfileInstallerInitializer;->create(Landroid/content/Context;)Ljava/lang/Object;
+Lcoil3/SingletonImageLoader;
+Lcoil3/SingletonImageLoader$Factory;
+Lokhttp3/OkHttpClient;
+Lokhttp3/OkHttpClient$Builder;
