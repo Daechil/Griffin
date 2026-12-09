@@ -255,6 +255,7 @@ internal fun fallbackFor(focus: SettingsFocus): SettingsFocus? = when (focus) {
 /** What to say when [fallbackFor] was used instead. */
 internal fun missingNoticeFor(focus: SettingsFocus): Int? = when (focus) {
     SettingsFocus.QUEUE_TIDY_AUTO -> R.string.guide_queue_tidy_needs_claude
+    SettingsFocus.LYRICS_SOURCES -> R.string.guide_lyrics_sources_needs_synced
     else -> null
 }
 
@@ -434,9 +435,9 @@ private fun WelcomeGuideWindow(
     KoWindowShell(
         title = stringResource(R.string.guide_title),
         // Back is "skip": the guide is never in the way of the app.
+        // ClaudeKeyGuideWindow is a Dialog of its own and takes Back before this shell sees it.
         onBack = {
             when {
-                showKeyGuide -> showKeyGuide = false
                 showNoClaudeWarning -> showNoClaudeWarning = false
                 else -> onFinish(!last)
             }

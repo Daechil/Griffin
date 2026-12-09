@@ -2,7 +2,9 @@ package com.music.bitchord
 
 import com.music.bitchord.data.lyrics.OriginalNames
 import com.music.bitchord.data.model.Song
+import com.music.bitchord.data.sources.LosslessSource
 import com.music.bitchord.data.sources.MusicSource
+import com.music.bitchord.data.sources.SourceConfig
 import com.music.bitchord.data.sources.SourceHealth
 import com.music.bitchord.data.sources.SourceKind
 import com.music.bitchord.data.sources.SourceResolver
@@ -10,6 +12,7 @@ import com.music.bitchord.data.sources.SourceStream
 import com.music.bitchord.data.sources.StreamFormat
 import com.music.bitchord.data.sources.StreamRequest
 import com.music.bitchord.data.sources.TrackMatcher
+import com.music.bitchord.data.sources.lossless.LosslessProvider
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -23,11 +26,13 @@ class SourceResolverFallbackTest {
 
     private val original = SourceResolver.otherNames
     private var namesAsked = 0
+    private var claudeAllowed: Boolean? = null
 
     @Before
     fun stubNames() {
-        SourceResolver.otherNames = { _, onCandidate ->
+        SourceResolver.otherNames = { _, allowClaude, onCandidate ->
             namesAsked++
+            claudeAllowed = allowClaude
             onCandidate(OriginalNames.Name("Through the Night", "IU"))
         }
     }
@@ -69,14 +74,42 @@ class SourceResolverFallbackTest {
     private fun row(artist: String, length: String) =
         Song(videoId = "1", title = "Through the Night", artist = artist, thumbnailUrl = null, durationText = length)
 
-    private fun ask(source: MusicSource, strict: Boolean = true): SourceStream? = runBlocking {
+    private fun ask(
+        source: MusicSource,
+        strict: Boolean = true,
+        asked: TrackMatcher.Target = target,
+        allowClaude: Boolean = true,
+    ): SourceStream? = runBlocking {
         SourceResolver.bestAcross(
             listOf(source),
-            target,
+            asked,
             StreamRequest.Lossless,
             strictLength = strict,
             requireSharedArtist = strict,
+            allowClaude = allowClaude,
         )?.second
+    }
+
+    @Test
+    fun `a live-playback lookup tells the name walk to leave Claude out`() {
+        assertNotNull(ask(Catalogue(row("IU", "4:13")), allowClaude = false))
+        assertEquals(false, claudeAllowed)
+        assertNotNull(ask(Catalogue(row("IU", "4:13"))))
+        assertEquals(true, claudeAllowed)
+    }
+
+    @Test
+    fun `without a length the renamed row has to share the artist`() {
+        val untimed = target.copy(durationSec = null)
+        assertNull(ask(Catalogue(row("", "4:13")), strict = false, asked = untimed))
+        assertNotNull(ask(Catalogue(row("IU", "4:13")), strict = false, asked = untimed))
+    }
+
+    @Test
+    fun `an unverified Tidal is not asked under another name`() {
+        LosslessProvider.Tidal.session.forget()
+        assertNull(ask(LosslessSource(SourceConfig(kind = SourceKind.TIDAL))))
+        assertEquals(0, namesAsked)
     }
 
     @Test

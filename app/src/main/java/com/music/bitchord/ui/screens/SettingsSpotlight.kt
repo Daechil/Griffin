@@ -20,13 +20,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -34,15 +36,18 @@ import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.music.bitchord.ui.components.KoNotice
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.PI
 import kotlin.math.floor
 import kotlin.math.roundToInt
 import kotlin.math.sin
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.filterNotNull
 
 /**
  * KO: a setting the guide's "take me there" points at. The settings page it opens
@@ -141,32 +146,46 @@ internal fun Modifier.settingsSpotlight(target: SettingsFocus?): Modifier {
     val primary = MaterialTheme.colorScheme.primary
     DisposableEffect(host, target) { onDispose { host.forget(target) } }
     return onGloballyPositioned { host.anchor(target, it) }
-        .drawWithContent {
-            drawContent()
-            // Read in draw only, so the shimmer redraws without recomposing the page.
-            if (host.activeTarget != target) return@drawWithContent
-            val progress = host.shimmerProgress
-            val phase = progress - floor(progress)
-            val pulse = sin(PI.toFloat() * phase)
-            if (pulse <= 0f) return@drawWithContent
-            drawRect(primary.copy(alpha = 0.15f * pulse))
+        .drawWithCache {
+            // Built once per size; the draw below only reads the shimmer state.
+            val strokeWidth = 1.5.dp.toPx()
+            val strokeStyle = Stroke(strokeWidth)
+            val cornerRadius = CornerRadius(14.dp.toPx()) // GroupShape's corners
+            val sheenTint = lerp(primary, Color.White, 0.5f)
             val band = size.width * 0.35f
-            val sweep = -band + (size.width + 2 * band) * phase
-            drawRect(
-                Brush.linearGradient(
-                    listOf(Color.Transparent, lerp(primary, Color.White, 0.5f).copy(alpha = 0.3f * pulse), Color.Transparent),
-                    start = Offset(sweep - band, 0f),
-                    end = Offset(sweep + band, size.height),
-                ),
+            val sheenBrush = Brush.linearGradient(
+                listOf(Color.Transparent, sheenTint, Color.Transparent),
+                start = Offset.Zero,
+                end = Offset(band * 2f, size.height),
             )
-            val stroke = 1.5.dp.toPx()
-            drawRoundRect(
-                color = primary.copy(alpha = 0.35f * pulse),
-                topLeft = Offset(stroke / 2, stroke / 2),
-                size = Size(size.width - stroke, size.height - stroke),
-                cornerRadius = CornerRadius(12.dp.toPx()),
-                style = Stroke(stroke),
-            )
+            onDrawWithContent {
+                drawContent()
+                // Read in draw only, so the shimmer redraws without recomposing the page.
+                if (host.activeTarget != target) return@onDrawWithContent
+                val progress = host.shimmerProgress
+                val phase = progress - floor(progress)
+                val pulse = sin(PI.toFloat() * phase)
+                if (pulse <= 0f) return@onDrawWithContent
+                drawRect(primary, alpha = 0.15f * pulse)
+                clipRect {
+                    translate(left = -band + (size.width + 2f * band) * phase) {
+                        drawRect(
+                            brush = sheenBrush,
+                            topLeft = Offset.Zero,
+                            size = Size(band * 2f, size.height),
+                            alpha = 0.3f * pulse,
+                        )
+                    }
+                }
+                drawRoundRect(
+                    color = primary,
+                    alpha = 0.35f * pulse,
+                    topLeft = Offset(strokeWidth / 2f, strokeWidth / 2f),
+                    size = Size(size.width - strokeWidth, size.height - strokeWidth),
+                    cornerRadius = cornerRadius,
+                    style = strokeStyle,
+                )
+            }
         }
 }
 
@@ -183,49 +202,60 @@ internal fun SettingsSpotlightEffect(
     contentPadding: PaddingValues,
     jumpTargets: SettingsJumpTargets?,
 ) {
-    val pending by SettingsSpotlight.pending.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val density = LocalDensity.current
-    LaunchedEffect(pending?.id, host.category) {
-        val req = pending ?: return@LaunchedEffect
-        if (req.target.category != host.category) return@LaunchedEffect
-        // Wait for the rows to be laid out; a row shown only on a condition may come a frame late,
-        // so the fallback is settled for only after a few frames without the row itself.
-        var resolved: Pair<SettingsFocus, Boolean>? = null
-        for (frame in 0 until 45) {
-            withFrameNanos {}
-            if (host.viewport?.isAttached != true) continue
-            val found = SettingsSpotlight.resolveTarget(req, host.availableKeys()) ?: continue
-            resolved = found
-            if (!found.second || frame >= 3) break
-        }
-        val (target, usedFallback) = resolved ?: return@LaunchedEffect
-        if (!SettingsSpotlight.consume(req.id)) return@LaunchedEffect
-        if (usedFallback && req.missingNoticeRes != null) KoNotice.show(context.getString(req.missingNoticeRes))
-        // Let the page's slide-in settle first.
-        delay(220L)
-        val viewport = host.viewport?.takeIf { it.isAttached } ?: return@LaunchedEffect
-        val (top, height) = host.bounds(target) ?: return@LaunchedEffect
-        // The chip row pins under the bar once scrolled past; keep the row clear of it.
-        val pinnedChips = jumpTargets?.takeIf { it.names.size >= 2 }?.inPageRow?.takeIf { it.isAttached }?.size?.height ?: 0
-        val delta = with(density) {
-            SettingsSpotlight.computeScrollDelta(
-                itemTopY = top,
-                itemHeight = height,
-                viewportTopY = viewport.positionInRoot().y,
-                viewportHeight = viewport.size.height.toFloat(),
-                topInsetPx = contentPadding.calculateTopPadding().toPx() + pinnedChips + 8.dp.toPx(),
-                bottomInsetPx = contentPadding.calculateBottomPadding().toPx(),
-            )
-        }
-        val targetScroll = (scrollState.value + delta).roundToInt().coerceIn(0, scrollState.maxValue)
-        scrollState.animateScrollTo(targetScroll, tween(420, easing = FastOutSlowInEasing))
-        host.activeTarget = target
-        try {
-            Animatable(0f).animateTo(2f, tween(1600, easing = LinearEasing)) { host.shimmerProgress = value }
-        } finally {
-            host.activeTarget = null
-            host.shimmerProgress = 0f
+    // Keyed on the page only: consume() clears pending, and keying on it would cancel this very run.
+    LaunchedEffect(host.category) {
+        SettingsSpotlight.pending.filterNotNull().collect { req ->
+            if (req.target.category != host.category) return@collect
+            // Wait for the rows to be laid out; a row shown only on a condition may come a frame late,
+            // so the fallback is settled for only after a few frames without the row itself.
+            var resolved: Pair<SettingsFocus, Boolean>? = null
+            for (frame in 0 until 45) {
+                withFrameNanos {}
+                if (host.viewport?.isAttached != true) continue
+                val found = SettingsSpotlight.resolveTarget(req, host.availableKeys()) ?: continue
+                resolved = found
+                if (!found.second || frame >= 3) break
+            }
+            if (resolved == null) {
+                // Not on this page: drop it, or a later visit would shimmer out of nowhere.
+                SettingsSpotlight.consume(req.id)
+                return@collect
+            }
+            val (target, usedFallback) = resolved
+            if (!SettingsSpotlight.consume(req.id)) return@collect
+            if (usedFallback && req.missingNoticeRes != null) KoNotice.show(context.getString(req.missingNoticeRes))
+            // Let the page's slide-in settle first.
+            delay(220L)
+            val viewport = host.viewport?.takeIf { it.isAttached } ?: return@collect
+            val (top, height) = host.bounds(target) ?: return@collect
+            // The chip row pins under the bar once scrolled past; keep the row clear of it.
+            val pinnedChips = jumpTargets?.takeIf { it.names.size >= 2 }?.inPageRow?.takeIf { it.isAttached }?.size?.height ?: 0
+            val delta = with(density) {
+                SettingsSpotlight.computeScrollDelta(
+                    itemTopY = top,
+                    itemHeight = height,
+                    viewportTopY = viewport.positionInRoot().y,
+                    viewportHeight = viewport.size.height.toFloat(),
+                    topInsetPx = contentPadding.calculateTopPadding().toPx() + pinnedChips + 8.dp.toPx(),
+                    bottomInsetPx = contentPadding.calculateBottomPadding().toPx(),
+                )
+            }
+            val targetScroll = (scrollState.value + delta).roundToInt().coerceIn(0, scrollState.maxValue)
+            try {
+                scrollState.animateScrollTo(targetScroll, tween(420, easing = FastOutSlowInEasing))
+            } catch (_: CancellationException) {
+                // A user's drag takes the scroll over; still shimmer. Leaving the page rethrows here.
+                currentCoroutineContext().ensureActive()
+            }
+            host.activeTarget = target
+            try {
+                Animatable(0f).animateTo(2f, tween(1600, easing = LinearEasing)) { host.shimmerProgress = value }
+            } finally {
+                host.activeTarget = null
+                host.shimmerProgress = 0f
+            }
         }
     }
 }

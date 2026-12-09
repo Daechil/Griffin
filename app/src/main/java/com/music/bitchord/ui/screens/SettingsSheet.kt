@@ -3650,7 +3650,8 @@ private inline fun SearchableSettingsGroup(
         header = header.takeUnless { inPageHeader },
         footer = footer,
         topSpacing = if (inPageHeader) 0.dp else topSpacing,
-        cardModifier = Modifier.settingsSpotlight(groupFocus),
+        // Passed down, not applied here: this body is inlined at every group on the page.
+        focus = groupFocus,
     ) {
         scope.entries.forEachIndexed { index, entry ->
             when {
@@ -3691,8 +3692,8 @@ internal fun SettingsGroup(
     footer: String? = null,
     /** Room above the card, where there is no [header] to provide it. */
     topSpacing: Dp = 26.dp,
-    /** KO: on the card under [GroupShape], for a [SettingsSpotlight] shimmer that keeps its corners. */
-    cardModifier: Modifier = Modifier,
+    /** KO: the card as a [SettingsSpotlight] target, drawn under [GroupShape] so the shimmer keeps its corners. */
+    focus: SettingsFocus? = null,
     content: @Composable () -> Unit,
 ) {
     if (header != null) {
@@ -3715,7 +3716,7 @@ internal fun SettingsGroup(
             .fillMaxWidth()
             .padding(horizontal = GROUP_INSET)
             .clip(GroupShape)
-            .then(cardModifier)
+            .then(Modifier.settingsSpotlight(focus))
             .background(MaterialTheme.colorScheme.surfaceVariant),
     ) {
         content()

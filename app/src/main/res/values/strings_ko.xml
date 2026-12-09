@@ -860,6 +860,7 @@ Adding: %4$s
     <string name="guide_check_claude">AI translation (Claude, optional)</string>
     <string name="guide_check_outside">Floating or Bluetooth lyrics (optional)</string>
     <string name="guide_queue_tidy_needs_claude">Add a Claude API key and Automatic Up Next tidying will appear here</string>
+    <string name="guide_lyrics_sources_needs_synced">Turn off Hide Lyrics Preview and Lyrics sources will appear here</string>
     <string name="guide_check_spotify">Spotify account (optional)</string>
     <string name="guide_check_done">Done</string>
     <string name="guide_check_todo">Not set up</string>

@@ -1,5 +1,6 @@
 package com.music.bitchord.ui.components
 
+import com.music.bitchord.R
 import com.music.bitchord.data.settings.encodeGuideTips
 import com.music.bitchord.data.settings.parseGuideTips
 import com.music.bitchord.ui.navigation.AppRoute
@@ -231,6 +232,27 @@ class WelcomeGuideTest {
         assertEquals(SettingsFocus.QUEUE_GROUP, fallbackFor(SettingsFocus.QUEUE_TIDY_AUTO))
         assertEquals(SettingsFocus.LYRICS_DISPLAY_GROUP, fallbackFor(SettingsFocus.LYRICS_SOURCES))
         for (focus in SettingsFocus.entries) fallbackFor(focus)?.let { assertEquals(focus.category, it.category) }
+    }
+
+    @Test
+    fun `a lyrics sources fallback says how to bring the row back, in the screens' words`() {
+        assertEquals(R.string.guide_lyrics_sources_needs_synced, missingNoticeFor(SettingsFocus.LYRICS_SOURCES))
+        val banned = Regex("lossless|tidal|qobuz|flac|hi-res|무손실|하이레스|AppRoute\\.Sources", RegexOption.IGNORE_CASE)
+        val formal = Regex("합니다|습니다|습니까|하십시오")
+        val res = File(".").canonicalFile.let { if (File(it, "app/src/main/res").exists()) File(it, "app/src/main/res") else File(it, "src/main/res") }
+        for (locale in listOf("values", "values-ko")) {
+            val strings = strings(locale)
+            val text = strings.getValue("guide_lyrics_sources_needs_synced")
+            for (label in listOf("hide_lyrics_preview", "lyrics_sources")) {
+                assertTrue("$locale \"$text\" should name ${strings.getValue(label)}", text.contains(strings.getValue(label)))
+            }
+            assertFalse("$locale: $text", banned.containsMatchIn(text) || formal.containsMatchIn(text))
+            val raw = File(res, "$locale/strings_ko.xml").readText()
+            assertTrue("$locale/strings_ko.xml keeps CRLF", raw.contains("\r\n") && !raw.replace("\r\n", "").contains("\n"))
+            val line = raw.lines().single { "\"guide_lyrics_sources_needs_synced\"" in it }
+            // A bare apostrophe breaks aapt; each one is escaped.
+            assertFalse(line, Regex("(?<!\\\\)'").containsMatchIn(line))
+        }
     }
 
     @Test

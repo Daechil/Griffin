@@ -3,6 +3,7 @@ package com.music.bitchord.ui.components
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.widget.Toast
 import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Column
 import androidx.compose.runtime.Composable
@@ -17,10 +18,10 @@ internal object ClaudeKeyGuide {
 
     class Step(
         val stepNumber: Int,
-        @StringRes val titleRes: Int,
-        @StringRes val bodyRes: Int,
+        @param:StringRes val titleRes: Int,
+        @param:StringRes val bodyRes: Int,
         val actionUrl: String? = null,
-        @StringRes val actionLabelRes: Int? = null,
+        @param:StringRes val actionLabelRes: Int? = null,
     )
 
     val steps = listOf(
@@ -38,7 +39,8 @@ internal object ClaudeKeyGuide {
                 Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             )
         }.onFailure {
-            KoNotice.show(context.getString(R.string.claude_key_guide_browser_error))
+            // A Toast, not KoNotice: the notice would sit behind this Dialog.
+            Toast.makeText(context, context.getString(R.string.claude_key_guide_browser_error), Toast.LENGTH_LONG).show()
         }
     }
 }

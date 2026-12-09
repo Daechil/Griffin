@@ -224,7 +224,7 @@ object SourceResolver {
         if (!picked && request is StreamRequest.Lossless && pinned?.kind?.canServeLossless != true) {
             for (source in rankedAbove(configId, active)) {
                 if (!source.kind.canServeLossless) continue
-                val upgraded = matchAndStream(source, target, request) ?: continue
+                val upgraded = matchAndStream(source, target, request, allowClaude = false) ?: continue
                 // Only a genuinely lossless answer is an upgrade. A source that
                 // *can* serve lossless but settled for a transcode of this
                 // particular track has not beaten the pinned source at anything
@@ -260,7 +260,7 @@ object SourceResolver {
         val fallbacks = active.filterNot {
             it.configId == configId || (pickedMix != null && it.kind == SourceKind.YOUTUBE)
         }
-        val (fallbackSource, stream) = bestAcross(fallbacks, target, request) ?: return null
+        val (fallbackSource, stream) = bestAcross(fallbacks, target, request, allowClaude = false) ?: return null
         TrackLog.d(TAG, "fallback: '${target.title}' served by ${fallbackSource.displayName}")
         return stream
     }
@@ -296,7 +296,7 @@ object SourceResolver {
         val active = SourceRegistry.activeForPlayback()
         val youtube = active.firstOrNull { it.kind == SourceKind.YOUTUBE } ?: return null
         val request = requestForNow()
-        val (source, stream) = bestAcross(rankedAbove(youtube.configId, active), target, request)
+        val (source, stream) = bestAcross(rankedAbove(youtube.configId, active), target, request, allowClaude = false)
             ?: return null
         // Says what was found, not what the caller will do with it. This
         // line used to read "substituted" unconditionally, including for
@@ -386,6 +386,7 @@ object SourceResolver {
                 driftSec = upgradeSlackSec(),
                 lengthLater = length?.let { pending -> { pending.await() } },
                 checkFileLength = true,
+                allowClaude = false,
             )
         } finally {
             length?.cancel()
@@ -1025,6 +1026,8 @@ object SourceResolver {
         checkFileLength: Boolean = false,
         refine: suspend (MusicSource, SourceStream) -> SourceStream? = { _, stream -> stream },
         timeoutMs: Long? = null,
+        /** False on a live-playback path: Claude's name answer can take a minute and a half. */
+        allowClaude: Boolean = true,
         accept: (MusicSource, SourceStream) -> Boolean = { _, _ -> true },
     ): Pair<MusicSource, SourceStream>? = coroutineScope {
         val until = timeoutMs?.let { System.nanoTime() + it * 1_000_000 }
@@ -1042,6 +1045,7 @@ object SourceResolver {
                         driftSec,
                         lengthLater,
                         checkFileLength,
+                        allowClaude,
                     )?.let { refine(source, it) }
                 }
             }
@@ -1121,7 +1125,10 @@ object SourceResolver {
      *
      * A catalogue that answered and had nothing is asked again under the song's
      * other-language names — see [OriginalNames.forCrossCatalogue]. Those
-     * retries are always length-checked when a runtime is known.
+     * retries are always length-checked when a runtime is known, and without
+     * one must share an artist. [allowClaude] false keeps them to the free
+     * lookups, for a listener waiting on the first note. An unverified
+     * Tidal/Qobuz is not asked again under other names.
      */
     private suspend fun matchAndStream(
         source: MusicSource,
@@ -1133,16 +1140,22 @@ object SourceResolver {
         driftSec: Int = UPGRADE_DRIFT_SEC,
         lengthLater: (suspend () -> Int?)? = null,
         checkFileLength: Boolean = false,
+        allowClaude: Boolean = true,
     ): SourceStream? {
         // Kept across attempts: a runtime looked up for the first one holds for the rest.
         var matchOn = target
-        suspend fun attemptAs(asked: TrackMatcher.Target, strict: Boolean, drift: Int): Attempt = matchTarget(
+        suspend fun attemptAs(
+            asked: TrackMatcher.Target,
+            strict: Boolean,
+            drift: Int,
+            sharedArtist: Boolean = requireSharedArtist,
+        ): Attempt = matchTarget(
             source,
             asked,
             request,
             waitForAll,
             strict,
-            requireSharedArtist,
+            sharedArtist,
             drift,
             lengthLater?.let { later -> suspend { later().also { matchOn = matchOn.copy(durationSec = it) } } },
             checkFileLength,
@@ -1155,12 +1168,16 @@ object SourceResolver {
         }
         // YouTube files the track under the names it was queued with.
         if (source.kind == SourceKind.YOUTUBE) return null
+        // An unverified Tidal/Qobuz answers nothing worth asking again under other names.
+        if (source is LosslessSource && !source.provider.session.verified.value) return null
         var found: SourceStream? = null
-        otherNames(matchOn) { alt ->
+        otherNames(matchOn, allowClaude) { alt ->
             val renamed = matchOn.copy(title = alt.title, artist = alt.artist)
-            // A name from elsewhere is only as good as the runtime agreeing with it.
+            // A name from elsewhere is only as good as the runtime agreeing with it;
+            // with no runtime to check, the row has to share the artist instead.
             val drift = if (strictLength) driftSec else SAME_RECORDING_SEC
-            when (val retry = attemptAs(renamed, strict = true, drift = drift)) {
+            val retry = attemptAs(renamed, strict = true, drift = drift, sharedArtist = requireSharedArtist || matchOn.durationSec == null)
+            when (retry) {
                 is Attempt.Found -> {
                     found = retry.stream
                     TrackLog.d(
@@ -1179,13 +1196,14 @@ object SourceResolver {
 
     /** Where a missed song's other-language names come from; replaced in tests. */
     @Volatile
-    internal var otherNames: suspend (TrackMatcher.Target, suspend (OriginalNames.Name) -> Boolean) -> Unit =
-        { target, onCandidate ->
+    internal var otherNames: suspend (TrackMatcher.Target, Boolean, suspend (OriginalNames.Name) -> Boolean) -> Unit =
+        { target, allowClaude, onCandidate ->
             OriginalNames.forCrossCatalogue(
                 target.videoId,
                 target.title,
                 target.artist,
                 target.durationSec,
+                allowClaude = allowClaude,
                 onCandidate = onCandidate,
             )
         }
