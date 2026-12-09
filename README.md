@@ -45,7 +45,7 @@ YouTube Music을 바탕으로, 가사를 자연스럽게 번역하고 FLAC으로
 
 | | 정식 | 베타 |
 |---|---|---|
-| 버전 이름 | `2.3.1` | `2.3.0-beta.4` |
+| 버전 이름 | `2.3.2` | `2.3.0-beta.4` |
 | GitHub | Latest 릴리스 | Pre-release |
 | 받는 방법 | 기본 | 설정 › 앱 정보·업데이트 › **베타 버전 받기** 켜기 |
 
@@ -61,10 +61,11 @@ YouTube Music을 바탕으로, 가사를 자연스럽게 번역하고 FLAC으로
 ## 최근 업데이트
 
 > [!TIP]
-> 정식 **2.3.1**까지의 내용이에요. 자세한 내용은 [Releases](https://github.com/Daechil/Griffin/releases)와 [CHANGELOG.md](CHANGELOG.md)에 있어요. Windows PC용은 [**Griffin Desktop**](https://github.com/Daechil/Griffin-Desktop) 저장소에서 받을 수 있어요.
+> 정식 **2.3.2**까지의 내용이에요. 자세한 내용은 [Releases](https://github.com/Daechil/Griffin/releases)와 [CHANGELOG.md](CHANGELOG.md)에 있어요. Windows PC용은 [**Griffin Desktop**](https://github.com/Daechil/Griffin-Desktop) 저장소에서 받을 수 있어요.
 
 | | 새로 생긴 것 |
 |---|---|
+| ℹ️ **2.3.2 무손실 전환 안내** | **설정 › 소스**와 **설정 › 재생 › 무손실 재생**에 Opus → FLAC 자동 전환 시 잠깐 끊기듯이 들릴 수 있다는 안내와 끊김 줄이기 팁을 추가했어요. |
 | 🔧 **2.3.1 안정성 핫픽스** | FLAC FFmpeg 디코더 우선 전환(중간 무음 해결), 한글·로마자 아티스트 FLAC 오매칭 방지, 한 곡 반복 음질 전환 트랙 튐 수정, 크롬캐스트 검색 복구, 아티스트 인기곡 모두 보기와 원본 이슈 8건을 반영했어요. |
 | 👋 **체험형 처음 사용 안내 · Claude 키 가이드** | 좌우 스와이프·가사 미리보기·체크리스트·바로가기 자동 스크롤/반짝임·뒤로가기 복귀, 3페이지 Claude API 키 등록과 5단계 발급 가이드를 추가했어요. |
 | 🎯 **한글 곡 Tidal·Qobuz 영문명 자동 매칭** | 한글 제목·괄호/1글자/맨 앞 괄호 아티스트 매칭을 보강하고, 무료 영문명 조회(YTM `hl=en` → Apple US)와 ±3초·버전 검증으로 오매칭과 재생 지연을 줄였어요. |
@@ -117,6 +118,7 @@ YouTube Music을 바탕으로, 가사를 자연스럽게 번역하고 FLAC으로
 
 - **켜는 방법**: 설정 › 소스에서 **Tidal**이나 **Qobuz**를 켜요. 인증 창이 열리면 확인(캡차)을 한 번 마쳐요.
 - **음질**: 같은 곡을 찾아 무손실 FLAC으로 재생해요. Qobuz는 하이레조(24비트)도 돼요. 찾지 못한 곡은 YouTube Music으로 재생해요.
+- **Opus → FLAC 자동 전환**: 곡을 바로 시작하기 위해 먼저 일반 음원(Opus)으로 재생한 뒤, FLAC이 준비되면 자동으로 바꿔요. 교체되는 순간 소리가 잠깐 끊기듯이 들릴 수 있으며, **다음 곡 미리 받기**나 **무손실 기다리기**를 켜면 끊김을 줄일 수 있어요.
 - **인증 연장**: 인증이 끝나기 1시간 전에 앱이 알아서 연장해요. 휴대폰을 다시 켠 뒤에도 돼요. 연장하지 못하면 알림으로 알려 줘요.
 - **자동 다시 인증** (설정 › 재생 › 무손실 재생): 켜 두면 인증이 끝나도 소스가 꺼지지 않아요.
   - 먼저 화면 없이 다시 인증해 보고, 바로 통과되면 짧은 알림만 떠요.
@@ -453,7 +455,7 @@ Since 2.0.0 Griffin has its own version numbers: stable builds are `X.Y.Z` (e.g.
 
 Additions sit with the settings they belong to (Playback, Lyrics, Claude translation, Player, Home), each marked with a **Griffin** tag; search Settings for "Griffin" to list them:
 
-- **Lossless playback from Tidal and Qobuz** (FLAC, Qobuz hi-res) after a one-time check, renewed automatically. The next track's lossless copy is read ahead so it starts lossless; read-ahead depth, timing and a wait-for-lossless option are in Settings › Playback › Lossless playback.
+- **Lossless playback from Tidal and Qobuz** (FLAC, Qobuz hi-res) after a one-time check, renewed automatically. The next track's lossless copy is read ahead so it starts lossless; read-ahead depth, timing and a wait-for-lossless option are in Settings › Playback › Lossless playback. Tracks start immediately in Opus and switch to FLAC once ready, which may cause a brief hiccup during the handoff; enabling read-ahead or wait-for-lossless reduces it.
 - **Home section editor**, **country charts**, podcasts, **collaborative playlist votes** and a Seoul **Listen Together** server.
 - **Claude lyric translation** with your own Anthropic API key, using Haiku 5.5 or Sonnet 5.5.
   - You choose the speech level and style, and can add your own instructions.
