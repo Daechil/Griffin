@@ -45,7 +45,7 @@ YouTube Music을 바탕으로, 가사를 자연스럽게 번역하고 FLAC으로
 
 | | 정식 | 베타 |
 |---|---|---|
-| 버전 이름 | `2.3.2` | `2.3.0-beta.4` |
+| 버전 이름 | `2.3.3` | `2.3.0-beta.4` |
 | GitHub | Latest 릴리스 | Pre-release |
 | 받는 방법 | 기본 | 설정 › 앱 정보·업데이트 › **베타 버전 받기** 켜기 |
 
@@ -61,10 +61,11 @@ YouTube Music을 바탕으로, 가사를 자연스럽게 번역하고 FLAC으로
 ## 최근 업데이트
 
 > [!TIP]
-> 정식 **2.3.2**까지의 내용이에요. 자세한 내용은 [Releases](https://github.com/Daechil/Griffin/releases)와 [CHANGELOG.md](CHANGELOG.md)에 있어요. Windows PC용은 [**Griffin Desktop**](https://github.com/Daechil/Griffin-Desktop) 저장소에서 받을 수 있어요.
+> 정식 **2.3.3**까지의 내용이에요. 자세한 내용은 [Releases](https://github.com/Daechil/Griffin/releases)와 [CHANGELOG.md](CHANGELOG.md)에 있어요. Windows PC용은 [**Griffin Desktop**](https://github.com/Daechil/Griffin-Desktop) 저장소에서 받을 수 있어요.
 
 | | 새로 생긴 것 |
 |---|---|
+| ⚡ **2.3.3 R8·프로파일 성능 핫픽스** | 릴리스 R8 로그 제거(`proguard-griffin.pro`), Media3·OkHttp·Ktor·Haze Materials ART Baseline Profile 확장, 콜드 스타트 `startup-prof.txt` DEX 레이아웃 최적화를 적용했어요. |
 | ℹ️ **2.3.2 무손실 전환 안내** | **설정 › 소스**와 **설정 › 재생 › 무손실 재생**에 Opus → FLAC 자동 전환 시 잠깐 끊기듯이 들릴 수 있다는 안내와 끊김 줄이기 팁을 추가했어요. |
 | 🔧 **2.3.1 안정성 핫픽스** | FLAC FFmpeg 디코더 우선 전환(중간 무음 해결), 한글·로마자 아티스트 FLAC 오매칭 방지, 한 곡 반복 음질 전환 트랙 튐 수정, 크롬캐스트 검색 복구, 아티스트 인기곡 모두 보기와 원본 이슈 8건을 반영했어요. |
 | 👋 **체험형 처음 사용 안내 · Claude 키 가이드** | 좌우 스와이프·가사 미리보기·체크리스트·바로가기 자동 스크롤/반짝임·뒤로가기 복귀, 3페이지 Claude API 키 등록과 5단계 발급 가이드를 추가했어요. |

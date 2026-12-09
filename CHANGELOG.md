@@ -12,6 +12,16 @@
 - 릴리스가 없는 번호(11, 12 등)는 빌드가 실패했거나 취소된 번호예요.
 -->
 
+## v2.3.3 · 2026-12-10
+
+> Android 릴리스 R8 최적화와 ART Baseline·Startup Profile을 보강해 앱 실행·재생 성능을 다듬은 핫픽스예요.
+
+### [개선] 릴리스 빌드 R8 로그 제거 및 Baseline·Startup Profile 최적화를 적용했어요
+- **릴리스 R8 로그 호출 제거 (`proguard-griffin.pro`)**: Media3·`java.util.logging`·SLF4J의 디버그·정보 로그 호출과 문자열 생성을 릴리스 컴파일 단계에서 제거해 재생·네트워크 핫패스의 오버헤드를 줄였어요.
+- **ART Baseline Profile 범위 확장**: 기본 프로파일이 없던 Media3 1.11(재생·세션·추출기·데이터소스)·OkHttp/Okio·Ktor 클라이언트·`kotlinx.serialization` JSON·Haze Materials를 AOT 사전 컴파일 대상에 추가했어요.
+- **콜드 스타트 DEX 레이아웃 최적화 (`startup-prof.txt`)**: 앱 진입·초기 화면·설정/인증 복구·재생 연결 핵심 클래스를 Startup Profile로 지정해 R8이 기본 `classes.dex`에 모아 배치하도록 구성했어요.
+- **로컬 빌드 함께 듣기 기본 서버 통일**: 환경 변수가 비어 있는 로컬 빌드에서도 함께 듣기 기본 서버가 `https://griffin-music.party`로 연결되도록 맞췄어요.
+
 ## v2.3.2 · 2026-12-09
 
 > 무손실(FLAC) 재생 전환 시 발생할 수 있는 짧은 끊김에 대한 안내를 추가한 핫픽스예요.
