@@ -212,6 +212,7 @@ fun SourcesScreen(
     // a source added later answers this on its own terms instead of being
     // invisible to it.
     val anyLosslessSource = configs.any { it.enabled && it.isComplete && it.kind.canServeLossless }
+    val hasLosslessCatalog = configs.any { it.kind.canServeLossless }
 
     Column(
         modifier = modifier
@@ -231,6 +232,10 @@ fun SourcesScreen(
                 } else if (!anyLosslessSource) {
                     append("\n\n")
                     append(stringResource(R.string.sources_no_lossless))
+                }
+                if (hasLosslessCatalog) {
+                    append("\n\n")
+                    append(stringResource(R.string.lossless_switch_notice))
                 }
             },
         ) {

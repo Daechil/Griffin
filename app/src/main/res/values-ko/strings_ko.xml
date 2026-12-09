@@ -801,6 +801,8 @@
     <string name="lossless_needs_verify_title">%1$s 다시 인증이 필요해요</string>
     <string name="lossless_needs_verify_body">눌러서 인증해 주세요. 그동안은 다른 소스로 재생해요.</string>
     <string name="ko_group_lossless_playback">무손실 재생</string>
+    <string name="lossless_switch_notice">무손실(FLAC) 소스를 켜면 노래를 바로 시작하기 위해 먼저 일반 음원(Opus)으로 재생한 뒤, FLAC 음원이 준비되면 자동으로 바꿔요. 교체되는 순간에 소리가 잠깐 끊기듯이 들릴 수 있어요. 끊김을 줄이려면 설정 › 재생 › 무손실 재생에서 다음 곡 미리 받기나 무손실 기다리기를 켜 보세요.</string>
+    <string name="lossless_switch_notice_playback">무손실(FLAC) 사용 중에는 노래를 바로 시작하기 위해 먼저 일반 음원(Opus)으로 재생한 뒤 FLAC 음원으로 자동 교체해요. 이때 잠깐 끊기듯이 들릴 수 있고, 위 옵션을 켜면 끊김 없이 바로 무손실로 듣기 좋아요.</string>
     <string name="lossless_timing_now_short">곡과 같이</string>
     <string name="lossless_timing_buffered_short">다 받은 뒤</string>
     <string name="auto_translation">가사 자동 번역</string>

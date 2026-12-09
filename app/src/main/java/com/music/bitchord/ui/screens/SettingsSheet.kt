@@ -1102,6 +1102,7 @@ fun SettingsScreen(
         if (shows(SettingsCategory.PLAYBACK)) SearchableSettingsGroup(
             search,
             header = stringResource(R.string.ko_group_lossless_playback),
+            footer = stringResource(R.string.lossless_switch_notice_playback),
             headerInPage = true,
         ) {
             griffin { losslessPlaybackRows() }

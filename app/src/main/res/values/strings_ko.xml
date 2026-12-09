@@ -802,6 +802,8 @@ Adding: %4$s
     <string name="lossless_needs_verify_title">%1$s needs verifying again</string>
     <string name="lossless_needs_verify_body">Tap to verify. Until then, other sources play.</string>
     <string name="ko_group_lossless_playback">Lossless playback</string>
+    <string name="lossless_switch_notice">When lossless (FLAC) sources are on, playback starts right away in Opus and switches to FLAC once ready, so you may hear a brief cut during the switch. To reduce it, turn on Read ahead or Wait for lossless in Settings › Playback › Lossless playback.</string>
+    <string name="lossless_switch_notice_playback">With lossless (FLAC) on, tracks start right away in Opus and switch to FLAC once ready, which can sound like a brief cut. Turning on the options above helps start directly in lossless.</string>
     <string name="lossless_timing_now_short">Alongside</string>
     <string name="lossless_timing_buffered_short">After it loads</string>
     <string name="auto_translation">Auto-translate lyrics</string>
