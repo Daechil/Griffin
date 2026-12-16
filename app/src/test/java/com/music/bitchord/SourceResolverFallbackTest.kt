@@ -47,6 +47,8 @@ class SourceResolverFallbackTest {
         private val broken: Boolean = false,
         private val streams: Boolean = true,
     ) : MusicSource {
+        var searches = 0
+            private set
         override val displayName = "Catalogue"
         override val configId = displayName
         override val kind = SourceKind.TIDAL
@@ -60,6 +62,7 @@ class SourceResolverFallbackTest {
             request: StreamRequest?,
             target: TrackMatcher.Target?,
         ): List<Song> {
+            searches++
             if (broken) error("server down")
             return listOf(row)
         }
@@ -73,6 +76,33 @@ class SourceResolverFallbackTest {
 
     private fun row(artist: String, length: String) =
         Song(videoId = "1", title = "Through the Night", artist = artist, thumbnailUrl = null, durationText = length)
+
+    @Test
+    fun rejectsMrAndMissingCreditsOnFirstPass() {
+        val asked = TrackMatcher.Target("썸 탈꺼야", "BOL4", 181)
+        val mr = row("MR 팩토리", "3:02").copy(title = "썸 탈꺼야 (MR)")
+        assertNull(ask(Catalogue(mr), strict = false, asked = asked))
+        assertNull(ask(Catalogue(mr.copy(title = asked.title, artist = "")), strict = false, asked = asked))
+        val film = TrackMatcher.Target("Jhak Maar Ke", "Pritam", 233, "Desi Boyz")
+        val singer = row("Neeraj Shridhar", "3:53").copy(title = film.title, albumName = film.album)
+        assertNull(ask(Catalogue(singer), strict = false, asked = film))
+    }
+
+    @Test
+    fun unnamedRequestNeverSearchesExternalSources() {
+        val original = row("Eve", "3:58").copy(title = "Dramaturgy")
+        val catalogue = Catalogue(original)
+        for (artist in listOf("", "Unknown", " Unknown Artist ", "UNKNOWN ARTIST(S)")) {
+            val request = TrackMatcher.Target("Dramaturgy", artist, 238)
+            assertNull(ask(catalogue, asked = request))
+            assertNull(ask(catalogue, strict = false, asked = request))
+            assertEquals(0, catalogue.searches)
+            assertEquals(0, namesAsked)
+        }
+        val known = TrackMatcher.targetOf(original)
+        assertNull(ask(Catalogue(original.copy(artist = "")), asked = known))
+        assertNull(ask(Catalogue(original.copy(artist = "Unknown Artist")), asked = known))
+    }
 
     private fun ask(
         source: MusicSource,

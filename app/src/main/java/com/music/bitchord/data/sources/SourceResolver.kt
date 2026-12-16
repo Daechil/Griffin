@@ -5,6 +5,7 @@ import android.util.Log
 import com.music.bitchord.data.TrackLog
 import com.music.bitchord.data.lyrics.OriginalNames
 import com.music.bitchord.data.model.Song
+import com.music.bitchord.data.sources.TrackMatcher.ScoredMatch
 import com.music.bitchord.data.settings.AppSettings
 import com.music.bitchord.data.settings.AudioQuality
 import com.music.bitchord.data.settings.DownloadQuality
@@ -224,7 +225,7 @@ object SourceResolver {
         if (!picked && request is StreamRequest.Lossless && pinned?.kind?.canServeLossless != true) {
             for (source in rankedAbove(configId, active)) {
                 if (!source.kind.canServeLossless) continue
-                val upgraded = matchAndStream(source, target, request, allowClaude = false) ?: continue
+                val upgraded = matchAndStream(source, target, request, allowClaude = false)?.stream ?: continue
                 // Only a genuinely lossless answer is an upgrade. A source that
                 // *can* serve lossless but settled for a transcode of this
                 // particular track has not beaten the pinned source at anything
@@ -292,12 +293,13 @@ object SourceResolver {
         // Video rows always use YouTube's own stream unless the listener
         // explicitly converts the current item in the player. A module match
         // is another recording and can be a wrong song altogether.
-        if (target.title.isBlank() || target.isVideo) return null
+        if (target.title.isBlank() || TrackMatcher.isUnnamed(target.artist) || target.isVideo) return null
         val active = SourceRegistry.activeForPlayback()
         val youtube = active.firstOrNull { it.kind == SourceKind.YOUTUBE } ?: return null
         val request = requestForNow()
-        val (source, stream) = bestAcross(rankedAbove(youtube.configId, active), target, request, allowClaude = false)
-            ?: return null
+        val (source, stream) = bestAcross(
+            rankedAbove(youtube.configId, active), target, request, requireSharedArtist = true, allowClaude = false,
+        ) ?: return null
         // Says what was found, not what the caller will do with it. This
         // line used to read "substituted" unconditionally, including for
         // streams the caller went on to refuse — which made a log of a
@@ -358,7 +360,7 @@ object SourceResolver {
         target: TrackMatcher.Target,
         lengthOf: (suspend () -> Int?)? = null,
     ): SourceStream? = coroutineScope {
-        if (target.title.isBlank() || target.isVideo) return@coroutineScope null
+        if (target.title.isBlank() || TrackMatcher.isUnnamed(target.artist) || target.isVideo) return@coroutineScope null
         val addons = directAddons()
         if (addons.isEmpty()) return@coroutineScope null
         // Never allowed to fail: a child of this scope that throws takes the
@@ -382,7 +384,7 @@ object SourceResolver {
                 // Strict whenever a runtime is known, by the time the rows are
                 // filtered — see [matchAndStream]'s `lengthLater`.
                 strictLength = true,
-                requireSharedArtist = target.artist.isNotBlank(),
+                requireSharedArtist = true,
                 driftSec = upgradeSlackSec(),
                 lengthLater = length?.let { pending -> { pending.await() } },
                 checkFileLength = true,
@@ -420,7 +422,7 @@ object SourceResolver {
             request = StreamRequest.Best,
             strictLength = target.durationSec != null,
             requireSharedArtist = true,
-        )?.also {
+        )?.stream?.also {
             TrackLog.d(TAG, "YouTube fallback matched '${target.title}' after its higher-quality source failed")
         }
     }
@@ -451,7 +453,7 @@ object SourceResolver {
      * been pinned, so the ordinary resolve at playback time is untouched.
      */
     suspend fun prefetchSubstitute(target: TrackMatcher.Target): SourceStream? {
-        if (target.title.isBlank() || target.isVideo) return null
+        if (target.title.isBlank() || TrackMatcher.isUnnamed(target.artist) || target.isVideo) return null
         val active = SourceRegistry.activeForPlayback()
         val youtube = active.firstOrNull { it.kind == SourceKind.YOUTUBE } ?: return null
         val quick = rankedAbove(youtube.configId, active).filter { it.kind.worthPrefetching }
@@ -522,7 +524,9 @@ object SourceResolver {
         playing: StreamFormat? = null,
         servedBy: String? = null,
     ): SourceStream? {
-        if (target.title.isBlank() || target.durationSec == null || target.isVideo) return null
+        if (target.title.isBlank() || target.durationSec == null || target.isVideo ||
+            TrackMatcher.isUnnamed(target.artist)
+        ) return null
         val request = requestForNow()
         val active = SourceRegistry.activeForPlayback()
         val youtube = active.firstOrNull { it.kind == SourceKind.YOUTUBE } ?: return null
@@ -676,7 +680,7 @@ object SourceResolver {
         budgetMs: Long? = null,
     ): SourceStream? = coroutineScope {
         val until = budgetMs?.let { System.nanoTime() + it * 1_000_000 }
-        if (target.title.isBlank()) return@coroutineScope null
+        if (target.title.isBlank() || TrackMatcher.isUnnamed(target.artist)) return@coroutineScope null
         val wantsLossless = when (request) {
             is StreamRequest.Lossless -> true
             is StreamRequest.Best -> false
@@ -765,7 +769,7 @@ object SourceResolver {
                     request,
                     waitForAll = true,
                     strictLength = strictLength,
-                )?.let { keep(it) }
+                )?.let { keep(it.stream) }
             }
         }
 
@@ -1032,7 +1036,7 @@ object SourceResolver {
     ): Pair<MusicSource, SourceStream>? = coroutineScope {
         val until = timeoutMs?.let { System.nanoTime() + it * 1_000_000 }
         val rank = sources.withIndex().associate { (index, source) -> source to index }
-        val running: MutableList<Deferred<Pair<MusicSource, SourceStream?>>> = sources
+        val running: MutableList<Deferred<Pair<MusicSource, MatchedStream?>>> = sources
             .map { source ->
                 async {
                     source to matchAndStream(
@@ -1046,11 +1050,13 @@ object SourceResolver {
                         lengthLater,
                         checkFileLength,
                         allowClaude,
-                    )?.let { refine(source, it) }
+                    )?.let { matched ->
+                        refine(source, matched.stream)?.let { matched.copy(stream = it) }
+                    }
                 }
             }
             .toMutableList()
-        var best: Pair<MusicSource, SourceStream>? = null
+        val accepted = mutableListOf<Pair<MusicSource, MatchedStream>>()
         try {
             while (running.isNotEmpty()) {
                 val awaiting = suspend {
@@ -1070,26 +1076,32 @@ object SourceResolver {
                 val ready = listOf(first) + running.filter { it !== first && it.isCompleted }
                 running -= ready.toSet()
                 for (done in ready) {
-                    val (source, stream) = done.await()
-                    if (stream == null) continue
-                    if (!accept(source, stream)) continue
-                    val held = best
-                    val wins = held == null || isBetter(stream.format, held.second.format) ||
-                        (!isBetter(held.second.format, stream.format) && rank.getValue(source) < rank.getValue(held.first))
-                    if (wins) best = source to stream
+                    val (source, matched) = done.await()
+                    if (matched != null && accept(source, matched.stream)) accepted += source to matched
                 }
                 // Playback needs the first usable answer so sound can start.
                 // An upgrade is different: it runs while audio is already
                 // playing, and its caller explicitly requested every source's
                 // patient result. Let every source finish so a fast lower tier
                 // cannot cancel a later, better rendition.
-                if (best != null && !waitForAll) break
+                if (accepted.isNotEmpty() && !waitForAll) break
             }
         } finally {
             running.forEach { it.cancel() }
         }
+        // Anchor the pool once. A succession of near-ties must not move it away from the best row.
+        val ordered = accepted.sortedBy { rank.getValue(it.first) }
+        val top = ordered.map { it.second.match }.minWithOrNull(TrackMatcher.confidence)
+            ?: return@coroutineScope null
+        var best: Pair<MusicSource, SourceStream>? = null
+        for ((source, matched) in ordered) {
+            if (!matched.match.canCompareQualityWith(top)) continue
+            if (isBetter(matched.stream.format, best?.second?.format)) best = source to matched.stream
+        }
         best
     }
+
+    private data class MatchedStream(val match: ScoredMatch, val stream: SourceStream)
 
     /**
      * Searches [source] for the recording in [target] and streams it if one of
@@ -1141,7 +1153,9 @@ object SourceResolver {
         lengthLater: (suspend () -> Int?)? = null,
         checkFileLength: Boolean = false,
         allowClaude: Boolean = true,
-    ): SourceStream? {
+    ): MatchedStream? {
+        // Do not search or try alternate names for an unidentified external substitution.
+        if (source.kind != SourceKind.YOUTUBE && TrackMatcher.isUnnamed(target.artist)) return null
         // Kept across attempts: a runtime looked up for the first one holds for the rest.
         var matchOn = target
         suspend fun attemptAs(
@@ -1161,10 +1175,8 @@ object SourceResolver {
             checkFileLength,
         )
 
-        val nonLatinArtist = source.kind != SourceKind.YOUTUBE &&
-            target.artist.isNotBlank() &&
-            !TrackMatcher.hasLatinArtistName(target.artist)
-        when (val first = attemptAs(target, strictLength, driftSec, sharedArtist = requireSharedArtist || nonLatinArtist)) {
+        val shared = requireSharedArtist || source.kind != SourceKind.YOUTUBE
+        when (val first = attemptAs(target, strictLength, driftSec, sharedArtist = shared)) {
             is Attempt.Found -> return first.stream
             Attempt.Failed -> return null
             Attempt.Missed -> Unit
@@ -1173,8 +1185,9 @@ object SourceResolver {
         if (source.kind == SourceKind.YOUTUBE) return null
         // An unverified Tidal/Qobuz answers nothing worth asking again under other names.
         if (source is LosslessSource && !source.provider.session.verified.value) return null
-        var found: SourceStream? = null
+        var found: MatchedStream? = null
         otherNames(matchOn, allowClaude) { alt ->
+            if (TrackMatcher.isUnnamed(alt.artist)) return@otherNames false
             val renamed = matchOn.copy(title = alt.title, artist = alt.artist)
             // A name from elsewhere is only as good as the runtime agreeing with it,
             // and must still credit the resolved artist so missing tracks never hijack onto another artist.
@@ -1183,7 +1196,7 @@ object SourceResolver {
                 renamed,
                 strict = true,
                 drift = drift,
-                sharedArtist = requireSharedArtist || renamed.artist.isNotBlank(),
+                sharedArtist = true,
             )
             when (retry) {
                 is Attempt.Found -> {
@@ -1218,7 +1231,7 @@ object SourceResolver {
 
     /** What one source answered for one set of names. */
     private sealed interface Attempt {
-        data class Found(val stream: SourceStream) : Attempt
+        data class Found(val stream: MatchedStream) : Attempt
         /** It answered, and nothing it holds is the recording. */
         data object Missed : Attempt
         /** Its search or its stream threw. */
@@ -1261,9 +1274,11 @@ object SourceResolver {
             // A strict search against no runtime at all is an empty one — see
             // [strictLength] — so with nothing to measure by, it is not strict.
             val strict = strictLength && matchOn.durationSec != null
-            var matches = TrackMatcher.ranked(candidates, matchOn)
-            if (requireSharedArtist) {
-                matches = matches.filter { TrackMatcher.sharesArtist(matchOn.artist, it.artist) }
+            var matches = when {
+                !requireSharedArtist -> TrackMatcher.rankedScored(candidates, matchOn)
+                source.kind == SourceKind.YOUTUBE && TrackMatcher.isUnnamed(matchOn.artist) ->
+                    TrackMatcher.rankedScored(candidates, matchOn.copy(artist = ""))
+                else -> TrackMatcher.rankedForSource(candidates, matchOn)
             }
             // The extra bar for standing in for one specific recording: the
             // replacement has to be the same *length*, to the second or so. A
@@ -1273,7 +1288,7 @@ object SourceResolver {
             // on their device under the name of the track they asked for.
             if (strict) {
                 val (sameLength, otherLength) = matches.partition {
-                    TrackMatcher.withinSeconds(it, matchOn, driftSec)
+                    TrackMatcher.withinSeconds(it.song, matchOn, driftSec)
                 }
                 // Named rather than dropped silently: a copy refused for its
                 // length reads in the log exactly like a source that never had
@@ -1283,7 +1298,7 @@ object SourceResolver {
                         TAG,
                         "${source.displayName}: ${otherLength.size} match(es) for '${matchOn.title}' outside " +
                             "±${driftSec}s of ${matchOn.durationSec}s: " +
-                            otherLength.joinToString { "'${it.title}' ${it.durationText ?: "?"}" },
+                            otherLength.joinToString { "'${it.song.title}' ${it.song.durationText ?: "?"}" },
                     )
                 }
                 matches = sameLength
@@ -1308,81 +1323,28 @@ object SourceResolver {
         return Attempt.Missed
     }
 
-    /**
-     * Opens the best of [matches] that can actually serve [request].
-     *
-     * Two things happen here that a single "take the top match" cannot:
-     *
-     *  1. **Rows that advertise the tier asked for go first.** Every one of
-     *     these is genuinely the recording, so which one plays is a question
-     *     about quality, not identity — and a catalogue that has already said
-     *     it holds a FLAC is a better place to ask for one than a catalogue
-     *     that said nothing. Without this the order was confidence alone, and
-     *     a 16-bit FLAC lost to a Deezer row over how its artists were spelt.
-     *
-     *  2. **What comes back is checked against what was asked for.** A module
-     *     that cannot serve lossless does not always say so; some quietly walk
-     *     their own fallback chain and hand back a 128kbps MP3 with the right
-     *     title on it. Reading [StreamFormat] before accepting the URL is what
-     *     turns that into "this one can't, try the next" instead of into the
-     *     listener's evening.
-     *
-     * The under-quality stream is kept rather than dropped: if nothing better
-     * exists anywhere, playing the MP3 is still better than skipping the
-     * track. It is a floor, not a first choice.
-     */
-    /**
-     * The matching rows, in the order they are worth opening.
-     *
-     * Two rules, and the order of them is the point:
-     *
-     *  1. **Length decides which recording, first.** When any candidate agrees
-     *     with the runtime being asked for to within a couple of seconds, only
-     *     the candidates that agree are eligible at all. A catalogue holding
-     *     the track under its right title and right artist can still be
-     *     holding a different *cut* of it — a DJ edit on a compilation, an
-     *     extended mix — and the runtime is what separates those when nothing
-     *     in the title does. If nothing agrees, nothing is excluded: the
-     *     runtimes are simply not informative here and the score stands alone.
-     *
-     *  2. **Quality decides between equals, second.** Among rows that are the
-     *     same recording, one advertising a lossless copy is the better place
-     *     to ask. This was doing that job *first*, which is how a 185-second
-     *     "Punjabi Dj Holi songs" cut beat the 180-second album track on the
-     *     strength of the word `flac` in its listing. A declared tier is a
-     *     reason to prefer one copy of a recording over another; it is not a
-     *     reason to play a different recording.
-     */
+    /** Runtime eligibility first, then recording confidence, then advertised quality. */
     internal fun preferred(
         matches: List<Song>,
         target: TrackMatcher.Target,
         wantsLossless: Boolean,
         sameLengthSec: Int = SAME_RECORDING_SEC,
-    ): List<Song> {
-        val sameLength = matches.filter { TrackMatcher.withinSeconds(it, target, sameLengthSec) }
-        val eligible = sameLength.ifEmpty { matches }
-        // The immersive mix goes first when the listener asked for immersive
-        // audio and the device can decode it. This is not a quality rung and
-        // is not competing with one: a catalogue may publish the Atmos mix as
-        // its own row rather than as an alternate rendition of the stereo one,
-        // in which case no `?atmos=` hint on the stereo row can ever reach it
-        // — picking the row *is* the only way to hear it. Ordering is enough;
-        // [streamBest] stops at the first row that answers, and an Atmos
-        // answer on a device that cannot play it was already refused upstream
-        // by [ModuleSource.unplayable].
-        if (atmosWanted()) {
-            val immersiveFirst = eligible.sortedByDescending { it.sourceQuality == ModuleSource.DOLBY }
-            if (immersiveFirst.firstOrNull()?.sourceQuality == ModuleSource.DOLBY) return immersiveFirst
-        }
-        if (!wantsLossless) return eligible
-        // Stable, so the confidence order [TrackMatcher.ranked] produced
-        // survives inside each tier. Hi-res ahead of CD quality: both are
-        // [ModuleSource.LOSSLESS], and with one tier for the two a catalogue
-        // holding a 24-bit remaster and a 16-bit album cut of the same song
-        // handed over whichever it happened to list first.
-        return eligible.sortedByDescending {
+    ): List<Song> = preferredScored(
+        TrackMatcher.rankedForSource(matches, target), target, wantsLossless, sameLengthSec,
+    ).map { it.song }
+
+    private fun preferredScored(
+        matches: List<ScoredMatch>,
+        target: TrackMatcher.Target,
+        wantsLossless: Boolean,
+        sameLengthSec: Int,
+    ): List<ScoredMatch> {
+        val eligible = TrackMatcher.eligibleRows(matches, target, sameLengthSec)
+        val immersive = atmosWanted()
+        return TrackMatcher.preferredRows(eligible) {
             when {
-                it.sourceQuality != ModuleSource.LOSSLESS -> 0
+                immersive && it.sourceQuality == ModuleSource.DOLBY -> 3
+                !wantsLossless || it.sourceQuality != ModuleSource.LOSSLESS -> 0
                 it.sourceHiRes -> 2
                 else -> 1
             }
@@ -1407,22 +1369,24 @@ object SourceResolver {
      */
     private suspend fun streamBest(
         source: MusicSource,
-        matches: List<Song>,
+        matches: List<ScoredMatch>,
         target: TrackMatcher.Target,
         request: StreamRequest,
         sameLengthSec: Int = SAME_RECORDING_SEC,
         compareRows: Boolean = false,
         checkFileLength: Boolean = false,
-    ): SourceStream? {
+    ): MatchedStream? {
         val wantsLossless = request is StreamRequest.Lossless
-        val ordered = preferred(matches, target, wantsLossless, sameLengthSec)
-        var settleFor: SourceStream? = null
-        var best: SourceStream? = null
-        for (match in ordered.take(STREAM_ATTEMPTS)) {
-            if (best != null) {
-                // Past the first answer, only rows that could beat it: another
-                // lossless one. An immersive answer is beaten by nothing.
-                if (best.format.isDolbyAtmos || match.sourceQuality != ModuleSource.LOSSLESS) break
+        val ordered = preferredScored(matches, target, wantsLossless, sameLengthSec)
+        val top = ordered.minWithOrNull(TrackMatcher.confidence) ?: return null
+        var settleFor: MatchedStream? = null
+        var best: MatchedStream? = null
+        for (row in ordered.take(STREAM_ATTEMPTS)) {
+            val match = row.song
+            // Lower-confidence rows are fallbacks only when the stronger recording failed to open.
+            if (best != null || settleFor != null) {
+                if (!row.canCompareQualityWith(top)) break
+                if (best != null && (best.stream.format.isDolbyAtmos || match.sourceQuality != ModuleSource.LOSSLESS)) break
             }
             val trackId = SourceRegistry.parseTrackKey(match.videoId)?.second ?: match.videoId
             val opened = attempt(source) { source.stream(trackId, request) } ?: continue
@@ -1445,8 +1409,9 @@ object SourceResolver {
                         "duration=${match.durationText ?: "?"} explicit=${match.isExplicit ?: "?"} " +
                         "→ ${served.summary}",
                 )
-                if (!compareRows) return stream
-                if (best == null || isBetter(stream.format, best.format)) best = stream
+                val result = MatchedStream(row, stream)
+                if (!compareRows) return result
+                if (isBetter(stream.format, best?.stream?.format)) best = result
                 continue
             }
             TrackLog.d(
@@ -1461,7 +1426,9 @@ object SourceResolver {
             // and which one the listener ends up on if nothing better exists
             // should not come down to which catalogue happened to be asked
             // first.
-            settleFor = betterOf(settleFor, stream.copy(belowRequest = true))
+            if (isBetter(stream.format, settleFor?.stream?.format)) {
+                settleFor = MatchedStream(row, stream.copy(belowRequest = true))
+            }
         }
         return best ?: settleFor
     }
@@ -1537,10 +1504,6 @@ object SourceResolver {
         }
         return (candidate.kbps ?: 0) > (current.kbps ?: 0)
     }
-
-    /** The higher-quality of two streams — see [isBetter]. */
-    private fun betterOf(current: SourceStream?, candidate: SourceStream): SourceStream =
-        if (current == null || isBetter(candidate.format, current.format)) candidate else current
 
     /**
      * Whether a format has said nothing that rules lossless out.

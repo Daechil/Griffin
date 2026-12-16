@@ -15,6 +15,7 @@ import com.music.bitchord.data.sources.SourceStream
 import com.music.bitchord.data.sources.StreamFormat
 import com.music.bitchord.data.sources.StreamRequest
 import com.music.bitchord.data.sources.TrackMatcher
+import com.music.bitchord.playback.AudioCache
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
@@ -368,21 +369,16 @@ class SourcesTest {
     /**
      * Film catalogues credit from opposite ends: YouTube Music files this
      * under the composer, every store under the singer, and the two credits
-     * share nothing at all. An exact runtime is what says they are the same
-     * master anyway.
+     * share nothing at all. A matching release and runtime are both required.
      */
     @Test
     fun `accepts a composer credit against a singer credit on an exact runtime`() {
         assertTrue(
-            matches(
-                song("Jhak Maar Ke", "Neeraj Shridhar", duration = "3:53"),
-                title = "Jhak Maar Ke",
-                artist = "Pritam",
-                durationSec = 233,
-            ),
+            TrackMatcher.score(
+                song("Jhak Maar Ke", "Neeraj Shridhar", duration = "3:53", album = "Desi Boyz"),
+                TrackMatcher.Target("Jhak Maar Ke", "Pritam", durationSec = 233, album = "Desi Boyz"),
+            ) != null,
         )
-        // The remix and the acoustic cover from the same result set are the
-        // reason this is safe: neither agrees on length.
         assertFalse(
             matches(
                 song("Jhak Maar Ke", "Leo Lz Mix", duration = "4:01"),
@@ -1162,6 +1158,57 @@ class SourcesTest {
         override suspend fun stream(trackId: String, request: StreamRequest): SourceStream? =
             rows.firstOrNull { it.first.videoId == trackId }
                 ?.let { (_, format) -> SourceStream(url = "https://soundlink/$trackId", format = format) }
+    }
+
+    @Test
+    fun upgradeKeepsOriginalUnlessHiResIsTheSameRecording() = runBlocking {
+        val cd = StreamFormat("flac", bitDepth = 16)
+        val hi = StreamFormat("flac", bitDepth = 24)
+        suspend fun choose(target: TrackMatcher.Target, original: Song, other: Song): Int? {
+            val source = RowSource(listOf(original to cd, other to hi))
+            return SourceResolver.bestAcross(
+                listOf(source), target, StreamRequest.Lossless, waitForAll = true, strictLength = true,
+            )?.second?.format?.bitDepth
+        }
+        val some = song("Some", "BOL4", "3:01").copy(videoId = "cd", sourceQuality = "LOSSLESS")
+        val someday = some.copy(videoId = "hi", title = "Someday (feat. Ha Hyun Sang)", durationText = "3:02")
+        assertEquals(16, choose(TrackMatcher.targetOf(some), some, someday))
+        val original = song("Dramaturgy", "Eve", "3:58", "Bunka").copy(videoId = "cd", sourceQuality = "LOSSLESS")
+        val target = TrackMatcher.targetOf(original)
+        val remaster = original.copy(videoId = "hi", albumName = "Bunka [24-bit]")
+        val guest = remaster.copy(artist = "Eve, Suis")
+        val compilation = remaster.copy(albumName = "Greatest Hits")
+        assertEquals(16, choose(target, original, guest))
+        assertEquals(16, choose(target, original, compilation))
+        assertEquals(16, choose(target.copy(album = null), original, compilation))
+        assertEquals(24, choose(target, original, remaster))
+        val advertised = guest.copy(sourceHiRes = true)
+        assertEquals(original, SourceResolver.preferred(listOf(advertised, original), target, true).first())
+    }
+
+    @Test
+    fun crossSourceUpgradeHonorsConfidenceAndAlbum() = runBlocking {
+        val original = song("Dramaturgy", "Eve", "3:58", "Bunka").copy(isExplicit = false)
+        val target = TrackMatcher.targetOf(original)
+        val cd = FakeSource("Tidal", 5, StreamFormat("flac", bitDepth = 16), candidates = listOf(original))
+        suspend fun choose(row: Song): Int? {
+            val hi = FakeSource("Qobuz", 0, StreamFormat("flac", bitDepth = 24), candidates = listOf(row))
+            return SourceResolver.bestAcross(listOf(hi, cd), target, StreamRequest.Lossless, waitForAll = true)
+                ?.second?.format?.bitDepth
+        }
+        assertEquals(16, choose(original.copy(albumName = "Collection")))
+        assertEquals(16, choose(original.copy(artist = "Eve, Suis")))
+        assertEquals(24, choose(original.copy(isExplicit = null)))
+        assertEquals(16, choose(original.copy(isExplicit = true)))
+        assertEquals(24, choose(original))
+    }
+
+    @Test
+    fun matcherCacheGenerationOnlyDropsSubstitutionKeysOnce() {
+        val stale = setOf("a#alt", "b#alt-noatmos", "c#hifi", "d#hifi-2", "e#hifi#watch", "src|f#stereo#hifi")
+        val keys = stale + setOf("a", "b", "c#youtube", "download:file", "d#download", "src|f#stereo")
+        assertEquals(stale, AudioCache.staleMatcherKeys(2, keys).toSet())
+        assertTrue(AudioCache.staleMatcherKeys(AudioCache.MATCHER_CACHE_GEN, keys).isEmpty())
     }
 
     /**

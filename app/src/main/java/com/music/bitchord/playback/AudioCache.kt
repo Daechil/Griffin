@@ -231,13 +231,7 @@ object AudioCache {
         migrateFromCacheDir(File(context.cacheDir, LEGACY_CACHE_DIR_NAME), dir, databaseProvider)
         keyIndex.clear()
         cache = SimpleCache(dir, IndexingCacheEvictor(evictor, keyIndex), databaseProvider)
-        // Builds before album/explicit/video-aware and credit-aware matching
-        // may have cached a completely different recording under a YouTube
-        // track's `#alt` key.
-        // Those bytes otherwise outlive the matcher fix: playback serves them
-        // without resolving, then refuses the correct 320kbps replacement as
-        // no quality gain. Drop only the substitution-capable entries once;
-        // ordinary YouTube cache entries remain warm.
+        // Old substitutions can be served straight from disk without consulting the new matcher.
         val state = context.getSharedPreferences(CACHE_STATE_PREFS, Context.MODE_PRIVATE)
         // Replaces wiping the whole cache on every app update, which emptied
         // the Cached songs folder each time a new build was installed. Only a
@@ -253,14 +247,18 @@ object AudioCache {
             TrackLog.d(TAG, "cleared the song cache for cache format $CACHE_FORMAT")
         }
         if (format != CACHE_FORMAT) state.edit().putInt(KEY_CACHE_FORMAT, CACHE_FORMAT).apply()
-        if (state.getInt(KEY_MATCHING_SCHEMA, 0) < MATCHING_SCHEMA) {
-            val stale = cache.keys.filter { it.endsWith(ALT_SUFFIX) }
+        val previous = state.getInt(KEY_MATCHING_SCHEMA, 0)
+        if (previous < MATCHER_CACHE_GEN) {
+            val stale = staleMatcherKeys(previous, cache.keys)
+            var removed = 0
             stale.forEach { key ->
-                runCatching { cache.removeResource(key) }
-                    .onSuccess { keyIndex.removeKey(key) }
+                runCatching { cache.removeResource(key) }.onSuccess {
+                    keyIndex.removeKey(key)
+                    removed++
+                }
             }
-            state.edit().putInt(KEY_MATCHING_SCHEMA, MATCHING_SCHEMA).apply()
-            TrackLog.d(TAG, "invalidated ${stale.size} source cache entries after matcher upgrade")
+            if (removed == stale.size) state.edit().putInt(KEY_MATCHING_SCHEMA, MATCHER_CACHE_GEN).apply()
+            TrackLog.d(TAG, "invalidated $removed source cache entries after matcher upgrade")
         }
         cache.keys.forEach { key ->
             val mediaId = runCatching { cache.getContentMetadata(key).get(META_MEDIA_ID, null as String?) }.getOrNull()
@@ -1186,8 +1184,14 @@ object AudioCache {
      */
     private const val CACHE_FORMAT = 1
     private const val KEY_MATCHING_SCHEMA = "matching_schema"
-    private const val MATCHING_SCHEMA = 2
+    internal const val MATCHER_CACHE_GEN = 3
     private const val ALT_SUFFIX = "#alt"
+
+    internal fun staleMatcherKeys(previous: Int, keys: Set<String>): List<String> =
+        if (previous >= MATCHER_CACHE_GEN) emptyList() else keys.filter { key ->
+            // A source-backed stereo row can already carry a suffix before its upgrade tag.
+            key.contains(ALT_SUFFIX) || key.contains("#hifi")
+        }
 
     /**
      * Wraps [upstream] so everything played is written to disk on the way
