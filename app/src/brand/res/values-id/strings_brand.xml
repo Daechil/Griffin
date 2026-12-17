@@ -12,6 +12,7 @@
     <string name="enable_high_performance_confirmation">Aktifkan hanya jika penggunaan baterai Griffin diatur ke Tidak Dibatasi. Android tetap dapat membatasi refresh rate saat perangkat panas atau baterai lemah.</string>
     <string name="discord_sign_in_footer">Masuk akan membuka halaman login Discord. Tidak ada yang diketik ke Griffin.</string>
     <string name="saved_to_bitchord_folder">Disimpan ke Music/Griffin</string>
+    <string name="lastfm_waiting_for_approval">Izinkan Griffin di halaman Last.fm, lalu kembali ke sini. Selanjutnya berjalan otomatis.</string>
     <string name="sources_order_footer">Jika suatu sumber tidak memiliki trek atau tidak dapat dijangkau, Griffin mencoba sumber berikutnya. Sumber di atas YouTube dapat menggantikan rekamannya saat menghasilkan versi yang lebih baik.</string>
     <string name="default_replay_holder">Pendengar Griffin</string>
     <string name="lyrics_share_show_logo">Tampilkan logo Griffin</string>
@@ -20,9 +21,10 @@
     <string name="smb_description">Arahkan Griffin ke folder musik bersama — NAS atau folder berbagi Windows lewat SMB.</string>
     <string name="counted_on_device_with_bitchord">Dihitung di perangkat ini dengan Griffin</string>
     <string name="listen_together_share_text">Dengarkan bareng aku di Griffin — kode pesta %1$s</string>
+    <string name="auto_local_permission_subtitle">Buka Griffin di ponsel untuk mengizinkannya</string>
     <string name="add_addon_detail">Arahkan Griffin ke server addon yang Anda miliki atau bagikan tautan</string>
     <string name="source_unrecognised">Griffin tidak mengenali tautan tersebut</string>
-    <string name="auto_login_subtitle">Open Griffin on your phone to sign in</string>
+    <string name="auto_login_subtitle">Buka Griffin di ponsel Anda untuk masuk</string>
     <string name="equalizer_footer">Shapes the sound inside Griffin, before it reaches the system.</string>
     <string name="system_equalizer_footer">Runs after Griffin\'s, on the whole audio session. Using both applies both.</string>
     <string name="onboarding_title">Jutaan lagu, streaming di Griffin</string>
@@ -31,4 +33,9 @@
     <string name="bit_perfect_mode_usb_direct_subtitle">Griffin mengendalikan DAC sendiri, di versi Android apa pun, dan mengatur volumenya di DAC. Meminta izin USB. Bisa jauh lebih keras daripada output normal.</string>
     <string name="usb_allow_fixed_volume_confirm_message">Griffin tidak bisa mengatur volume DAC jenis ini, jadi DAC memutar pada skala penuh dan hanya kenopnya sendiri, jika ada, yang mengatur kenyaringan. Ini bisa sangat keras dan berbahaya dengan headphone sensitif.</string>
     <string name="replay_year_opener_end">kamu di Griffin</string>
+    <string name="proxy_enable_subtitle">Kirim permintaan jaringan Griffin melalui proksi di bawah.</string>
+    <string name="proxy_subtitle">Rutekan Griffin melalui proksi HTTP, HTTPS, atau SOCKS5.</string>
+    <string name="connect_subtitle">Putar di Griffin desktop lewat Wi-Fi, hotspot, atau USB</string>
+    <string name="connect_visible_subtitle">Memungkinkan Griffin di PC pada jaringan ini menemukan ponsel ini. Hanya PC yang Anda sambungkan yang dapat mengontrolnya.</string>
+    <string name="connect_how_to_pair">Di PC, buka Griffin → Devices → Pair a phone, lalu terima kodenya di sini.</string>
 </resources>

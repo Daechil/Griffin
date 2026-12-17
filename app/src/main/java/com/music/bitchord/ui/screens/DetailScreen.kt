@@ -314,6 +314,7 @@ fun DetailScreen(
     onPlay: (List<Song>) -> Unit,
     onSectionItemClick: (ShelfItem) -> Unit,
     onArtistClick: (String, String) -> Unit,
+    onAddSuggested: (Song) -> Unit,
     contentPadding: PaddingValues,
     modifier: Modifier = Modifier,
     listState: LazyListState = rememberLazyListState(),
@@ -394,6 +395,7 @@ fun DetailScreen(
         rawSongs.withIndex().associate { (i, s) -> s.videoId to ((if (byTag) s.trackNumber else null) ?: (i + 1)) }
     }
     val isArtist = page.type == BrowseType.ARTIST
+    val disableArtistVideo by AppSettings.disableArtistVideo.collectAsStateWithLifecycle()
     // Whether the top release card's album is already saved isn't on the shelf
     // item; it is read off the album once, as soon as the card is known.
     val topReleaseId = if (isArtist) page.sections.topRelease()?.browseId else null
@@ -444,7 +446,7 @@ fun DetailScreen(
     }
     val palette = rememberArtworkPalette(
         imageUrl = appleArt?.heroUrl ?: page.thumbnailUrl,
-        keyColors = appleArt?.keyColors(),
+        keyColors = if (disableArtistVideo) appleArt?.stillKeyColors else appleArt?.keyColors(),
     )
 
     // Narrowing the running order in place — the release equivalent of the
@@ -472,6 +474,12 @@ fun DetailScreen(
     // list. When no filter is active, matches contains the full running order
     // and plays the complete release/playlist from the tapped position.
     val queue = remember(matches) { matches.map { it.value } }
+    // Never a track the playlist already holds: one added from elsewhere
+    // while the page is open leaves the suggestions it was in.
+    val suggested = remember(page.suggestedSongs, songs, query) {
+        val inPlaylist = songs.mapTo(HashSet()) { it.videoId }
+        page.suggestedSongs.filterNot { it.videoId in inPlaylist }.matching(query).map { it.value }
+    }
 
     // A device folder's tab and Downloads selection. The selection answers
     // Back before the search does: it is registered after it, so it is asked
@@ -516,9 +524,9 @@ fun DetailScreen(
         canvas = CanvasRepository.canvasForAlbum(page.title, credit) ?: canvas
     }
     // An artist's clip comes with the same Apple lookup as its photograph.
-    val artistVideo = appleArt?.videoUrl
-    LaunchedEffect(artistVideo, canvasEnabled) {
-        if (isArtist) canvas = artistVideo?.takeIf { canvasEnabled }?.let { CanvasArtwork(url = it) }
+    val artistVideo = if (disableArtistVideo) null else appleArt?.videoUrl
+    LaunchedEffect(artistVideo, canvasEnabled, disableArtistVideo) {
+        if (isArtist) canvas = artistVideo?.takeIf { canvasEnabled && !disableArtistVideo }?.let { CanvasArtwork(url = it) }
     }
     val visibleCanvas = canvas?.takeIf { !disableSpotifyCanvas || it.source != CanvasSource.SPOTIFY }
 
@@ -847,6 +855,37 @@ fun DetailScreen(
                                 color = palette.divider,
                             )
                         }
+                    }
+                }
+            }
+
+            // Tracks YouTube offers to round the playlist out, never folded
+            // into the list above — see [DetailPage.suggestedSongs].
+            if (suggested.isNotEmpty()) {
+                item(key = "suggested-heading") {
+                    SectionHeading(stringResource(R.string.suggested), palette)
+                }
+                val isSuggestedCurrent = playingRowMatcher(suggested, currentSong)
+                itemsIndexed(
+                    suggested,
+                    key = { _, song -> "suggested-${song.videoId}" },
+                ) { index, song ->
+                    SuggestedSongRow(
+                        song = song,
+                        palette = palette,
+                        onClick = { onSongClick(suggested, index) },
+                        onLongPress = { onSongLongPress(song) },
+                        onAdd = { onAddSuggested(song) },
+                        downloadedTint = downloadedTint,
+                        isCurrent = isSuggestedCurrent(song),
+                        isPlaying = isSuggestedCurrent(song) && isPlaying,
+                    )
+                    if (index < suggested.lastIndex) {
+                        HorizontalDivider(
+                            modifier = Modifier.padding(start = ROW_DIVIDER_INSET),
+                            thickness = 0.5.dp,
+                            color = palette.divider,
+                        )
                     }
                 }
             }
@@ -2474,5 +2513,85 @@ private fun List<Song>.playtime(): String? {
         minutes <= 0 -> null
         minutes < 60 -> stringResource(R.string.minutes_short, minutes.toInt())
         else -> stringResource(R.string.hours_minutes_short, (minutes / 60).toInt(), (minutes % 60).toInt())
+    }
+}
+
+/**
+ * A row under "Suggested" — a track YouTube offers to round the playlist
+ * out but that was never added. [onAdd] is the point of the row, so it gets
+ * the trailing spot a track already on the playlist spends on "more"; the
+ * long-press sheet is still one gesture away for anything else.
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun SuggestedSongRow(
+    song: Song,
+    palette: ArtworkPalette,
+    onClick: () -> Unit,
+    onLongPress: () -> Unit,
+    onAdd: () -> Unit,
+    downloadedTint: Color? = null,
+    isCurrent: Boolean = false,
+    isPlaying: Boolean = false,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .longPressMenuClickable(
+                onClick = onClick,
+                onLongClick = onLongPress,
+                liftPadding = PaddingValues(horizontal = PAGE_GUTTER),
+            )
+            .padding(horizontal = PAGE_GUTTER, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.trackArtSize(52.dp, song.isVideo)) {
+            AsyncImage(
+                model = song.artworkAt(ROW_ART_PX),
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .matchParentSize()
+                    .clip(RoundedCornerShape(8.dp))
+                    .thumbnailBorder(RoundedCornerShape(8.dp))
+                    .background(palette.elevated),
+            )
+            if (isCurrent && isPlaying) SearchPlayingBars(Modifier.align(Alignment.Center))
+        }
+        Spacer(Modifier.width(14.dp))
+        Column(Modifier.weight(1f)) {
+            ExplicitSongTitle(
+                song = song,
+                style = MaterialTheme.typography.titleMedium,
+                color = if (isCurrent) palette.accent else palette.onBackground,
+            )
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = song.artist,
+                style = MaterialTheme.typography.bodyMedium,
+                color = palette.onBackgroundVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (downloadedTint != null) {
+            DownloadedBadge(song.videoId, downloadedTint)
+        }
+        Spacer(Modifier.width(8.dp))
+        Box(
+            modifier = Modifier
+                .size(36.dp)
+                .clip(CircleShape)
+                .background(palette.accent.copy(alpha = 0.16f))
+                .clickable(onClick = onAdd),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                Icons.Rounded.Add,
+                contentDescription = stringResource(R.string.add_to_playlist),
+                tint = palette.accent,
+                modifier = Modifier.size(20.dp),
+            )
+        }
     }
 }

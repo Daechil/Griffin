@@ -12,6 +12,7 @@
     <string name="enable_high_performance_confirmation">仅当 Griffin 的电量使用设置为“不受限制”时才启用。设备发热或电量不足时，Android 仍可能限制刷新率。</string>
     <string name="discord_sign_in_footer">登录会打开 Discord 的登录页面，你不会在 Griffin 中输入任何内容。</string>
     <string name="saved_to_bitchord_folder">已保存到 Music/Griffin</string>
+    <string name="lastfm_waiting_for_approval">请在 Last.fm 页面上授权 Griffin，然后返回此处。其余步骤会自动完成。</string>
     <string name="sources_order_footer">如果某个来源没有该曲目或无法访问，Griffin 会尝试下一个来源。排在 YouTube 之前的来源如果返回更好的版本，可以替换其录音。</string>
     <string name="default_replay_holder">Griffin 听众</string>
     <string name="lyrics_share_show_logo">显示 Griffin 标志</string>
@@ -20,10 +21,11 @@
     <string name="smb_description">将 Griffin 指向一个共享音乐文件夹 — 支持 SMB 的 NAS 或 Windows 共享。</string>
     <string name="counted_on_device_with_bitchord">由 Griffin 在此设备上统计</string>
     <string name="listen_together_share_text">在 Griffin 上和我一起听 — 派对代码 %1$s</string>
+    <string name="auto_local_permission_subtitle">在手机上打开 Griffin 以允许访问</string>
     <string name="add_addon_detail">将 Griffin 指向你自建或获取链接的插件服务器</string>
     <string name="addon_url_description">粘贴插件网址 — 根目录或 manifest.json 均可。Griffin 会读取其搜索和流式播放内容，并通过标准 HTTP 请求曲目。</string>
     <string name="source_unrecognised">Griffin 无法识别该链接</string>
-    <string name="auto_login_subtitle">Open Griffin on your phone to sign in</string>
+    <string name="auto_login_subtitle">在手机上打开 Griffin 以登录</string>
     <string name="equalizer_footer">Shapes the sound inside Griffin， before it reaches the system.</string>
     <string name="system_equalizer_footer">Runs after Griffin\'s， on the whole audio session. Using both applies both.</string>
     <string name="onboarding_title">数百万首歌曲，在 Griffin 上畅听</string>
@@ -32,4 +34,9 @@
     <string name="bit_perfect_mode_usb_direct_subtitle">Griffin 可在任何 Android 版本上直接驱动 DAC，并在 DAC 上设置音量。需要 USB 权限。声音可能比普通输出大得多。</string>
     <string name="usb_allow_fixed_volume_confirm_message">Griffin 无法设置此类 DAC 的音量，因此它会以满刻度播放，只有 DAC 自身的旋钮（如果有）才能控制响度。使用灵敏的耳机时，声音可能大到危险。</string>
     <string name="replay_year_opener_start">你在 Griffin 的</string>
+    <string name="proxy_enable_subtitle">通过下方代理发送 Griffin 的网络请求。</string>
+    <string name="proxy_subtitle">通过 HTTP、HTTPS 或 SOCKS5 代理路由 Griffin。</string>
+    <string name="connect_subtitle">通过 Wi-Fi、热点或 USB 在桌面版 Griffin 上播放</string>
+    <string name="connect_visible_subtitle">允许此网络中电脑上的 Griffin 发现本手机。只有已配对的电脑才能控制它。</string>
+    <string name="connect_how_to_pair">在电脑上打开 Griffin → Devices → Pair a phone，然后在此处接受代码。</string>
 </resources>

@@ -549,7 +549,9 @@ class AddonClient(
         /**
          * A base URL from whatever the user pasted.
          *
-         * Both forms the spec names are accepted — `https://host/` and
+         * An [AddonUrlCodec] share blob is decoded first, so a paste of
+         * `{"url":"..."}` (or its base64) lands on the same base as the URL
+         * itself. Both forms the spec names are accepted — `https://host/` and
          * `https://host/manifest.json` — because both are what people copy: an
          * addon's page lists one and the browser's address bar shows the other.
          * A token-bearing URL is left entirely intact apart from that filename,
@@ -563,7 +565,7 @@ class AddonClient(
          * to `…/addon.json/search`.
          */
         fun normalizeBase(raw: String): String {
-            val trimmed = raw.trim().trimEnd('/')
+            val trimmed = AddonUrlCodec.resolve(raw).trim().trimEnd('/')
             val lastSegment = trimmed.substringAfterLast('/', "")
             return if (lastSegment.endsWith(".json", ignoreCase = true) && trimmed.contains("://")) {
                 trimmed.dropLast(lastSegment.length).trimEnd('/')

@@ -157,6 +157,18 @@ class AudioOutputPolicyTest {
 
     @OptIn(UnstableApi::class)
     @Test
+    fun ac4TriesPlatformDecoderForAtmos() {
+        var delegated = false
+        val selector = withoutUnreliablePlatformDecoders(MediaCodecSelector { mime, _, _ ->
+            delegated = mime == MimeTypes.AUDIO_AC4
+            emptyList()
+        })
+        selector.getDecoderInfos(MimeTypes.AUDIO_AC4, false, false)
+        assertTrue(delegated)
+    }
+
+    @OptIn(UnstableApi::class)
+    @Test
     fun flacUsesFfmpegLazilyWhenSupportedWithoutCallingDelegate() {
         var flacProbeCalls = 0
         var delegateCalled = false

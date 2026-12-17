@@ -12,6 +12,7 @@
     <string name="enable_high_performance_confirmation">Griffinのバッテリー使用が「制限なし」に設定されている場合のみ有効にしてください。デバイスが熱くなったり電力が少なくなったりすると、Androidがリフレッシュレートを制限することがあります。</string>
     <string name="discord_sign_in_footer">ログインするとDiscordのログインページが開きます。Griffinに何かが入力されることはありません。</string>
     <string name="saved_to_bitchord_folder">Music/Griffinに保存済み</string>
+    <string name="lastfm_waiting_for_approval">Last.fm のページで Griffin を許可してから、ここに戻ってください。あとは自動で完了します。</string>
     <string name="sources_order_footer">ソースにトラックがない、またはアクセスできない場合、Griffinは次のソースを試します。YouTubeより上のソースは、より良いバージョンが見つかった場合にその録音を置き換えられます。</string>
     <string name="default_replay_holder">Griffinリスナー</string>
     <string name="lyrics_share_show_logo">Griffinのロゴを表示</string>
@@ -20,10 +21,11 @@
     <string name="smb_description">Griffinを共有の音楽フォルダーに接続します — SMB対応のNASやWindows共有を使えます。</string>
     <string name="counted_on_device_with_bitchord">Griffinでこのデバイス内で集計</string>
     <string name="listen_together_share_text">Griffin で一緒に聴こう — パーティーコード %1$s</string>
+    <string name="auto_local_permission_subtitle">スマートフォンで Griffin を開いて許可してください</string>
     <string name="add_addon_detail">ホストしているかリンクを受け取ったアドオン サーバーを Griffin に指定します</string>
     <string name="addon_url_description">アドオンの URL（ルートまたは manifest.json）を貼り付けます。Griffin が検索および再生できる曲を読み取ります。</string>
     <string name="source_unrecognised">Griffin はそのリンクを認識できませんでした</string>
-    <string name="auto_login_subtitle">Open Griffin on your phone to sign in</string>
+    <string name="auto_login_subtitle">スマートフォンで Griffin を開いてログインしてください</string>
     <string name="equalizer_footer">Shapes the sound inside Griffin， before it reaches the system.</string>
     <string name="system_equalizer_footer">Runs after Griffin\'s， on the whole audio session. Using both applies both.</string>
     <string name="onboarding_title">数百万曲を Griffin でストリーミング</string>
@@ -32,4 +34,9 @@
     <string name="bit_perfect_mode_usb_direct_subtitle">どの Android バージョンでも Griffin が DAC を直接制御し、音量は DAC 側で設定します。USB の権限を求めます。通常の出力よりかなり大きな音になることがあります。</string>
     <string name="usb_allow_fixed_volume_confirm_message">Griffin はこの種の DAC の音量を設定できないため、フルスケールで再生され、DAC 自体のつまみ（ある場合）でのみ音量を調節できます。感度の高いヘッドホンでは危険なほど大きな音になることがあります。</string>
     <string name="replay_year_opener_start">Griffinでの</string>
+    <string name="proxy_enable_subtitle">Griffin のネットワークリクエストを以下のプロキシ経由で送信します。</string>
+    <string name="proxy_subtitle">Griffin を HTTP、HTTPS、SOCKS5 プロキシ経由でルーティングします。</string>
+    <string name="connect_subtitle">Wi-Fi、テザリング、USB経由でデスクトップ版Griffinで再生</string>
+    <string name="connect_visible_subtitle">このネットワーク上のPCのGriffinがこのスマートフォンを見つけられるようにします。操作できるのはペア設定したPCだけです。</string>
+    <string name="connect_how_to_pair">PCでGriffinを開き、Devices → Pair a phone を選んでから、ここでコードを承認してください。</string>
 </resources>

@@ -57,7 +57,24 @@ object YtMusicRepository {
     private val versionTimeMaps = ConcurrentHashMap<Pair<String, String>, VersionTimeMap>()
 
     fun cachedAudioVersion(videoId: String): Song? = audioVersionCache[videoId]
+    fun cachedAudioVersionFor(song: Song): Song? {
+        val cached = cachedAudioVersion(song.videoId) ?: return null
+        if (cached.videoId == song.videoId) return song
+        return TrackMatcher.audioReplacement(listOf(cached), TrackMatcher.targetOf(song))
+    }
+
     fun cachedVideoVersion(videoId: String): Song? = videoVersionCache[videoId]
+
+    /**
+     * Records the audio row chosen for [videoId] by a caller that did not find
+     * it through [resolveAudio] — currently an addon match from the setting
+     * that replaces music videos with their tracks. Caching it here keeps the
+     * next queue conversion, and a manual switch back to audio, from searching
+     * again for a row that has already been picked.
+     */
+    fun rememberAudioVersion(videoId: String, audio: Song) {
+        audioVersionCache[videoId] = audio
+    }
 
     /** Switching [audioId] back to video returns to [video], the row it was converted from. */
     fun rememberVideoVersion(audioId: String, video: Song) {
@@ -80,11 +97,20 @@ object YtMusicRepository {
      * signed in, it keeps paging into mood mixes and more personalised
      * shelves the same way the official app does as you scroll; signed out
      * it's empty and there's nothing more to fetch.
+     *
+     * [chipParams] narrows it to one of the chips across the top (Energize,
+     * Workout, Relax…), as the official app does; [moreHome] pages a chip's
+     * feed the same way.
      */
-    suspend fun home(): Result<HomeFeed> = call("home") {
-        val home = Innertube.browse("FEmusic_home")
-        HomeFeed(InnertubeParser.parseHome(home), InnertubeParser.continuationToken(home))
-    }
+    suspend fun home(chipParams: String? = null): Result<HomeFeed> =
+        call(if (chipParams == null) "home" else "home:chip") {
+            val home = Innertube.browse("FEmusic_home", chipParams)
+            HomeFeed(
+                shelves = InnertubeParser.parseHome(home),
+                continuation = InnertubeParser.continuationToken(home),
+                chips = InnertubeParser.parseHomeChips(home),
+            )
+        }
 
     /** Recently played is rendered independently, at the top of the Play page. */
     suspend fun homeRecentlyPlayed(): Result<HomeShelf?> = call("home:recent") { recentlyPlayed() }
@@ -204,12 +230,12 @@ object YtMusicRepository {
     }
 
     /**
-     * Recommended discovery tracks for Quick Picks, strictly excluding listening history and recents.
+     * Steps 1 and 2 of [quickPicks], off a home feed already fetched: a "Quick picks"
+     * style shelf when it is a list worth playing, and every other shelf's songs after it
+     * otherwise. A "Top Picks for You" shelf can be mostly album and artist cards: one
+     * playable card was the car's whole Quick picks tab.
      */
-    suspend fun quickPicks(excludeSongIds: Set<String> = emptySet()): Result<List<Song>> = call("quickPicks") {
-        val homeRaw = runCatchingCancellable { Innertube.browse("FEmusic_home") }.getOrNull()
-        val shelves = if (homeRaw != null) InnertubeParser.parseHome(homeRaw) else emptyList()
-
+    internal fun quickPicksFromHome(shelves: List<HomeShelf>, excludeSongIds: Set<String>): List<Song> {
         // 1. Direct "Quick picks" or "Mix" or "Recommendations" shelf
         val qpShelf = shelves.firstOrNull {
             it.title.contains("quick", ignoreCase = true) ||
@@ -227,7 +253,7 @@ object YtMusicRepository {
                 )
             }
         }.orEmpty()
-        if (qpSongs.isNotEmpty()) return@call qpSongs
+        if (qpSongs.size >= MIN_QUICK_PICKS) return qpSongs
 
         // 2. All shelves on Home (excluding shelves mentioning recent/history, and skipping top shelf if multiple exist)
         val candidateShelves = if (shelves.size > 1) {
@@ -238,7 +264,7 @@ object YtMusicRepository {
             }
         } else shelves
 
-        val homeShelfSongs = candidateShelves.flatMap { shelf ->
+        val homeShelfSongs = qpSongs + candidateShelves.flatMap { shelf ->
             shelf.items.mapNotNull { item ->
                 item.videoId?.takeUnless { it in excludeSongIds }?.let { vid ->
                     Song(
@@ -249,12 +275,30 @@ object YtMusicRepository {
                     )
                 }
             }
-        }.distinctBy { it.videoId }
+        }
 
-        if (homeShelfSongs.isNotEmpty()) return@call homeShelfSongs
+        return homeShelfSongs.distinctBy { it.videoId }
+    }
+
+    private const val MIN_QUICK_PICKS = 5
+
+    /**
+     * Recommended discovery tracks for Quick Picks, strictly excluding listening history and recents.
+     * [shelves] is a home feed the caller already has; only without one is FEmusic_home fetched.
+     */
+    suspend fun quickPicks(
+        excludeSongIds: Set<String> = emptySet(),
+        shelves: List<HomeShelf>? = null,
+    ): Result<List<Song>> = call("quickPicks") {
+        val home = shelves ?: runCatchingCancellable { InnertubeParser.parseHome(Innertube.browse("FEmusic_home")) }.getOrDefault(emptyList())
+
+        // Each step below tops the list up rather than replacing it: a home feed of mostly
+        // album and artist cards can hold a single song, and one card is no list to drive with.
+        val fromHome = quickPicksFromHome(home, excludeSongIds)
+        if (fromHome.size >= MIN_QUICK_PICKS) return@call fromHome
 
         // 3. Any shelf items on Home that have videoId
-        val allHomeTrackSongs = shelves.flatMap { shelf ->
+        val allHomeTrackSongs = home.flatMap { shelf ->
             shelf.items.mapNotNull { item ->
                 item.videoId?.let { vid ->
                     Song(
@@ -267,8 +311,8 @@ object YtMusicRepository {
             }
         }.distinctBy { it.videoId }
 
-        val uniqueAllHome = allHomeTrackSongs.filterNot { it.videoId in excludeSongIds }
-        if (uniqueAllHome.isNotEmpty()) return@call uniqueAllHome
+        val uniqueAllHome = (fromHome + allHomeTrackSongs.filterNot { it.videoId in excludeSongIds }).distinctBy { it.videoId }
+        if (uniqueAllHome.size >= MIN_QUICK_PICKS) return@call uniqueAllHome
 
         // 4. Explore / New releases
         val explore = runCatchingCancellable { shelvesOf("FEmusic_new_releases") }.getOrDefault(emptyList())
@@ -285,7 +329,8 @@ object YtMusicRepository {
             }
         }.distinctBy { it.videoId }
 
-        if (exploreSongs.isNotEmpty()) return@call exploreSongs
+        val topped = (uniqueAllHome + exploreSongs).distinctBy { it.videoId }
+        if (topped.isNotEmpty()) return@call topped
 
         // 5. Fallback if everything was filtered out
         allHomeTrackSongs.ifEmpty { exploreSongs }
@@ -429,7 +474,7 @@ object YtMusicRepository {
      * Returns [song] unchanged when it isn't a video, or when nothing better
      * turns up — playing the video's own audio track beats guessing at a
      * substitute. It only runs when asked for: the player's switch, or the
-     * music-only setting, never otherwise as part of queueing or playback.
+     * video-to-track setting, never otherwise as part of queueing or playback.
      *
      * "Nothing turned up" is only remembered when the searches actually
      * answered. A search that failed says nothing about the song, and caching
@@ -441,12 +486,13 @@ object YtMusicRepository {
      */
     suspend fun resolveAudio(song: Song): Song {
         if (!song.isVideo) return song
-        audioVersionCache[song.videoId]?.let { return it }
-        officialVersion(song, wantAudio = true)?.let { audio ->
+        val target = TrackMatcher.targetOf(song)
+        if (target.title.isBlank() || TrackMatcher.isUnnamed(target.artist)) return song
+        cachedAudioVersionFor(song)?.let { return it }
+        officialVersion(song, wantAudio = true)?.let { TrackMatcher.audioReplacement(listOf(it), target) }?.let { audio ->
             audioVersionCache[song.videoId] = audio
             return audio
         }
-        val target = TrackMatcher.targetOf(song)
         var searchFailed = false
         for (query in TrackMatcher.queries(target)) {
             val candidates = search(query, SearchFilter.SONGS)
@@ -455,16 +501,7 @@ object YtMusicRepository {
                 ?.filterIsInstance<SearchResult.Track>()
                 ?.map { it.song }
                 .orEmpty()
-            TrackMatcher.best(candidates, target)?.let { match ->
-                Log.d(TAG, "audio switch: '${song.title}' -> '${match.title}' ($query)")
-                audioVersionCache[song.videoId] = match
-                return match
-            }
-            // Music-video timing is visual timing, not the audio release's
-            // timing. The manual switch may therefore use the exact official
-            // song/artist match even when the video has a long intro or outro.
-            TrackMatcher.bestOfficialAudioForVideo(candidates, target)?.let { match ->
-                Log.d(TAG, "audio switch: accepted video/runtime drift '${song.title}' -> '${match.title}' ($query)")
+            TrackMatcher.audioReplacement(candidates, target)?.let { match ->
                 audioVersionCache[song.videoId] = match
                 return match
             }

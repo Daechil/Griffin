@@ -20,6 +20,11 @@ import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeSource
 import org.jetbrains.compose.resources.stringArrayResource
 import org.jetbrains.compose.resources.stringResource
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.Row
 
 // The player's lyrics and queue, standing on their own outside it: what a
 // window shows in a column beside the page, the way Apple Music's sidebar
@@ -65,6 +70,7 @@ fun LyricsSidePanel(
         loadingText = lyricsLoadingText,
         haptics = haptics,
     )
+    val karaokeFeature by PlayerSettings.karaokeFeature.collectAsStateWithLifecycle()
     // The provider drawer frosts this column, not the page beside it.
     val haze = remember { HazeState() }
     var showLyricsProviders by remember { mutableStateOf(false) }
@@ -83,20 +89,10 @@ fun LyricsSidePanel(
                 status = lyricsTranslation.status,
                 onStatusClick = { showLyricsProviders = true },
                 romanizationToggle = {
-                    ReadingToggleButtons(
-                        lyricsTranslation = lyricsTranslation,
-                        enabled = !lyrics.isNullOrEmpty(),
-                    )
+                    LyricsToggles(lyricsTranslation, lyrics, karaokeFeature, left = true)
                 },
                 translationToggle = {
-                    TranslationToggleButton(
-                        state = lyricsTranslation.translationState,
-                        showingTranslation = lyricsTranslation.showingTranslation,
-                        badge = lyricsTranslation.byClaude,
-                        onLongClick = lyricsTranslation.retranslate,
-                        enabled = !lyrics.isNullOrEmpty(),
-                        onClick = lyricsTranslation.toggleTranslation,
-                    )
+                    LyricsToggles(lyricsTranslation, lyrics, karaokeFeature, left = false)
                 },
                 showMeaningToggle = songMeaningAvailable,
                 meaningToggle = {

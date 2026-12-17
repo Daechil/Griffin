@@ -12,6 +12,7 @@
     <string name="enable_high_performance_confirmation">เปิดใช้งานเฉพาะเมื่อการใช้แบตเตอรี่ของ Griffin ตั้งเป็นไม่จำกัด Android ยังสามารถจำกัดอัตรารีเฟรชเมื่ออุปกรณ์ร้อนหรือแบตเตอรี่ต่ำ</string>
     <string name="discord_sign_in_footer">การลงชื่อเข้าใช้จะเปิดหน้าเข้าสู่ระบบของ Discord ไม่มีการพิมพ์สิ่งใดลงใน Griffin</string>
     <string name="saved_to_bitchord_folder">บันทึกลง Music/Griffin แล้ว</string>
+    <string name="lastfm_waiting_for_approval">อนุญาต Griffin ในหน้า Last.fm แล้วกลับมาที่นี่ ส่วนที่เหลือจะเสร็จเอง</string>
     <string name="sources_order_footer">หากแหล่งข้อมูลหนึ่งไม่มีแทร็กหรือเชื่อมต่อไม่ได้ Griffin จะลองแหล่งถัดไป แหล่งข้อมูลที่อยู่เหนือ YouTube สามารถแทนที่การบันทึกของ YouTube ได้เมื่อให้เวอร์ชันที่ดีกว่า</string>
     <string name="default_replay_holder">ผู้ฟัง Griffin</string>
     <string name="lyrics_share_show_logo">แสดงโลโก้ Griffin</string>
@@ -20,7 +21,8 @@
     <string name="smb_description">เชื่อม Griffin กับโฟลเดอร์เพลงที่แชร์ — NAS หรือโฟลเดอร์แชร์ของ Windows ผ่าน SMB</string>
     <string name="counted_on_device_with_bitchord">นับบนอุปกรณ์นี้ด้วย Griffin</string>
     <string name="listen_together_share_text">มาฟังกับฉันใน Griffin — รหัสปาร์ตี้ %1$s</string>
-    <string name="auto_login_subtitle">Open Griffin on your phone to sign in</string>
+    <string name="auto_local_permission_subtitle">เปิด Griffin ในโทรศัพท์เพื่ออนุญาต</string>
+    <string name="auto_login_subtitle">เปิด Griffin ในโทรศัพท์เพื่อลงชื่อเข้าใช้</string>
     <string name="source_unrecognised">Griffin could not tell what that link is</string>
     <string name="equalizer_footer">Shapes the sound inside Griffin, before it reaches the system.</string>
     <string name="system_equalizer_footer">Runs after Griffin\'s, on the whole audio session. Using both applies both.</string>
@@ -32,4 +34,9 @@
     <string name="bit_perfect_mode_usb_direct_subtitle">Griffin ควบคุม DAC เองบน Android ทุกเวอร์ชัน และตั้งระดับเสียงที่ DAC ต้องขอสิทธิ์ USB เสียงอาจดังกว่าเอาต์พุตปกติมาก</string>
     <string name="usb_allow_fixed_volume_confirm_message">Griffin ตั้งระดับเสียงของ DAC ประเภทนี้ไม่ได้ จึงเล่นที่ระดับเต็มสเกล และมีเพียงปุ่มหมุนของ DAC เอง (หากมี) ที่ควบคุมความดังได้ เสียงอาจดังจนเป็นอันตรายกับหูฟังที่มีความไวสูง</string>
     <string name="replay_year_opener_end">ของคุณใน Griffin</string>
+    <string name="proxy_enable_subtitle">ส่งคำขอเครือข่ายของ Griffin ผ่านพร็อกซีด้านล่าง</string>
+    <string name="proxy_subtitle">กำหนดเส้นทาง Griffin ผ่านพร็อกซี HTTP, HTTPS หรือ SOCKS5</string>
+    <string name="connect_subtitle">เล่นบน Griffin บนเดสก์ท็อปผ่าน Wi-Fi ฮอตสปอต หรือ USB</string>
+    <string name="connect_visible_subtitle">ให้ Griffin บน PC ในเครือข่ายนี้ค้นหาโทรศัพท์เครื่องนี้ได้ เฉพาะ PC ที่คุณจับคู่เท่านั้นที่ควบคุมได้</string>
+    <string name="connect_how_to_pair">บน PC ให้เปิด Griffin → Devices → Pair a phone แล้วยอมรับรหัสที่นี่</string>
 </resources>

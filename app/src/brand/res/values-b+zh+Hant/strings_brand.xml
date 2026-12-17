@@ -12,6 +12,7 @@
     <string name="enable_high_performance_confirmation">僅當 Griffin 的電量使用設定為“不受限制”時才啟用。裝置發熱或電量不足時，Android 仍可能限制重新整理率。</string>
     <string name="discord_sign_in_footer">登入會開啟 Discord 的登入頁面，你不會在 Griffin 中輸入任何內容。</string>
     <string name="saved_to_bitchord_folder">已儲存到 Music/Griffin</string>
+    <string name="lastfm_waiting_for_approval">請在 Last.fm 頁面上授權 Griffin，然後返回此處。其餘步驟會自動完成。</string>
     <string name="sources_order_footer">如果某個來源沒有該曲目或無法訪問，Griffin 會嘗試下一個來源。排在 YouTube 之前的來源如果返回更好的版本，可以替換其錄音。</string>
     <string name="default_replay_holder">Griffin 聽眾</string>
     <string name="lyrics_share_show_logo">顯示 Griffin 標誌</string>
@@ -20,10 +21,11 @@
     <string name="smb_description">將 Griffin 指向一個共享音樂資料夾 — 支援 SMB 的 NAS 或 Windows 共享。</string>
     <string name="counted_on_device_with_bitchord">由 Griffin 在此裝置上統計</string>
     <string name="listen_together_share_text">在 Griffin 上和我一起聽 — 派對程式碼 %1$s</string>
+    <string name="auto_local_permission_subtitle">在手機上開啟 Griffin 以允許存取</string>
     <string name="add_addon_detail">將 Griffin 指向你自建或獲取連結的外掛伺服器</string>
     <string name="addon_url_description">貼上外掛網址 — 根目錄或 manifest.json 均可。Griffin 會讀取其搜尋和流式播放內容，並透過標準 HTTP 請求曲目。</string>
     <string name="source_unrecognised">Griffin 無法識別該連結</string>
-    <string name="auto_login_subtitle">Open Griffin on your phone to sign in</string>
+    <string name="auto_login_subtitle">在手機上開啟 Griffin 以登入</string>
     <string name="equalizer_footer">Shapes the sound inside Griffin， before it reaches the system.</string>
     <string name="system_equalizer_footer">Runs after Griffin\'s， on the whole audio session. Using both applies both.</string>
     <string name="onboarding_title">數百萬首歌曲，在 Griffin 上暢聽</string>
@@ -32,4 +34,6 @@
     <string name="bit_perfect_mode_usb_direct_subtitle">Griffin 可在任何 Android 版本上直接驅動 DAC，並在 DAC 上設定音量。需要 USB 權限。聲音可能比一般輸出大得多。</string>
     <string name="usb_allow_fixed_volume_confirm_message">Griffin 無法設定這類 DAC 的音量，因此會以滿刻度播放，只有 DAC 本身的旋鈕（如果有）才能控制響度。使用靈敏的耳機時，聲音可能大到危險。</string>
     <string name="replay_year_opener_start">你在 Griffin 的</string>
+    <string name="proxy_enable_subtitle">透過下方代理傳送 Griffin 的網路要求。</string>
+    <string name="proxy_subtitle">透過 HTTP、HTTPS 或 SOCKS5 代理路由 Griffin。</string>
 </resources>

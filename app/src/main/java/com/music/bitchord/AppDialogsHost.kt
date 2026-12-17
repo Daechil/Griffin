@@ -553,34 +553,7 @@ internal fun AppDialogsHost(
 
     // ---- Update available (once per launch; held until the welcome is done) ----
     if (dialogs.showUpdateDialog && onboardingComplete) {
-        updateNotice?.let { update ->
-            UpdateAvailableDialog(
-                version = update.version,
-                notes = update.notes,
-                hazeState = hazeState,
-                onDismiss = { dialogs.showUpdateDialog = false },
-                onDownload = {
-                    if (update.apkUrl != null) {
-                        scope.launch { AppUpdateChecker.downloadApk(context) }
-                    } else {
-                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(update.releaseUrl)))
-                        dialogs.showUpdateDialog = false
-                    }
-                },
-                onCancelDownload = {
-                    AppUpdateChecker.cancelDownload()
-                },
-                onInstall = {
-                    val ready = AppUpdateChecker.download.value as? AppUpdateChecker.DownloadState.Ready
-                    ready?.let { AppUpdateChecker.installApk(context, it.file) }
-                },
-                onOpenReleasePage = {
-                    AppUpdateChecker.resetDownload()
-                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(update.releaseUrl)))
-                    dialogs.showUpdateDialog = false
-                },
-            )
-        }
+        updateNotice?.let { update -> UpdateDialogHost(update, hazeState) { dialogs.showUpdateDialog = false } }
     }
 
     if (dialogs.showLyricsSources) {
@@ -719,46 +692,7 @@ internal fun AppDialogsHost(
     }
 
     if (dialogs.showLastfmLogin) {
-        var usernameInput by remember { mutableStateOf("") }
-        var passwordInput by remember { mutableStateOf("") }
-        var lastfmError by remember { mutableStateOf<String?>(null) }
-        var lastfmLoading by remember { mutableStateOf(false) }
-        LastfmLoginAlert(
-            hazeState = hazeState,
-            usernameInput = usernameInput,
-            onUsernameInputChange = { usernameInput = it },
-            passwordInput = passwordInput,
-            onPasswordInputChange = { passwordInput = it },
-            error = lastfmError,
-            loading = lastfmLoading,
-            onSignIn = {
-                lastfmLoading = true
-                lastfmError = null
-                scope.launch {
-                    try {
-                        LastFM.initialize(
-                            apiKey = AppSettings.lastfmApiKey.value,
-                            secret = AppSettings.lastfmSecret.value,
-                        )
-                        LastFM.getMobileSession(usernameInput.trim(), passwordInput)
-                            .onSuccess { auth ->
-                                AppSettings.setLastfmSessionKey(auth.session.key)
-                                AppSettings.setLastfmUsername(auth.session.name)
-                                AppSettings.setLastfmEnabled(true)
-                                dialogs.showLastfmLogin = false
-                            }
-                            .onFailure { e ->
-                                lastfmError = e.message ?: context.getString(R.string.login_failed)
-                            }
-                    } catch (e: Exception) {
-                        lastfmError = e.message ?: context.getString(R.string.login_failed)
-                    } finally {
-                        lastfmLoading = false
-                    }
-                }
-            },
-            onDismiss = { if (!lastfmLoading) dialogs.showLastfmLogin = false },
-        )
+        LastfmSignInHost(hazeState) { dialogs.showLastfmLogin = false }
     }
 
     if (dialogs.showWebDavEditor) {

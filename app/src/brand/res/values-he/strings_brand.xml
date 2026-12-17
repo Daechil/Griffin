@@ -12,6 +12,7 @@
     <string name="enable_high_performance_confirmation">הפעל רק אם השימוש בסוללה של Griffin מוגדר ללא הגבלה. אנדרואיד עדיין יכולה להגביל את קצב הרענון כשהמכשיר חם או כשהסוללה חלשה.</string>
     <string name="discord_sign_in_footer">הכניסה פותחת את עמוד ההתחברות של דיסקורד. שום דבר אינו מוקלד ב-Griffin.</string>
     <string name="saved_to_bitchord_folder">נשמר ב-Music/Griffin</string>
+    <string name="lastfm_waiting_for_approval">אשרו את Griffin בדף של Last.fm ואז חזרו לכאן. השאר יקרה אוטומטית.</string>
     <string name="sources_order_footer">אם למקור אין רצועה, Griffin מנסה את הבא. מקורות מעל YouTube יכולים להחליפו כשהם מוצאים גרסה טובה יותר.</string>
     <string name="default_replay_holder">מאזין Griffin</string>
     <string name="lyrics_share_show_logo">הצגת הלוגו של Griffin</string>
@@ -20,9 +21,10 @@
     <string name="smb_description">כוונו את Griffin לתיקיית מוזיקה משותפת — NAS או שיתוף Windows דרך SMB.</string>
     <string name="counted_on_device_with_bitchord">נספר במכשיר זה עם Griffin</string>
     <string name="listen_together_share_text">תאזינו איתי ב-Griffin — קוד מסיבה %1$s</string>
+    <string name="auto_local_permission_subtitle">פתחו את Griffin בטלפון כדי לאפשר זאת</string>
     <string name="add_addon_detail">חבר את Griffin לשרת תוספים</string>
     <string name="source_unrecognised">Griffin לא זיהה את הקישור הזה</string>
-    <string name="auto_login_subtitle">Open Griffin on your phone to sign in</string>
+    <string name="auto_login_subtitle">יש לפתוח את Griffin בטלפון כדי להתחבר</string>
     <string name="equalizer_footer">Shapes the sound inside Griffin, before it reaches the system.</string>
     <string name="system_equalizer_footer">Runs after Griffin\'s, on the whole audio session. Using both applies both.</string>
     <string name="onboarding_title">מיליוני שירים, בסטרימינג ב-Griffin</string>
@@ -31,4 +33,9 @@
     <string name="bit_perfect_mode_usb_direct_subtitle">Griffin מפעיל את ה-DAC בעצמו, בכל גרסת Android, וקובע את עוצמת הקול ב-DAC. מבקש הרשאת USB. עשוי להישמע חזק בהרבה מהפלט הרגיל.</string>
     <string name="usb_allow_fixed_volume_confirm_message">Griffin לא יכול לקבוע את עוצמת הקול של DAC מסוג זה, ולכן הוא מנגן בעוצמה מלאה ורק הכפתור שלו עצמו, אם יש כזה, שולט בעוצמה. הצליל עלול להיות חזק באופן מסוכן עם אוזניות רגישות.</string>
     <string name="replay_year_opener_end">שלך ב-Griffin</string>
+    <string name="proxy_enable_subtitle">שלח את בקשות הרשת של Griffin דרך הפרוקסי שלמטה.</string>
+    <string name="proxy_subtitle">נתב את Griffin דרך פרוקסי HTTP, HTTPS או SOCKS5.</string>
+    <string name="connect_subtitle">ניגון ב-Griffin למחשב דרך Wi-Fi, נקודה חמה או USB</string>
+    <string name="connect_visible_subtitle">מאפשר ל-Griffin במחשב ברשת הזו למצוא את הטלפון. רק מחשבים ששויכו יכולים לשלוט בו.</string>
+    <string name="connect_how_to_pair">במחשב, פתחו Griffin → Devices → Pair a phone ואז אשרו כאן את הקוד.</string>
 </resources>

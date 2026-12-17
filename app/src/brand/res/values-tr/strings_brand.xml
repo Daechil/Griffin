@@ -12,6 +12,7 @@
     <string name="enable_high_performance_confirmation">Yalnızca Griffin\'in pil kullanımı Sınırsız olarak ayarlıysa etkinleştirin. Cihaz ısındığında veya pil azaldığında Android yine de yenileme hızını sınırlayabilir.</string>
     <string name="discord_sign_in_footer">Giriş yapmak Discord\'un giriş sayfasını açar. Griffin\'e hiçbir şey yazılmaz.</string>
     <string name="saved_to_bitchord_folder">Müzik/Griffin klasörüne kaydedildi</string>
+    <string name="lastfm_waiting_for_approval">Last.fm sayfasında Griffin\'e izin verin, ardından buraya dönün. Gerisi kendiliğinden tamamlanır.</string>
     <string name="sources_order_footer">Bir kaynakta parça yoksa veya ulaşılamıyorsa Griffin bir sonrakini dener. YouTube üzerindeki kaynaklar daha iyi bir sürüm döndürdüklerinde onun kaydının yerini alabilir.</string>
     <string name="default_replay_holder">Griffin dinleyicisi</string>
     <string name="lyrics_share_show_logo">Griffin logosunu göster</string>
@@ -20,6 +21,7 @@
     <string name="smb_description">Griffin\'i paylaşılan bir müzik klasörüne yönlendir — SMB kullanan bir NAS ya da Windows paylaşımı.</string>
     <string name="counted_on_device_with_bitchord">Bu cihazda Griffin ile sayıldı</string>
     <string name="listen_together_share_text">Griffin’de benimle dinle — parti kodu %1$s</string>
+    <string name="auto_local_permission_subtitle">İzin vermek için telefonunda Griffin’i aç</string>
     <string name="add_addon_detail">Griffin\'i barındırdığınız veya bağlantısını aldığınız bir eklenti sunucusuna yönlendirin</string>
     <string name="addon_url_description">Eklentinin URL\'sini yapıştırın — kök dizin veya manifest.json. Griffin arama ve oynatma yeteneklerini okur.</string>
     <string name="source_unrecognised">Griffin bu bağlantıyı tanıyamadı</string>
@@ -32,4 +34,9 @@
     <string name="bit_perfect_mode_usb_direct_subtitle">Griffin, DAC\'ı her Android sürümünde kendisi yönetir ve ses düzeyini DAC üzerinde ayarlar. USB izni ister. Normal çıkıştan çok daha yüksek ses verebilir.</string>
     <string name="usb_allow_fixed_volume_confirm_message">Griffin bu tür bir DAC\'ın ses düzeyini ayarlayamaz, bu yüzden tam ölçekte çalar ve yalnızca varsa DAC\'ın kendi düğmesi ses düzeyini denetler. Hassas kulaklıklarla tehlikeli derecede yüksek olabilir.</string>
     <string name="replay_year_opener_start">Griffin’de</string>
+    <string name="proxy_enable_subtitle">Griffin\'in ağ isteklerini aşağıdaki proxy üzerinden gönder.</string>
+    <string name="proxy_subtitle">Griffin\'i bir HTTP, HTTPS veya SOCKS5 proxy üzerinden yönlendir.</string>
+    <string name="connect_subtitle">Wi-Fi, erişim noktası veya USB üzerinden masaüstü Griffin’de çalın</string>
+    <string name="connect_visible_subtitle">Bu ağdaki bir bilgisayarda çalışan Griffin’in bu telefonu bulmasını sağlar. Yalnızca eşleştirdiğiniz bilgisayarlar telefonu denetleyebilir.</string>
+    <string name="connect_how_to_pair">Bilgisayarınızda Griffin → Devices → Pair a phone bölümünü açın, ardından kodu burada onaylayın.</string>
 </resources>

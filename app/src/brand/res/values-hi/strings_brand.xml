@@ -12,6 +12,7 @@
     <string name="enable_high_performance_confirmation">इसे तभी चालू करें जब Griffin की बैटरी उपयोग सेटिंग “अप्रतिबंधित” पर हो। डिवाइस गर्म होने या पावर कम होने पर Android फिर भी रिफ़्रेश रेट सीमित कर सकता है।</string>
     <string name="discord_sign_in_footer">साइन इन करने पर Discord का लॉगिन पेज खुलता है। Griffin में कुछ भी टाइप नहीं किया जाता।</string>
     <string name="saved_to_bitchord_folder">Music/Griffin में सेव किया गया</string>
+    <string name="lastfm_waiting_for_approval">Last.fm पेज पर Griffin को अनुमति दें, फिर यहाँ वापस आएँ। बाकी अपने आप हो जाएगा।</string>
     <string name="sources_order_footer">अगर किसी स्रोत के पास कोई ट्रैक नहीं है या उस तक पहुंचा नहीं जा सकता, तो Griffin अगला स्रोत आज़माता है। YouTube से ऊपर के स्रोत बेहतर वर्शन मिलने पर उसकी रिकॉर्डिंग बदल सकते हैं।</string>
     <string name="default_replay_holder">Griffin श्रोता</string>
     <string name="lyrics_share_show_logo">Griffin लोगो दिखाएँ</string>
@@ -20,9 +21,10 @@
     <string name="smb_description">Griffin को किसी शेयर किए गए संगीत फ़ोल्डर से जोड़ें — SMB वाला कोई NAS या Windows शेयर।</string>
     <string name="counted_on_device_with_bitchord">इस डिवाइस पर Griffin के साथ गिना गया</string>
     <string name="listen_together_share_text">Griffin पर मेरे साथ सुनो — पार्टी कोड %1$s</string>
+    <string name="auto_local_permission_subtitle">अनुमति देने के लिए फ़ोन पर Griffin खोलें</string>
     <string name="add_addon_detail">Griffin को किसी एडऑन सर्वर से कनेक्ट करें</string>
     <string name="source_unrecognised">Griffin इस लिंक को पहचान नहीं सका</string>
-    <string name="auto_login_subtitle">Open Griffin on your phone to sign in</string>
+    <string name="auto_login_subtitle">साइन इन करने के लिए अपने फ़ोन पर Griffin खोलें</string>
     <string name="equalizer_footer">Shapes the sound inside Griffin, before it reaches the system.</string>
     <string name="system_equalizer_footer">Runs after Griffin\'s, on the whole audio session. Using both applies both.</string>
     <string name="onboarding_title">लाखों गाने, Griffin पर स्ट्रीम करें</string>
@@ -31,4 +33,9 @@
     <string name="bit_perfect_mode_usb_direct_subtitle">Griffin किसी भी Android वर्शन पर DAC को खुद चलाता है और वॉल्यूम DAC पर ही सेट करता है। USB अनुमति माँगता है। सामान्य आउटपुट से काफ़ी तेज़ हो सकता है।</string>
     <string name="usb_allow_fixed_volume_confirm_message">Griffin इस तरह के DAC का वॉल्यूम सेट नहीं कर सकता, इसलिए यह फ़ुल स्केल पर चलता है और सिर्फ़ DAC का अपना नॉब, अगर हो, आवाज़ नियंत्रित करता है। संवेदनशील हेडफ़ोन पर यह ख़तरनाक रूप से तेज़ हो सकता है।</string>
     <string name="replay_year_opener_start">Griffin पर आपका</string>
+    <string name="proxy_enable_subtitle">Griffin के नेटवर्क अनुरोध नीचे दिए गए प्रॉक्सी से भेजें।</string>
+    <string name="proxy_subtitle">Griffin को HTTP, HTTPS या SOCKS5 प्रॉक्सी से रूट करें।</string>
+    <string name="connect_subtitle">Wi-Fi, हॉटस्पॉट या USB से डेस्कटॉप के Griffin पर चलाएँ</string>
+    <string name="connect_visible_subtitle">इससे इस नेटवर्क के किसी PC पर मौजूद Griffin इस फ़ोन को ढूँढ सकता है। सिर्फ़ पेयर किए गए PC ही इसे कंट्रोल कर सकते हैं।</string>
+    <string name="connect_how_to_pair">अपने PC पर Griffin → Devices → Pair a phone खोलें, फिर यहाँ कोड स्वीकार करें।</string>
 </resources>

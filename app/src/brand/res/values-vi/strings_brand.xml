@@ -14,6 +14,7 @@
     <string name="add_addon_detail">Trỏ Griffin tới máy chủ tiện ích bạn tự lưu trữ hoặc được chia sẻ liên kết</string>
     <string name="discord_sign_in_footer">Đăng nhập sẽ mở trang đăng nhập của Discord. Không có thông tin nào được nhập vào Griffin.</string>
     <string name="saved_to_bitchord_folder">Đã lưu vào Music/Griffin</string>
+    <string name="lastfm_waiting_for_approval">Cho phép Griffin trên trang Last.fm rồi quay lại đây. Phần còn lại sẽ tự hoàn tất.</string>
     <string name="addon_url_description">Dán URL của tiện ích mở rộng — đường dẫn gốc hoặc manifest.json. Griffin sẽ đọc các mục có thể tìm kiếm và phát, sau đó yêu cầu bản nhạc qua giao thức HTTP tiêu chuẩn.</string>
     <string name="sources_order_footer">Nếu một nguồn không có bản nhạc hoặc không thể kết nối, Griffin sẽ thử nguồn tiếp theo. Các nguồn nằm trên YouTube có thể thay thế bản ghi âm của YouTube khi tìm được phiên bản tốt hơn.</string>
     <string name="default_replay_holder">Người nghe Griffin</string>
@@ -23,14 +24,20 @@
     <string name="webdav_description">Trỏ Griffin tới thư mục nhạc WebDAV — thư mục Music trên Nextcloud của bạn hoặc bất kỳ máy chủ nào hỗ trợ WebDAV.</string>
     <string name="smb_description">Trỏ Griffin tới thư mục nhạc chia sẻ — NAS hoặc máy Windows hỗ trợ SMB.</string>
     <string name="counted_on_device_with_bitchord">Được thống kê trên thiết bị này bằng Griffin</string>
-    <string name="auto_login_subtitle">Open Griffin on your phone to sign in</string>
+    <string name="auto_login_subtitle">Mở Griffin trên điện thoại để đăng nhập</string>
     <string name="equalizer_footer">Shapes the sound inside Griffin, before it reaches the system.</string>
     <string name="system_equalizer_footer">Runs after Griffin\'s, on the whole audio session. Using both applies both.</string>
     <string name="listen_together_share_text">Listen with me on Griffin — party code %1$s</string>
+    <string name="auto_local_permission_subtitle">Mở Griffin trên điện thoại để cho phép</string>
     <string name="onboarding_title">Hàng triệu bài hát, phát trực tuyến trên Griffin</string>
     <string name="bit_perfect_sheet_warning">Gửi bản nhạc đến DAC mà không thay đổi. Bộ chỉnh âm, chuẩn hóa âm lượng, chuyển bài mượt, Automix, tốc độ phát và âm lượng của Griffin được bỏ qua.</string>
     <string name="bit_perfect_mode_off_subtitle">Âm thanh đi qua bộ trộn của Android và các hiệu ứng của Griffin.</string>
     <string name="bit_perfect_mode_usb_direct_subtitle">Griffin tự điều khiển DAC trên mọi phiên bản Android và đặt âm lượng ngay trên DAC. Cần quyền USB. Có thể to hơn nhiều so với đầu ra thông thường.</string>
     <string name="usb_allow_fixed_volume_confirm_message">Griffin không thể đặt âm lượng cho loại DAC này, nên nó phát ở mức tối đa và chỉ núm vặn của chính DAC, nếu có, mới điều chỉnh độ to. Âm thanh có thể to đến mức nguy hiểm với tai nghe nhạy.</string>
     <string name="replay_year_opener_end">của bạn trên Griffin</string>
+    <string name="proxy_enable_subtitle">Gửi các yêu cầu mạng của Griffin qua proxy bên dưới.</string>
+    <string name="proxy_subtitle">Định tuyến Griffin qua proxy HTTP, HTTPS hoặc SOCKS5.</string>
+    <string name="connect_subtitle">Phát trên Griffin cho máy tính qua Wi-Fi, điểm phát sóng hoặc USB</string>
+    <string name="connect_visible_subtitle">Cho phép Griffin trên máy tính trong mạng này tìm thấy điện thoại. Chỉ máy tính đã ghép đôi mới điều khiển được.</string>
+    <string name="connect_how_to_pair">Trên máy tính, mở Griffin → Devices → Pair a phone, rồi chấp nhận mã tại đây.</string>
 </resources>

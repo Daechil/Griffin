@@ -12,6 +12,7 @@
     <string name="enable_high_performance_confirmation">Activez-le seulement si l\'utilisation de la batterie de Griffin est réglée sur Illimitée. Android peut tout de même limiter le taux de rafraîchissement lorsque l\'appareil est chaud ou en manque d\'énergie.</string>
     <string name="discord_sign_in_footer">La connexion ouvre la page de connexion de Discord. Rien n\'est saisi dans Griffin.</string>
     <string name="saved_to_bitchord_folder">Enregistrée dans Musique/Griffin</string>
+    <string name="lastfm_waiting_for_approval">Autorisez Griffin sur la page Last.fm, puis revenez ici. La suite se fait toute seule.</string>
     <string name="sources_order_footer">Si une source n\'a pas un titre ou est inaccessible, Griffin essaie la suivante. Les sources situées au-dessus de YouTube peuvent remplacer son enregistrement lorsqu\'elles renvoient une meilleure version.</string>
     <string name="default_replay_holder">Auditeur Griffin</string>
     <string name="lyrics_share_show_logo">Afficher le logo Griffin</string>
@@ -20,6 +21,7 @@
     <string name="smb_description">Reliez Griffin à un dossier de musique partagé : un NAS ou un partage Windows via SMB.</string>
     <string name="counted_on_device_with_bitchord">Calculé sur cet appareil avec Griffin</string>
     <string name="listen_together_share_text">Écoutez avec moi sur Griffin — code de session %1$s</string>
+    <string name="auto_local_permission_subtitle">Ouvrez Griffin sur votre téléphone pour l’autoriser</string>
     <string name="add_addon_detail">Pointez Griffin vers un serveur d\'extension hébergé ou partagé</string>
     <string name="addon_url_description">Collez l\'URL de l\'extension — racine ou manifest.json. Griffin lira ce qu\'il peut rechercher et diffuser.</string>
     <string name="source_unrecognised">Griffin n\'a pas reconnu ce lien</string>
@@ -32,4 +34,9 @@
     <string name="bit_perfect_mode_usb_direct_subtitle">Griffin pilote lui-même le DAC, sur toute version d\'Android, et règle le volume sur le DAC. Demande l\'autorisation USB. Le son peut être bien plus fort qu\'avec la sortie normale.</string>
     <string name="usb_allow_fixed_volume_confirm_message">Griffin ne peut pas régler le volume de ce type de DAC : il joue donc à pleine échelle et seul son propre bouton, s\'il en a un, contrôle le niveau. Cela peut être dangereusement fort avec un casque sensible.</string>
     <string name="replay_year_opener_end">dans Griffin</string>
+    <string name="proxy_enable_subtitle">Envoyer les requêtes réseau de Griffin via le proxy ci-dessous.</string>
+    <string name="proxy_subtitle">Acheminez Griffin via un proxy HTTP, HTTPS ou SOCKS5.</string>
+    <string name="connect_subtitle">Écoutez sur Griffin pour ordinateur via Wi-Fi, point d’accès ou USB</string>
+    <string name="connect_visible_subtitle">Permet à Griffin sur un PC de ce réseau de trouver ce téléphone. Seuls les PC associés peuvent le contrôler.</string>
+    <string name="connect_how_to_pair">Sur votre PC, ouvrez Griffin → Devices → Pair a phone, puis acceptez le code ici.</string>
 </resources>

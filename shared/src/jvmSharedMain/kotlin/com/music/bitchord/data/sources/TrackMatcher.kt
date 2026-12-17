@@ -167,10 +167,20 @@ object TrackMatcher {
      * A cover, remix or karaoke version still cannot cross the switch just
      * because it happens to share a title.
      */
+    fun audioReplacement(candidates: List<Song>, target: Target): Song? {
+        if (target.title.isBlank() || isUnnamed(target.artist)) return null
+        val audio = candidates.filterNot { it.isVideo }
+        return rankedForSource(audio, target).firstOrNull()?.song
+            ?: if (target.isVideo) bestOfficialAudioForVideo(audio, target) else null
+    }
+
     fun bestOfficialAudioForVideo(candidates: List<Song>, target: Target): Song? {
         val wanted = parseTitle(target.title, target.artist)
         if (wanted.core.isEmpty()) return null
-        return candidates
+        // Never waive the credit, version, album or synthetic-vocal guards for a video.
+        // Only the running time may include footage absent from the audio release.
+        return rankedForSource(candidates.filterNot { it.isVideo }, target.copy(durationSec = null))
+            .map { it.song }
             .mapNotNull { candidate ->
                 val got = parseTitle(candidate.title, candidate.artist)
                 if (wanted.core != got.core || wanted.versions != got.versions) return@mapNotNull null

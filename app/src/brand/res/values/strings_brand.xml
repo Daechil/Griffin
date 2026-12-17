@@ -17,6 +17,7 @@
     <string name="add_addon_detail">Point Griffin at an addon server you host or were given a link to</string>
     <string name="discord_sign_in_footer">Signing in opens Discord\'s login page. Nothing is typed into Griffin.</string>
     <string name="saved_to_bitchord_folder">Saved to Music/Griffin</string>
+    <string name="lastfm_waiting_for_approval">Allow Griffin on the Last.fm page, then come back here. This finishes on its own.</string>
     <string name="addon_url_description">Paste the addon’s URL — either its root or its manifest.json. Griffin reads what it can search and stream, then asks it for tracks over plain HTTP.</string>
     <string name="sources_order_footer">If a source does not have a track or cannot be reached, Griffin tries the next one. Sources above YouTube can replace its recording when they return a better version.</string>
     <string name="default_replay_holder">Griffin listener</string>
@@ -26,10 +27,16 @@
     <string name="smb_description">Point Griffin at a shared music folder — a NAS or Windows share speaking SMB.</string>
     <string name="counted_on_device_with_bitchord">Counted on this device with Griffin</string>
     <string name="listen_together_share_text">Listen with me on Griffin — party code %1$s</string>
+    <string name="auto_local_permission_subtitle">Open Griffin on your phone to allow it</string>
     <string name="bit_perfect_sheet_warning">Sends the track to the DAC unchanged. The equalizer, loudness normalization, crossfade, Automix, playback speed and Griffin\'s volume are bypassed.</string>
     <string name="bit_perfect_mode_off_subtitle">Audio goes through Android\'s mixer and Griffin\'s effects.</string>
     <string name="bit_perfect_mode_usb_direct_subtitle">Griffin drives the DAC itself, on any Android version, and sets its volume on the DAC. Asks for USB permission. Can be much louder than normal output.</string>
     <string name="usb_allow_fixed_volume_confirm_message">Griffin can\'t set this kind of DAC\'s volume, so it plays at full scale and only the DAC\'s own knob, if it has one, controls loudness. This can be dangerously loud with sensitive headphones.</string>
     <string name="onboarding_title">Millions of songs, stream on Griffin</string>
     <string name="replay_year_opener_end">in Griffin</string>
+    <string name="proxy_subtitle">Route Griffin through an HTTP, HTTPS or SOCKS5 proxy.</string>
+    <string name="proxy_enable_subtitle">Send Griffin\'s network requests through the proxy below.</string>
+    <string name="connect_subtitle">Play on Griffin for desktop over Wi-Fi, hotspot or USB</string>
+    <string name="connect_visible_subtitle">Lets Griffin on a PC on this network find this phone. Only PCs you pair can control it.</string>
+    <string name="connect_how_to_pair">On your PC, open Griffin → Devices → Pair a phone, then accept the code here.</string>
 </resources>

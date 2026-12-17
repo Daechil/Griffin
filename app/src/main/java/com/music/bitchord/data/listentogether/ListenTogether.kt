@@ -8,8 +8,8 @@ import android.net.Network
 import com.music.bitchord.BitChordApplication
 import com.music.bitchord.BuildConfig
 import com.music.bitchord.auth.EncryptedPrefs
-import com.music.bitchord.data.DebugLog as Log
 import com.music.bitchord.data.Http
+import com.music.bitchord.data.DebugLog as Log
 import com.music.bitchord.data.runCatchingCancellable
 import com.music.bitchord.data.settings.AppSettings
 import io.ktor.client.HttpClient
@@ -407,6 +407,11 @@ object ListenTogether {
     @Volatile
     private var activePartyServerBase: String? = null
     fun activePartyServerBase(): String? = activePartyServerBase
+
+    /** The invite URL for a code, pointing at whichever server holds the party. */
+    fun inviteLink(code: String): String {
+        return JamInviteLink.shareUrl(code, activePartyServerBase(), defaultServer)
+    }
 
     /** Whether idle operations are currently falling back to the default server. */
     val isUsingDefaultFallback: Boolean

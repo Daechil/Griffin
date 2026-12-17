@@ -12,6 +12,7 @@
     <string name="enable_high_performance_confirmation">Aktiviere dies nur, wenn der Akkuverbrauch von Griffin auf Uneingeschränkt gesetzt ist. Android kann die Bildwiederholrate weiterhin einschränken, wenn das Gerät heiß ist oder der Akku schwach ist.</string>
     <string name="discord_sign_in_footer">Die Anmeldung öffnet Discords Login-Seite. Es wird nichts in Griffin eingegeben.</string>
     <string name="saved_to_bitchord_folder">In Music/Griffin gespeichert</string>
+    <string name="lastfm_waiting_for_approval">Erlaube Griffin auf der Last.fm-Seite und kehre dann hierher zurück. Der Rest geschieht automatisch.</string>
     <string name="sources_order_footer">Wenn eine Quelle einen Titel nicht hat oder nicht erreichbar ist, versucht Griffin die nächste. Quellen über YouTube können dessen Aufnahme ersetzen, wenn sie eine bessere Version liefern.</string>
     <string name="default_replay_holder">Griffin-Hörer</string>
     <string name="lyrics_share_show_logo">Griffin-Logo anzeigen</string>
@@ -20,9 +21,10 @@
     <string name="smb_description">Verbinde Griffin mit einem freigegebenen Musikordner – einem NAS oder einer Windows-Freigabe per SMB.</string>
     <string name="counted_on_device_with_bitchord">Auf diesem Gerät mit Griffin gezählt</string>
     <string name="listen_together_share_text">Hör mit mir auf Griffin – Party-Code %1$s</string>
+    <string name="auto_local_permission_subtitle">Öffne Griffin auf deinem Handy, um ihn zu erlauben</string>
     <string name="add_addon_detail">Verbinde Griffin mit einem Add-on-Server</string>
     <string name="source_unrecognised">Griffin konnte diesen Link nicht erkennen</string>
-    <string name="auto_login_subtitle">Open Griffin on your phone to sign in</string>
+    <string name="auto_login_subtitle">Öffne Griffin auf deinem Smartphone, um dich anzumelden</string>
     <string name="equalizer_footer">Shapes the sound inside Griffin, before it reaches the system.</string>
     <string name="system_equalizer_footer">Runs after Griffin\'s, on the whole audio session. Using both applies both.</string>
     <string name="onboarding_title">Millionen Songs, gestreamt auf Griffin</string>
@@ -31,4 +33,9 @@
     <string name="bit_perfect_mode_usb_direct_subtitle">Griffin steuert den DAC selbst, unter jeder Android-Version, und stellt die Lautstärke am DAC ein. Fragt nach der USB-Berechtigung. Kann deutlich lauter sein als die normale Ausgabe.</string>
     <string name="usb_allow_fixed_volume_confirm_message">Griffin kann die Lautstärke dieser Art von DAC nicht einstellen. Er spielt daher mit voller Aussteuerung, und nur sein eigener Regler, falls vorhanden, ändert die Lautstärke. Mit empfindlichen Kopfhörern kann das gefährlich laut sein.</string>
     <string name="replay_year_opener_end">in Griffin</string>
+    <string name="proxy_enable_subtitle">Netzwerkanfragen von Griffin über den untenstehenden Proxy senden.</string>
+    <string name="proxy_subtitle">Griffin über einen HTTP-, HTTPS- oder SOCKS5-Proxy leiten.</string>
+    <string name="connect_subtitle">Über WLAN, Hotspot oder USB auf Griffin für den Desktop abspielen</string>
+    <string name="connect_visible_subtitle">Griffin auf einem PC in diesem Netzwerk kann dieses Telefon finden. Nur gekoppelte PCs können es steuern.</string>
+    <string name="connect_how_to_pair">Öffne auf deinem PC Griffin → Devices → Pair a phone und bestätige dann hier den Code.</string>
 </resources>

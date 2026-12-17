@@ -14,6 +14,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
+import com.music.bitchord.data.proxy.ProxyRouter
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -93,11 +94,10 @@ internal object QuickJsExecutor {
     @OptIn(ExperimentalCoroutinesApi::class)
     private val quickJsDispatcher: CoroutineDispatcher = Dispatchers.IO.limitedParallelism(8)
 
-    private val registry = ModuleEngineRegistry(
+    private val registry = ModuleEngineRegistry<QuickJs>(
         maxModules = MAX_MODULES,
         enginesPerModule = ENGINES_PER_MODULE,
         dispatcher = quickJsDispatcher,
-        createEngine = ::newEngine,
         closeEngine = { it.close() },
         onLoadFailure = { moduleId, e ->
             TrackLog.e(TAG, "  ✗ loadModule FAILED for $moduleId: ${e.message}", e)
@@ -105,8 +105,11 @@ internal object QuickJsExecutor {
         onLog = { message -> TrackLog.d(TAG, message) },
     )
 
-    /** Whether [moduleId] still has a live pool, i.e. hasn't been evicted. */
-    fun isLoaded(moduleId: String): Boolean = registry.isLoaded(moduleId)
+    // Keep the engine's fetch route tied to the source, even for identical module IDs.
+    private fun sourcePrefix(sourceId: String) = "${sourceId.length}:$sourceId:"
+    private fun poolKey(sourceId: String, moduleId: String) = sourcePrefix(sourceId) + moduleId
+
+    fun isLoaded(sourceId: String, moduleId: String) = registry.isLoaded(poolKey(sourceId, moduleId))
 
     /**
      * The module fetch client. Redirects are *not* followed here: OkHttp's
@@ -148,22 +151,24 @@ internal object QuickJsExecutor {
      * the pool exists to remove. [excess] is how many slots are wanted; fewer
      * are returned when fewer are idle, including none.
      */
-    internal fun evictionVictims(
-        lruOrder: List<String>,
-        inUse: (String) -> Int,
+    internal fun <K> evictionVictims(
+        lruOrder: List<K>,
+        inUse: (K) -> Int,
         excess: Int,
-    ): List<String> {
+    ): List<K> {
         if (excess <= 0) return emptyList()
         return lruOrder.filter { inUse(it) == 0 }.take(excess)
     }
 
     // ── Load ─────────────────────────────────────────────────────────────
 
-    suspend fun loadModule(moduleId: String, jsCode: String, fetchBase: String = ""): Result<Unit> =
-        registry.loadModule(moduleId, jsCode, fetchBase)
+    suspend fun loadModule(sourceId: String, moduleId: String, jsCode: String, fetchBase: String = ""): Result<Unit> =
+        registry.loadModule(poolKey(sourceId, moduleId), jsCode, fetchBase) { code, base ->
+            newEngine(code, base, sourceId)
+        }
 
     /** A fresh interpreter with [jsCode] evaluated into it, or a throw saying why not. */
-    private suspend fun newEngine(jsCode: String, fetchBase: String): QuickJs {
+    private suspend fun newEngine(jsCode: String, fetchBase: String, sourceId: String): QuickJs {
         val qjs = QuickJs.create(quickJsDispatcher)
         qjs.maxStackSize = 512 * 1024L
         // A module is untrusted code. Bound both the heap it can allocate and
@@ -173,7 +178,7 @@ internal object QuickJsExecutor {
         qjs.evaluationTimeoutMillis = ModuleSandboxPolicy.EVALUATION_TIMEOUT_MS
         try {
             bindConsole(qjs)
-            bindAsyncFetch(qjs, fetchBase)
+            bindAsyncFetch(qjs, fetchBase, sourceId)
 
             qjs.evaluate<String>(POLYFILLS)
             val cleanCode = preprocessModuleCode(jsCode)
@@ -214,10 +219,15 @@ internal object QuickJsExecutor {
 
     // ── Call ─────────────────────────────────────────────────────────────
 
-    suspend fun callExport(moduleId: String, functionName: String, args: List<String>): Result<String> {
+    suspend fun callExport(
+        sourceId: String,
+        moduleId: String,
+        functionName: String,
+        args: List<String>,
+    ): Result<String> {
         TrackLog.d(TAG, "QuickJsExecutor.callExport($moduleId, $functionName) args=$args")
         return registry.withEngine(
-            moduleId = moduleId,
+            moduleId = poolKey(sourceId, moduleId),
             onCancel = { qjs -> runCatching { qjs.interruptEvaluation() } },
         ) { qjs ->
             callOn(qjs, moduleId, functionName, args)
@@ -275,9 +285,14 @@ internal object QuickJsExecutor {
 
     // ── Unload ───────────────────────────────────────────────────────────
 
-    fun unload(moduleId: String) {
-        registry.unload(moduleId)
+    fun unload(sourceId: String, moduleId: String) {
+        registry.unload(poolKey(sourceId, moduleId))
         TrackLog.d(TAG, "QuickJsExecutor.unload($moduleId)")
+    }
+
+    /** Drops every engine belonging to one source, leaving other sources' engines alone. */
+    fun unloadSource(sourceId: String) {
+        registry.unloadPrefix(sourcePrefix(sourceId))
     }
 
     fun unloadAll() {
@@ -348,7 +363,7 @@ internal object QuickJsExecutor {
 
     // ── Fetch binding ────────────────────────────────────────────────────
 
-    private suspend fun bindAsyncFetch(qjs: QuickJs, fetchBase: String) {
+    private suspend fun bindAsyncFetch(qjs: QuickJs, fetchBase: String, sourceId: String) {
         qjs.define("__spine") {
             asyncFunction("fetch", object : AsyncFunctionBinding<String> {
                 override suspend fun invoke(args: Array<Any?>): String {
@@ -359,8 +374,17 @@ internal object QuickJsExecutor {
                     val body = args[3]?.toString()
                     val url = resolveUrl(rawUrl, fetchBase)
 
+                    // Modules fetch their catalogue's API and CDNs directly, not
+                    // just the index host the registry already knows. Register
+                    // each host with this source before the request so a
+                    // per-source proxy applies to the very first call, not the
+                    // second one after the host has been seen.
+                    ProxyRouter.rememberStreamHost(sourceId, url)
+
                     TrackLog.d(TAG, "  → fetch $method ${redactModuleUrl(url)}")
-                    val (statusCode, responseBody) = fetchUrlSync(url, method, headersJson, body, fetchBase)
+                    val (statusCode, responseBody) = ProxyRouter.withSource(sourceId) {
+                        fetchUrlSync(url, method, headersJson, body, fetchBase)
+                    }
                     TrackLog.d(TAG, "    HTTP $statusCode (${responseBody.length} bytes)")
 
                     val respObj = JSONObject().apply {
@@ -630,12 +654,12 @@ internal class ModuleEngineRegistry<E>(
     private val maxModules: Int,
     private val enginesPerModule: Int,
     private val dispatcher: CoroutineDispatcher,
-    private val createEngine: suspend (jsCode: String, fetchBase: String) -> E,
+    private val createEngine: (suspend (jsCode: String, fetchBase: String) -> E)? = null,
     private val closeEngine: (E) -> Unit,
     private val onLoadFailure: (moduleId: String, Throwable) -> Unit = { _, _ -> },
     private val onLog: (String) -> Unit = {},
 ) {
-    private class Pool<E>(val jsCode: String, val fetchBase: String) {
+    private class Pool<E>(val jsCode: String, val fetchBase: String, val factory: suspend (String, String) -> E) {
         /**
          * 사용 가능한 엔진 대기열이에요. `receive()`가 요소 전달 직후 취소되더라도
          * `onUndeliveredElement`가 다시 큐에 되돌려 슬롯이 영구 유실되지 않게 해요.
@@ -669,7 +693,12 @@ internal class ModuleEngineRegistry<E>(
     fun isLoaded(moduleId: String): Boolean =
         synchronized(engineLock) { pools[moduleId]?.closed == false }
 
-    suspend fun loadModule(moduleId: String, jsCode: String, fetchBase: String = ""): Result<Unit> {
+    suspend fun loadModule(
+        moduleId: String,
+        jsCode: String,
+        fetchBase: String = "",
+        factory: suspend (String, String) -> E = requireNotNull(createEngine),
+    ): Result<Unit> {
         val evicted = synchronized(engineLock) {
             if (pools.containsKey(moduleId)) {
                 onLog("QuickJsExecutor.loadModule($moduleId) — ENGINE CACHE HIT")
@@ -681,7 +710,7 @@ internal class ModuleEngineRegistry<E>(
 
         onLog("QuickJsExecutor.loadModule($moduleId) fetchBase=$fetchBase jsCodeLength=${jsCode.length}")
         return withContext(dispatcher) {
-            val created = runCatching { createEngine(jsCode, fetchBase) }
+            val created = runCatching { factory(jsCode, fetchBase) }
                 .onFailure { failure ->
                     if (failure is CancellationException) throw failure
                     onLoadFailure(moduleId, failure)
@@ -694,7 +723,7 @@ internal class ModuleEngineRegistry<E>(
                     listOf(engine)
                 } else {
                     val extraEvicted = evictIdleLocked(reserveSlot = true)
-                    val pool = Pool<E>(jsCode, fetchBase).apply {
+                    val pool = Pool<E>(jsCode, fetchBase, factory).apply {
                         started = 1
                         made += engine
                         free.trySend(engine)
@@ -738,6 +767,10 @@ internal class ModuleEngineRegistry<E>(
         } finally {
             checkin(pool, engine)
         }
+    }
+
+    fun unloadPrefix(prefix: String) {
+        synchronized(engineLock) { pools.keys.filter { it.startsWith(prefix) } }.forEach(::unload)
     }
 
     fun unload(moduleId: String) {
@@ -807,7 +840,7 @@ internal class ModuleEngineRegistry<E>(
         if (!shouldCreate) return pool.free.receive()
 
         return try {
-            val fresh = createEngine(pool.jsCode, pool.fetchBase)
+            val fresh = pool.factory(pool.jsCode, pool.fetchBase)
             synchronized(engineLock) {
                 pool.made += fresh
             }

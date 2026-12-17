@@ -95,7 +95,6 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
 import com.music.bitchord.R
-import com.music.bitchord.data.listentogether.JamInviteLink
 import com.music.bitchord.data.listentogether.ListenTogether
 import com.music.bitchord.data.listentogether.PartyActivity
 import com.music.bitchord.data.listentogether.PartyMember
@@ -195,9 +194,7 @@ fun ListenTogetherScreen(
     }
 
     /** The invite URL for a code, pointing at whichever server holds the party. */
-    val inviteLinkFor: (String) -> String = { partyCode ->
-        JamInviteLink.shareUrl(partyCode, ListenTogether.activePartyServerBase(), ListenTogether.defaultServer)
-    }
+    val inviteLinkFor: (String) -> String = ListenTogether::inviteLink
 
     /** The system chooser, with the link and the spoken-aloud code together. */
     val shareInvite: () -> Unit = {

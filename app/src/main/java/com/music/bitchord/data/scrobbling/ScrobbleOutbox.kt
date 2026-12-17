@@ -26,6 +26,7 @@ import kotlin.math.pow
 enum class ScrobbleProvider {
     LASTFM,
     LISTENBRAINZ,
+    RESONANCE,
 }
 
 /**
