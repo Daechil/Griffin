@@ -721,8 +721,6 @@
     <string name="sources_order_footer">اگر منبعی قطعه‌ای را نداشته باشد یا در دسترس نباشد، بیت‌کورد منبع بعدی را امتحان می‌کند. منابع بالاتر از یوتیوب در صورت ارائهٔ نسخهٔ بهتر، می‌توانند جایگزین آن شوند.</string>
     <string name="sources_order_header">منابع، به این ترتیب بررسی می‌شوند</string>
     <string name="sources_quality_capped">این اتصال پایین‌تر از کیفیت بالا تنظیم شده است، بنابراین پخش‌های آنلاین برای تطابق با این محدودیت تبدیل می‌شوند. دانلودها تحت تاثیر قرار نمی‌گیرند.</string>
-    <string name="jiosaavn_mismatch_warning">ممکن است با نسخهٔ اشتباه یک آهنگ تطبیق یابد. با مسئولیت خودتان فعال کنید.</string>
-    <string name="enable_jiosaavn">جیوساون فعال شود؟</string>
     <string name="enable_anyway">به‌هرحال فعال کن</string>
     <string name="sources_subtitle">منبع دریافت صدا و ترتیب استفاده از آن‌ها</string>
     <string name="source_matching">تطبیق منبع</string>

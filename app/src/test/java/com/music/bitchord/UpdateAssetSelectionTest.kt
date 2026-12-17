@@ -44,15 +44,23 @@ class UpdateAssetSelectionTest {
     }
 
     @Test
+    fun `default Griffin update repository and APK prefix stay locked across upstream merges`() {
+        assertEquals("Daechil/Griffin", BuildConfig.UPDATE_REPO)
+        assertEquals("Griffin-", BuildConfig.UPDATE_APK_PREFIX)
+    }
+
+    @Test
     fun `a different or unreadable package is refused, never thrown`() {
         assertEquals(true, AppUpdateChecker.isExpectedPackage("com.griffin.music", "com.griffin.music"))
         assertEquals(true, AppUpdateChecker.isExpectedPackage("com.music.bitchord", "com.music.bitchord"))
         // One-way migration from legacy Griffin package id to the new package id is allowed.
         assertEquals(true, AppUpdateChecker.isExpectedPackage("com.griffin.music", "com.music.bitchord.ko"))
-        // Reverse or dev-vs-prod mismatches are still refused.
+        // Reverse, upstream, or dev-vs-prod mismatches are still refused.
+        assertEquals(false, AppUpdateChecker.isExpectedPackage("com.music.bitchord", "com.griffin.music"))
         assertEquals(false, AppUpdateChecker.isExpectedPackage("com.music.bitchord.ko", "com.griffin.music"))
         assertEquals(false, AppUpdateChecker.isExpectedPackage("com.griffin.music", "com.griffin.music.dev"))
         assertEquals(false, AppUpdateChecker.isExpectedPackage("com.music.bitchord", "com.dev.bitchord"))
+        assertEquals(false, AppUpdateChecker.isExpectedPackage("", "com.griffin.music"))
         assertEquals(false, AppUpdateChecker.isExpectedPackage(null, "com.griffin.music"))
     }
 

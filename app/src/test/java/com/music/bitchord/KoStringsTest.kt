@@ -33,4 +33,14 @@ class KoStringsTest {
         assertTrue("no Korean for: ${english - korean}", (english - korean).isEmpty())
         assertTrue("no English for: ${korean - english}", (korean - english).isEmpty())
     }
+
+    @Test
+    fun `values-ko strings has no orphan keys missing from default strings`() {
+        val defaultKeys = names("values/strings.xml")
+        val koKeys = names("values-ko/strings.xml")
+        val orphans = koKeys - defaultKeys
+        // Upstream merges can drop keys from values/strings.xml while leaving stale entries
+        // in values-ko/strings.xml, causing AAPT warnings. Griffin-only strings belong in strings_ko.xml.
+        assertTrue("orphan keys in values-ko/strings.xml missing from values/strings.xml: $orphans", orphans.isEmpty())
+    }
 }

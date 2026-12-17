@@ -217,6 +217,49 @@ class AudioOutputPolicyTest {
 
     @OptIn(UnstableApi::class)
     @Test
+    fun alacAndFlacStayFfmpegFirstWhileAc4DelegatesToPlatform() {
+        val delegatedMimes = mutableListOf<String>()
+        val delegate = MediaCodecSelector { mimeType, _, _ ->
+            delegatedMimes += mimeType
+            emptyList()
+        }
+
+        val selector = withoutUnreliablePlatformDecoders(
+            selector = delegate,
+            alacSupported = { true },
+            flacSupported = { true },
+        )
+
+        assertTrue(selector.getDecoderInfos(MimeTypes.AUDIO_ALAC, false, false).isEmpty())
+        assertTrue(selector.getDecoderInfos(MimeTypes.AUDIO_FLAC, false, false).isEmpty())
+        selector.getDecoderInfos(MimeTypes.AUDIO_AC4, false, false)
+
+        assertEquals(listOf(MimeTypes.AUDIO_AC4), delegatedMimes)
+    }
+
+    @OptIn(UnstableApi::class)
+    @Test
+    fun alacDelegatesToPlatformSelectorWhenFfmpegUnavailable() {
+        var delegateArgs: Triple<String, Boolean, Boolean>? = null
+        val delegate = MediaCodecSelector { mimeType, requiresSecure, requiresTunneling ->
+            delegateArgs = Triple(mimeType, requiresSecure, requiresTunneling)
+            emptyList()
+        }
+
+        val selector = withoutUnreliablePlatformDecoders(
+            selector = delegate,
+            alacSupported = { false },
+            ac4Supported = { true },
+            flacSupported = { true },
+        )
+
+        val result = selector.getDecoderInfos(MimeTypes.AUDIO_ALAC, false, false)
+        assertTrue(result.isEmpty())
+        assertEquals(Triple(MimeTypes.AUDIO_ALAC, false, false), delegateArgs)
+    }
+
+    @OptIn(UnstableApi::class)
+    @Test
     fun otherMimeTypesDelegateWithoutProbingFfmpegDecoders() {
         var probeCalls = 0
         var delegateMime: String? = null

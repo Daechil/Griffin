@@ -80,4 +80,12 @@ class ConnectCryptoTest {
         assertEquals("3:45", formatDuration(225_000L))
         assertEquals("1:02:03", formatDuration(3_723_000L))
     }
+
+    @Test
+    fun connectWireIdentityStaysCompatibleWithDesktop() {
+        assertEquals("_bitchord._tcp", ConnectProtocol.SERVICE_TYPE)
+        assertEquals(47231, ConnectProtocol.DEFAULT_PORT)
+        assertEquals("/connect", ConnectProtocol.PATH)
+        assertEquals(1, ConnectProtocol.VERSION)
+    }
 }

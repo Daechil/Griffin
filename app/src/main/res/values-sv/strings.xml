@@ -678,8 +678,6 @@
     <string name="sources_order_footer">Om en källa saknar ett spår eller inte kan nås försöker BitChord med nästa. Källor ovanför YouTube kan ersätta dess inspelning när de returnerar en bättre version.</string>
     <string name="sources_order_header">Källor, testade i den här ordningen</string>
     <string name="sources_quality_capped">Den här anslutningen är inställd under Hög kvalitet, så strömmar omkodas för att passa den gränsen. Nedladdningar påverkas inte.</string>
-    <string name="jiosaavn_mismatch_warning">Kan matcha fel version av en låt. Aktivera på egen risk.</string>
-    <string name="enable_jiosaavn">Aktivera JioSaavn?</string>
     <string name="enable_anyway">Aktivera ändå</string>
     <string name="sources_subtitle">Var ljudet kommer ifrån och ordningen som används</string>
     <string name="source_matching">Källmatchning</string>
