@@ -446,6 +446,12 @@ object AppUpdateChecker {
     }
 
     /**
+     * Partial `.part` files are only resumed when the release published a
+     * SHA-256 digest to verify the assembled bytes against.
+     */
+    internal fun shouldResumePartial(apkSha256: String?): Boolean = !apkSha256.isNullOrBlank()
+
+    /**
      * Streams the current update's APK into the app cache, reporting progress
      * through [download]. The bytes land in a `.part` file that is kept if the
      * transfer breaks (dropped connection, app killed): the next attempt asks
@@ -463,13 +469,15 @@ object AppUpdateChecker {
         val dir = File(context.cacheDir, CACHE_SUBDIR).apply { mkdirs() }
         val target = File(dir, "bitchord-${info.version}.apk")
         val partial = File(dir, target.name + PARTIAL_SUFFIX)
-        // Drop anything that isn't this version's partial download.
-        dir.listFiles()?.forEach { if (it != partial) it.delete() }
+        val allowResume = shouldResumePartial(info.apkSha256)
+        // Drop anything that isn't this version's partial download, and drop
+        // partial itself when there is no digest to verify a resumed file.
+        dir.listFiles()?.forEach { if (!allowResume || it != partial) it.delete() }
 
         var attempt = 0
         while (true) {
             try {
-                if (!transfer(url, partial)) {
+                if (!transfer(url, partial, allowResume)) {
                     _download.value = DownloadState.Idle
                     return@withContext
                 }
@@ -543,8 +551,11 @@ object AppUpdateChecker {
      * left for a later resume), true once the file is complete, and throws
      * [IOException] for anything worth another attempt.
      */
-    internal fun transfer(url: String, partial: File): Boolean {
-        val have = partial.length()
+    internal fun transfer(url: String, partial: File, allowResume: Boolean = true): Boolean {
+        if (!allowResume && partial.exists()) {
+            partial.delete()
+        }
+        val have = if (allowResume) partial.length() else 0L
         val request = Request.Builder().url(url)
             // Plain bytes only: a compressed range could not be appended to
             // the file on disk.

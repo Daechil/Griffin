@@ -145,7 +145,7 @@ fun KoHealthAlerts(
             onDismiss = close,
             onDownload = {
                 if (info.apkUrl != null) {
-                    scope.launch { AppUpdateChecker.downloadApk(context) }
+                    AppUpdateChecker.startDownload(context)
                 } else {
                     context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(info.releaseUrl)))
                     close()

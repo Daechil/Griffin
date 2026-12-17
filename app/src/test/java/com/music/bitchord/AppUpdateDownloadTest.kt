@@ -16,6 +16,7 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import java.io.File
 import java.io.IOException
 
 /**
@@ -241,5 +242,44 @@ class AppUpdateDownloadTest {
         file.writeBytes(payload.copyOfRange(0, 100_000))
         assertTrue(AppUpdateChecker.transfer(url(), file))
         assertNull(AppUpdateChecker.verifyDownload(payload.size.toLong(), sha256(payload), file))
+    }
+
+    @Test
+    fun shouldResumePartialRequiresDigest() {
+        assertFalse(AppUpdateChecker.shouldResumePartial(null))
+        assertFalse(AppUpdateChecker.shouldResumePartial(""))
+        assertFalse(AppUpdateChecker.shouldResumePartial("   "))
+        assertTrue(AppUpdateChecker.shouldResumePartial(sha256(payload)))
+    }
+
+    @Test
+    fun disallowedResumeIgnoresExistingPartialAndOverwritesCleanly() {
+        val unsignedFile = tmp.newFile("bitchord-unsigned.apk.part")
+        unsignedFile.writeBytes(ByteArray(100_000) { 7 })
+        assertTrue(AppUpdateChecker.transfer(url(), unsignedFile, allowResume = false))
+        assertNull(ranges.single())
+        assertArrayEquals(payload, unsignedFile.readBytes())
+
+        val signedFile = tmp.newFile("bitchord-signed.apk.part")
+        signedFile.writeBytes(payload.copyOfRange(0, 100_000))
+        assertTrue(AppUpdateChecker.transfer(url(), signedFile, allowResume = true))
+        assertEquals("bytes=100000-", ranges.last())
+        assertArrayEquals(payload, signedFile.readBytes())
+    }
+
+    @Test
+    fun koHealthUsesStartDownloadInsteadOfDirectDownloadApk() {
+        val koHealth = listOf(
+            File("src/main/java/com/music/bitchord/ui/components/KoHealth.kt"),
+            File("app/src/main/java/com/music/bitchord/ui/components/KoHealth.kt"),
+        ).first { it.exists() }.readText()
+        assertTrue(
+            "KoHealth.kt should route downloads through AppUpdateChecker.startDownload",
+            koHealth.contains("AppUpdateChecker.startDownload("),
+        )
+        assertFalse(
+            "KoHealth.kt must not call AppUpdateChecker.downloadApk directly",
+            koHealth.contains("AppUpdateChecker.downloadApk("),
+        )
     }
 }
