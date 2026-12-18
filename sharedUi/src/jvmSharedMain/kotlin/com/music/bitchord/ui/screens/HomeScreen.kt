@@ -202,6 +202,9 @@ fun HomeScreen(
     val feedReady = state !is UiState.Loading
     // KO: the home layout the listener set (Settings › 홈 화면 섹션).
     val arrangedFeed = arrangedHomeFeed((state as? UiState.Success)?.data.orEmpty())
+    // KO: customize_home is hidden in Settings while ko_home_sections owns section order and visibility;
+    // ignore any leftover upstream homeLayout overrides so rows are neither double-arranged nor stuck hidden.
+    val effectiveLayout = HomeLayout.Default
     CompositionLocalProvider(
         LocalArtworkMotion provides (artworkMotion && feedReady),
         LocalArtworkImages provides feedReady,
@@ -258,7 +261,7 @@ fun HomeScreen(
             // row — Top Picks, moods and shelves alike — is drawn in the
             // listener's own order by [homeRows].
             if (state !is UiState.Success && onTopPickClick != null && !chipFeed &&
-                homeLayout.isVisible(HomeLayout.TOP_PICKS)
+                effectiveLayout.isVisible(HomeLayout.TOP_PICKS)
             ) {
                 when {
                     !topPicks.isNullOrEmpty() -> item(key = "top-picks") {
@@ -294,7 +297,7 @@ fun HomeScreen(
                     // imposed on shelves it was never arranged for.
                     homeRows(
                         shelves = if (chipFeed) state.data else arrangedFeed,
-                        layout = if (chipFeed) HomeLayout.Default else homeLayout,
+                        layout = if (chipFeed) HomeLayout.Default else effectiveLayout,
                         topPicks = topPicks,
                         topPicksLoading = topPicksLoading,
                         listenerName = listenerName,

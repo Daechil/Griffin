@@ -92,7 +92,7 @@
     <string name="recent_searches">최근 검색</string>
     <string name="clear">지우기</string>
     <string name="search_hint">아티스트, 음악, 가사 등</string>
-    <string name="settings_search_hint">검색 설정</string>
+    <string name="settings_search_hint">설정 검색</string>
     <string name="settings_search_empty">“%1$s”에 맞는 설정 없음</string>
     <string name="recent_search_edit">“%1$s” 편집</string>
     <string name="recent_search_remove">최근 검색에서 “%1$s” 제거</string>
@@ -1201,7 +1201,7 @@
     <string name="onboarding_name_footer">함께 듣기 시 친구들이 보게 될 이름이에요. 나중에 설정에서 바꿀 수 있어요.</string>
     <string name="onboarding_next">다음</string>
     <string name="onboarding_connect_title">YouTube 계정 연결</string>
-    <string name="onboarding_connect_body">라이브러리, 재생목록, 믹스를 가져오고, 친구들과 함께 듣기 파티를 시작하세요.</string>
+    <string name="onboarding_connect_body">라이브러리, 재생목록, 믹스를 가져오고, 친구들과 함께 듣기 파티를 시작해 보세요.</string>
     <string name="onboarding_sign_in_google">Google로 로그인</string>
     <string name="onboarding_skip_sign_in">로그인 건너뛰기</string>
     <string name="onboarding_back">뒤로</string>

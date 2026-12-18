@@ -34,9 +34,12 @@ import com.music.bitchord.playback.toSong
 import com.music.bitchord.playback.toggleAutoplay
 import com.music.bitchord.playback.toggleShuffle
 import com.music.bitchord.wear.WearBridge
+import io.ktor.server.application.Application
 import io.ktor.server.application.install
+import io.ktor.server.application.serverConfig
 import io.ktor.server.cio.CIO
 import io.ktor.server.engine.EmbeddedServer
+import io.ktor.server.engine.connector
 import io.ktor.server.engine.embeddedServer
 import io.ktor.server.routing.routing
 import io.ktor.server.websocket.DefaultWebSocketServerSession
@@ -53,12 +56,16 @@ import java.security.interfaces.ECPublicKey
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -380,31 +387,34 @@ object LanConnect {
         if (server != null) return
         _enabled.value = true
         scope.launch {
-            val started = listOf(ConnectProtocol.DEFAULT_PORT, 0).firstNotNullOfOrNull { candidate ->
-                runCatching {
-                    embeddedServer(CIO, port = candidate, host = "0.0.0.0") {
-                        install(WebSockets) {
-                            pingPeriod = 10.seconds
-                            timeout = 25.seconds
-                            maxFrameSize = 2L * 1024 * 1024
-                        }
-                        routing {
-                            webSocket(ConnectProtocol.PATH) {
-                                // A desktop scanning the network says hello and hangs up;
-                                // a dropped link mid-handshake is not worth a stack trace.
-                                runCatching { handle(this) }
-                                    .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it else Log.d(TAG, "session ended: ${it.message}") }
-                            }
-                        }
-                    }.also { it.start(wait = false) }
-                }.onFailure { Log.w(TAG, "port $candidate: ${it.message}") }.getOrNull()
+            val started = startLanConnectServer(
+                candidates = listOf(ConnectProtocol.DEFAULT_PORT, 0),
+                onPortFailure = { candidate, error -> Log.w(TAG, "port $candidate: ${error.message}") },
+            ) {
+                install(WebSockets) {
+                    pingPeriod = 10.seconds
+                    timeout = 25.seconds
+                    maxFrameSize = 2L * 1024 * 1024
+                }
+                routing {
+                    webSocket(ConnectProtocol.PATH) {
+                        // A desktop scanning the network says hello and hangs up;
+                        // a dropped link mid-handshake is not worth a stack trace.
+                        runCatching { handle(this) }
+                            .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it else Log.d(TAG, "session ended: ${it.message}") }
+                    }
+                }
             }
             if (started == null) {
                 _enabled.value = false
                 return@launch
             }
-            server = started
-            port = started.engine.resolvedConnectors().firstOrNull()?.port ?: ConnectProtocol.DEFAULT_PORT
+            if (!_enabled.value) {
+                runCatching { started.server.stopSuspend(0, 500) }
+                return@launch
+            }
+            server = started.server
+            port = started.port
             Log.i(TAG, "listening on $port")
             withContext(Dispatchers.Main) { registerNsd() }
         }
@@ -990,3 +1000,80 @@ internal fun formatDuration(ms: Long): String {
 
 /** A YouTube video id: the only kind of track the desktop app can play by itself. */
 internal fun isPortable(id: String): Boolean = Regex("^[A-Za-z0-9_-]{11}$").matches(id)
+
+internal data class StartedLanServer(
+    val server: EmbeddedServer<*, *>,
+    val port: Int,
+)
+
+/**
+ * Synchronously checks whether [port] on [host] can be bound before passing it
+ * to Ktor CIO. Port `0` always asks the OS for an ephemeral port.
+ */
+internal fun isTcpPortAvailable(host: String, port: Int): Boolean {
+    if (port == 0) return true
+    return runCatching {
+        java.net.ServerSocket().use { socket ->
+            socket.reuseAddress = true
+            socket.bind(java.net.InetSocketAddress(host, port))
+        }
+        true
+    }.getOrDefault(false)
+}
+
+/**
+ * Starts a Ktor CIO server on the first usable port in [candidates] (typically
+ * `[ConnectProtocol.DEFAULT_PORT, 0]`).
+ *
+ * Pre-checks non-zero ports synchronously via [probePort], attaches a
+ * [CoroutineExceptionHandler] to CIO's parent coroutine context, starts with
+ * [EmbeddedServer.startSuspend], and confirms `resolvedConnectors()` succeeds.
+ * Any TOCTOU bind race stops the partial engine cleanly so fallback advances to
+ * the next candidate with zero uncaught exceptions.
+ */
+internal suspend fun startLanConnectServer(
+    candidates: List<Int>,
+    host: String = "0.0.0.0",
+    probePort: (String, Int) -> Boolean = ::isTcpPortAvailable,
+    onPortFailure: (Int, Throwable) -> Unit = { _, _ -> },
+    module: Application.() -> Unit,
+): StartedLanServer? {
+    return candidates.firstNotNullOfOrNull { candidate ->
+        if (candidate != 0 && !probePort(host, candidate)) {
+            onPortFailure(candidate, java.net.BindException("Port $candidate already in use"))
+            return@firstNotNullOfOrNull null
+        }
+        val engineJob = SupervisorJob()
+        var instance: EmbeddedServer<*, *>? = null
+        try {
+            val created = embeddedServer(
+                factory = CIO,
+                rootConfig = serverConfig {
+                    parentCoroutineContext = engineJob + CoroutineExceptionHandler { _, error ->
+                        onPortFailure(candidate, error)
+                    }
+                    module(module)
+                },
+                configure = {
+                    connector {
+                        this.host = host
+                        this.port = candidate
+                    }
+                },
+            )
+            instance = created
+            created.startSuspend(wait = false)
+            val resolvedPort = created.engine.resolvedConnectors().firstOrNull()?.port
+                ?: throw java.io.IOException("No resolved connector for port $candidate")
+            StartedLanServer(created, resolvedPort)
+        } catch (t: Throwable) {
+            runCatching { withContext(NonCancellable) { instance?.stopSuspend(0, 500) } }
+            engineJob.cancel()
+            // Rethrow only when the caller coroutine itself was cancelled; Ktor CIO
+            // surfaces an async BindException via its own internal JobCancellationException.
+            currentCoroutineContext().ensureActive()
+            onPortFailure(candidate, t)
+            null
+        }
+    }
+}

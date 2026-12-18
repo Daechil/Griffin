@@ -251,7 +251,7 @@ fun SearchScreen(
             // the app has one look for "pick one of these".
             if (results != null && !suggesting && !searchingLibrary && !searchingAddons) {
                 PillSegmentedControl(
-                    options = SearchFilter.entries.map { it.label },
+                    options = SearchFilter.entries.map { stringResource(it.labelRes()) },
                     selectedIndex = filter.ordinal,
                     onSelect = { onFilterChange(SearchFilter.entries[it]) },
                     modifier = Modifier.padding(start = PAGE_GUTTER, end = PAGE_GUTTER, bottom = 6.dp),
@@ -419,6 +419,16 @@ fun SearchScreen(
             }
         }
     }
+}
+
+private fun SearchFilter.labelRes(): StringResource = when (this) {
+    SearchFilter.ALL -> Res.string.search_filter_all
+    SearchFilter.SONGS -> Res.string.search_songs
+    SearchFilter.VIDEOS -> Res.string.search_filter_videos
+    SearchFilter.ALBUMS -> Res.string.albums
+    SearchFilter.ARTISTS -> Res.string.artists
+    SearchFilter.PLAYLISTS -> Res.string.playlists
+    SearchFilter.LIBRARY -> Res.string.library
 }
 
 private data class SearchSection(val key: String, val title: StringResource?, val rows: List<SearchResult>)

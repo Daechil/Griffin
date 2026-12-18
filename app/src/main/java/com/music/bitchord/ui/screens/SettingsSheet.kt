@@ -380,7 +380,7 @@ fun SettingsScreen(
     val hidePlayerHandle by AppSettings.hidePlayerHandle.collectAsStateWithLifecycle()
     val hideStatusBarInPlayer by AppSettings.hideStatusBarInPlayer.collectAsStateWithLifecycle()
     val hideSongStatus by AppSettings.hideSongStatus.collectAsStateWithLifecycle()
-    val autoPlayOnBluetoothConnection by AppSettings.autoPlayOnBluetoothConnection.collectAsStateWithLifecycle()
+    // KO: autoPlayOnBluetoothConnection row is hidden below; Griffin's resumeOnHeadphones supersedes it.
     val showQueueHistory by AppSettings.showQueueHistory.collectAsStateWithLifecycle()
     val swipeToPlayNext by AppSettings.swipeToPlayNext.collectAsStateWithLifecycle()
     val dontRepeatSuggestions by AppSettings.dontRepeatSuggestions.collectAsStateWithLifecycle()
@@ -1113,21 +1113,8 @@ fun SettingsScreen(
                     onClick = { AppSettings.setSleepTimerFadeOut(!sleepTimerFadeOut) },
                 )
             }
-            val autoPlayOnBluetoothConnectionTitle = stringResource(R.string.auto_play_on_bluetooth_connection)
-            row(autoPlayOnBluetoothConnectionTitle, "bluetooth", "auto", "play") {
-                SettingsRow(
-                    icon = BitChordIcons.BluetoothBroadcast,
-                    title = autoPlayOnBluetoothConnectionTitle,
-                    subtitle = stringResource(R.string.auto_play_on_bluetooth_connection_subtitle),
-                    trailing = {
-                        IosSwitch(
-                            checked = autoPlayOnBluetoothConnection,
-                            onCheckedChange = AppSettings::setAutoPlayOnBluetoothConnection,
-                        )
-                    },
-                    onClick = { AppSettings.setAutoPlayOnBluetoothConnection(!autoPlayOnBluetoothConnection) },
-                )
-            }
+            // KO: hidden — Griffin's resumeOnHeadphones (이어폰 연결 시 이어서 재생) is a strict superset
+            // (Bluetooth + wired + 1.2s settle + call guard + 30-min window). AppSettings & PlaybackService stay intact.
             val spatialAudioTitle = stringResource(R.string.spatial_audio)
             row(spatialAudioTitle, "surround", "3d") {
                 BypassedByBitPerfect(bitPerfectReady) {
@@ -2310,15 +2297,8 @@ fun SettingsScreen(
                     onClick = { AppSettings.setHideTopPicks(!hideTopPicks) },
                 )
             }
-            val customizeHomeTitle = stringResource(R.string.customize_home)
-            row(customizeHomeTitle, "home", "feed", "sections", "reorder", "layout") {
-                SettingsRow(
-                    icon = SfIcons.Apps,
-                    title = customizeHomeTitle,
-                    subtitle = stringResource(R.string.customize_home_subtitle),
-                    onClick = onCustomizeHome,
-                )
-            }
+            // KO: hidden — Griffin's ko_home_sections (홈 화면 섹션) above handles section order, visibility,
+            // and pinned playlists. Keep onCustomizeHome / HomeLayoutDialog / AppSettings intact for upstream merges.
             val speedDialTitle = stringResource(R.string.speed_dial)
             row(speedDialTitle, "speed dial", "listen again", "most played", "grid", "home", "feed") {
                 SettingsRow(
