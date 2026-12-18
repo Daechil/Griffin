@@ -58,13 +58,14 @@ internal fun SongMeaningButton(
     enabled: Boolean,
     onClick: () -> Unit,
 ) {
-    val tint = if (enabled) Color.White.copy(alpha = 0.78f) else Color.White.copy(alpha = 0.42f)
+    val chrome = LocalPlayerChrome.current
+    val tint = if (enabled) chromeWhite(0.78f) else chromeWhite(0.42f)
     val discAlpha by animateFloatAsState(
         targetValue = if (enabled) 0.18f else 0.12f,
         label = "meaningDisc",
     )
-    // A 42dp touch target around a 34dp disc, like the translate, reading and furigana
-    // buttons beside it, so the row of discs has one rhythm and one tap size.
+    // A 42dp touch target around a 34dp disc, like the translate, reading, furigana
+    // and karaoke buttons beside it, so the row of discs has one rhythm and one tap size.
     Box(
         modifier = Modifier
             .size(42.dp)
@@ -81,6 +82,7 @@ internal fun SongMeaningButton(
             modifier = Modifier
                 .size(34.dp)
                 .clip(CircleShape)
+                .additiveChrome(chrome)
                 .background(Color.White.copy(alpha = discAlpha)),
             contentAlignment = Alignment.Center,
         ) {

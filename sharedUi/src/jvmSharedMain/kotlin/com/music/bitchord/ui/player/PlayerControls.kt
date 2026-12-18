@@ -71,8 +71,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.VolumeDown
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.CastConnected
+import androidx.compose.material.icons.rounded.Computer
 import androidx.compose.material.icons.rounded.DirectionsCar
 import androidx.compose.material.icons.rounded.Headphones
+import androidx.compose.material.icons.rounded.Laptop
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Tv
 import androidx.compose.material.icons.rounded.Watch
@@ -447,6 +449,8 @@ internal fun PlaybackQualityLabel(
 internal fun SleeveNerdStats(
     song: Song,
     modifier: Modifier = Modifier,
+    /** Compact landscape sleeves omit the verbose lossless miss line (still shown in Audio Pipeline). */
+    compact: Boolean = false,
     /** The button under the stats; nothing where the player offers none. */
     bestPart: @Composable () -> Unit = {},
 ) {
@@ -455,7 +459,7 @@ internal fun SleeveNerdStats(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = modifier,
     ) {
-        if (showNerdStats) NerdStatsLines(song)
+        if (showNerdStats) NerdStatsLines(song, showUpgradeMiss = !compact)
         bestPart()
     }
 }
@@ -465,7 +469,7 @@ internal fun SleeveNerdStats(
  * is doing.
  */
 @Composable
-private fun NerdStatsLines(song: Song) {
+private fun NerdStatsLines(song: Song, showUpgradeMiss: Boolean = true) {
     val nerdStats by NerdStats.current.collectAsStateWithLifecycle()
     val upgradeMisses by NerdStats.upgradeMisses.collectAsStateWithLifecycle()
     val smartFadeOn by PlayerSettings.smartFadeEnabled.collectAsStateWithLifecycle()
@@ -509,13 +513,13 @@ private fun NerdStatsLines(song: Song) {
                 textAlign = TextAlign.Center,
             )
         }
-        if (nerdStats?.isLossless != true) {
+        if (showUpgradeMiss && nerdStats?.isLossless != true) {
             upgradeMisses[song.videoId]?.let { miss ->
                 Text(
                     text = stringResource(Res.string.pipeline_upgrade_not_used, miss.localizedSummary()),
                     style = nerdStyle,
                     color = Color.White.copy(alpha = 0.55f),
-                    maxLines = 2,
+                    maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     textAlign = TextAlign.Center,
                 )
@@ -580,7 +584,7 @@ private fun UpgradeMiss.localizedSummary(): String {
         LosslessMissReason.DURATION_MISMATCH -> if (copySec != null && trackSec != null) {
             stringResource(
                 Res.string.lossless_miss_duration_mismatch,
-                src ?: "Source",
+                src ?: stringResource(Res.string.source_generic),
                 NerdStats.clock(copySec!!),
                 NerdStats.clock(trackSec!!),
             )
@@ -599,11 +603,11 @@ private fun UpgradeMiss.localizedSummary(): String {
             stringResource(Res.string.lossless_miss_source_skipped_generic)
         }
         LosslessMissReason.STREAM_REFUSED ->
-            stringResource(Res.string.lossless_miss_stream_refused, src ?: "Source")
+            stringResource(Res.string.lossless_miss_stream_refused, src ?: stringResource(Res.string.source_generic))
         LosslessMissReason.FAKE_LOSSLESS ->
-            stringResource(Res.string.lossless_miss_fake_lossless, src ?: "Source")
+            stringResource(Res.string.lossless_miss_fake_lossless, src ?: stringResource(Res.string.source_generic))
         LosslessMissReason.TIMEOUT ->
-            stringResource(Res.string.lossless_miss_timeout, src ?: "Source")
+            stringResource(Res.string.lossless_miss_timeout, src ?: stringResource(Res.string.source_generic))
     }
 }
 
@@ -953,20 +957,28 @@ internal fun PlayerActionRow(
                 onOpenMembers = onOpenListenTogetherMembers,
                 segmentWidth = twoSegmentWidth,
             )
-            val (badgeIcon, badgeStatus) = when {
-                repeatMode == RepeatModes.ONE -> BitChordIcons.QueueRepeatOne to Res.string.repeat_one
-                shuffleEnabled -> BitChordIcons.QueueShuffle to Res.string.shuffle_on
-                repeatMode == RepeatModes.ALL -> BitChordIcons.QueueRepeat to Res.string.repeat_all
-                else -> null to null
+            val badgeKind = selectQueueBadge(repeatMode, shuffleEnabled, autoplayEnabled)
+            val badgeIcon = when (badgeKind) {
+                QueueBadgeKind.REPEAT_ONE -> BitChordIcons.QueueRepeatOne
+                QueueBadgeKind.SHUFFLE -> BitChordIcons.QueueShuffle
+                QueueBadgeKind.REPEAT_ALL -> BitChordIcons.QueueRepeat
+                QueueBadgeKind.AUTOPLAY -> BitChordIcons.Infinity
+                null -> null
             }
-            // AutoPlay takes the opposite corner, so it shows beside whichever
-            // of shuffle and repeat is up rather than competing for one spot.
-            val anyBadge = badgeIcon != null || autoplayEnabled
+            // Show at most one badge in the upper corner (RepeatOne > Shuffle > RepeatAll > Autoplay)
+            // so the queue glyph is never carved up by two stacked badges, while keeping every active
+            // mode in the accessibility description.
+            val anyBadge = badgeIcon != null
             // Keep the glyphs' shared artwork blend, but lay the press disc
             // behind that layer so its translucency isn't dodged with the ink.
             val blendInParent = anyBadge && LocalPlayerChrome.current
             val status = listOfNotNull(
-                badgeStatus?.let { stringResource(it) },
+                when (repeatMode) {
+                    RepeatModes.ONE -> stringResource(Res.string.repeat_one)
+                    RepeatModes.ALL -> stringResource(Res.string.repeat_all)
+                    else -> null
+                },
+                if (shuffleEnabled) stringResource(Res.string.shuffle_on) else null,
                 if (autoplayEnabled) stringResource(Res.string.autoplay_on) else null,
             ).joinToString(", ").takeIf { it.isNotEmpty() && !queueOpen }
             Box(
@@ -974,7 +986,6 @@ internal fun PlayerActionRow(
                     .align(Alignment.CenterEnd)
                     .offset { IntOffset(-(closeIn.toPx() * compactness.value).roundToInt(), 0) }
                     .then(if (badgeIcon != null) Modifier.queueRepeatDisc(queueRepeatBadgePresence) else Modifier)
-                    .then(if (autoplayEnabled) Modifier.queueRepeatDisc(queueAutoplayBadgePresence, bottom = true) else Modifier)
                     .then(
                         when {
                             blendInParent && queueOpen && !BOTTOM_ROW_BRIGHT -> Modifier.additiveChrome(true)
@@ -1000,24 +1011,40 @@ internal fun PlayerActionRow(
                     // measures only after the unchanged button fixes the size.
                     QueueRepeatBadge(badgeIcon, queueRepeatBadgePresence, blendInParent, Modifier.matchParentSize())
                 }
-                if (autoplayEnabled) {
-                    QueueRepeatBadge(
-                        BitChordIcons.Infinity,
-                        queueAutoplayBadgePresence,
-                        blendInParent,
-                        Modifier.matchParentSize(),
-                        bottom = true,
-                    )
-                }
             }
         }
     }
 }
 
+/** Single-badge priority for the bottom queue button: RepeatOne > Shuffle > RepeatAll > Autoplay. */
+internal enum class QueueBadgeKind {
+    REPEAT_ONE,
+    SHUFFLE,
+    REPEAT_ALL,
+    AUTOPLAY,
+}
+
+/** Picks the highest-priority active queue mode badge, or null when all modes are off. */
+internal fun selectQueueBadge(
+    repeatMode: Int,
+    shuffleEnabled: Boolean,
+    autoplayEnabled: Boolean,
+): QueueBadgeKind? = when {
+    repeatMode == RepeatModes.ONE -> QueueBadgeKind.REPEAT_ONE
+    shuffleEnabled -> QueueBadgeKind.SHUFFLE
+    repeatMode == RepeatModes.ALL -> QueueBadgeKind.REPEAT_ALL
+    autoplayEnabled -> QueueBadgeKind.AUTOPLAY
+    else -> null
+}
+
 @Composable
-internal fun rememberQueueRepeatBadgePresence(queueOpen: Boolean, repeatMode: Int, shuffleEnabled: Boolean): State<Float> {
-    val reduceAnimation by PlayerSettings.reduceAnimation.collectAsStateWithLifecycle()
-    val showBadge = !queueOpen && (shuffleEnabled || repeatMode == RepeatModes.ALL || repeatMode == RepeatModes.ONE)
+internal fun rememberQueueRepeatBadgePresence(
+    queueOpen: Boolean,
+    repeatMode: Int,
+    shuffleEnabled: Boolean,
+    autoplayEnabled: Boolean = false,
+): State<Float> {
+    val showBadge = !queueOpen && selectQueueBadge(repeatMode, shuffleEnabled, autoplayEnabled) != null
     return rememberQueueBadgePresence(showBadge, "queueRepeatBadge")
 }
 
@@ -1716,10 +1743,16 @@ private fun OutputPartyPill(
 private fun rememberOutputGlyph(): OutputGlyph {
     val cast by PlayerPlatform.host.castState.collectAsStateWithLifecycle()
     val watch by PlayerPlatform.host.watchOutput.collectAsStateWithLifecycle()
+    val connectOutputs by PlayerPlatform.host.connectOutputs.collectAsStateWithLifecycle()
+    val activeConnect = connectOutputs.firstOrNull { it.active }
     val active = rememberAudioOutputs().firstOrNull { it.isActive }
     return when {
         cast.connectedName != null -> OutputGlyph(Icons.Rounded.CastConnected, PILL_OUTPUT_WIDE_SIZE)
         watch.active -> OutputGlyph(Icons.Rounded.Watch, PILL_OUTPUT_TALL_SIZE)
+        activeConnect != null -> OutputGlyph(
+            if (activeConnect.form == "desktop") Icons.Rounded.Computer else Icons.Rounded.Laptop,
+            PILL_OUTPUT_WIDE_SIZE,
+        )
         else -> when (active?.kind) {
             // No active row is the phone too — the caption under the pill
             // says "This phone" in the same case. AirPlay rather than a phone:

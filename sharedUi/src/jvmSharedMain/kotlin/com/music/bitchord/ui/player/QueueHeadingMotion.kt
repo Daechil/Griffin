@@ -14,9 +14,11 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.LocalMinimumInteractiveComponentSize
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.State
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -75,6 +77,8 @@ internal fun queueHeadingRowsTween(entering: Boolean) = tween<Float>(
 
 internal data class QueueHeadingWidths(val target: Int, val available: Int)
 
+internal val LocalQueueHeadingWidthDp = compositionLocalOf { Float.POSITIVE_INFINITY }
+
 /** Measure the final action width separately from the shrinking/growing action strip. */
 @Composable
 internal fun QueueHeadingLayout(
@@ -91,10 +95,18 @@ internal fun QueueHeadingLayout(
     val actionLine = if (minimumTouch.value > 40f) minimumTouch else 40.dp
     SubcomposeLayout(modifier) { constraints ->
         val loose = constraints.copy(minWidth = 0, minHeight = 0)
-        val actionStrip = subcompose("actions") { Box { actions(!reduceAnimation) } }.single().measure(loose)
+        val headingWidthDp = if (constraints.hasBoundedWidth) constraints.maxWidth.toDp().value else Float.POSITIVE_INFINITY
+        val actionStrip = subcompose("actions") {
+            CompositionLocalProvider(LocalQueueHeadingWidthDp provides headingWidthDp) {
+                Box { actions(!reduceAnimation) }
+            }
+        }.single().measure(loose)
         val targetWidth = if (reduceAnimation) actionStrip.width else {
-            subcompose("action target") { Box(Modifier.clearAndSetSemantics {}) { actions(false) } }
-                .single().measure(loose).width
+            subcompose("action target") {
+                CompositionLocalProvider(LocalQueueHeadingWidthDp provides headingWidthDp) {
+                    Box(Modifier.clearAndSetSemantics {}) { actions(false) }
+                }
+            }.single().measure(loose).width
         }
         val endGap = textEndGap.roundToPx()
         val textWidth = (constraints.maxWidth - targetWidth - endGap).coerceAtLeast(0)

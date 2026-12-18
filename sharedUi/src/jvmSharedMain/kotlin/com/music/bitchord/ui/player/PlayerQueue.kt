@@ -42,7 +42,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
-
+import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DragHandle
 import androidx.compose.material3.Icon
@@ -101,6 +101,7 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
 import com.music.bitchord.ui.components.longPressMenuClickable
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -191,6 +192,13 @@ private fun queueDeckScrollInset(listState: LazyListState, visibleInset: Dp): Dp
 private val PLAYER_LIST_EDGE_FADE = 28.dp
 private val QUEUE_PRIMARY_HEADING_TOP_PADDING = 2.dp
 
+/** Multi-stop smootherStep curve for the top fade so partially-scrolled lyrics melt away cleanly. */
+private val TOP_FADE_STOPS: Array<Pair<Float, Color>> = Array(9) { i ->
+    val t = i / 8f
+    val smooth = t * t * t * (t * (t * 6f - 15f) + 10f)
+    t to Color.Black.copy(alpha = smooth)
+}
+
 /** Softens the list where it meets the header and the scrubber. */
 internal fun Modifier.fadingEdges(
     bottomInset: Dp = 0.dp,
@@ -202,14 +210,17 @@ internal fun Modifier.fadingEdges(
         clipRect(bottom = bottom) {
             this@drawWithContent.drawContent()
             val fade = PLAYER_LIST_EDGE_FADE.toPx()
-            drawRect(
-                brush = Brush.verticalGradient(
-                    colors = listOf(Color.Transparent, Color.Black),
-                    startY = 0f,
-                    endY = topFadePx(),
-                ),
-                blendMode = BlendMode.DstIn,
-            )
+            val topFade = topFadePx()
+            if (topFade > 0f) {
+                drawRect(
+                    brush = Brush.verticalGradient(
+                        colorStops = TOP_FADE_STOPS,
+                        startY = 0f,
+                        endY = topFade,
+                    ),
+                    blendMode = BlendMode.DstIn,
+                )
+            }
             drawRect(
                 brush = Brush.verticalGradient(
                     colors = listOf(Color.Black, Color.Transparent),
@@ -1113,6 +1124,21 @@ private fun QueueSourceHeading(
     }
 }
 
+internal enum class QueueTidyStyle { FULL_LABEL, SHORT_LABEL, ICON }
+
+/**
+ * Compacts the "Tidy" queue header action when 3+ actions share the row or
+ * the heading is narrow, keeping "Continue playing / From Queue" readable.
+ */
+internal fun selectQueueTidyStyle(
+    visibleActionCount: Int,
+    availableWidthDp: Float,
+): QueueTidyStyle = when {
+    visibleActionCount >= 3 && availableWidthDp < 280f -> QueueTidyStyle.ICON
+    visibleActionCount >= 3 || availableWidthDp < 340f -> QueueTidyStyle.SHORT_LABEL
+    else -> QueueTidyStyle.FULL_LABEL
+}
+
 @Composable
 private fun QueueSectionHeadingActions(
     tidy: Boolean = false,
@@ -1128,58 +1154,113 @@ private fun QueueSectionHeadingActions(
     onClear: () -> Unit,
     onAdd: () -> Unit,
 ) {
+    val visibleActionCount = (if (tidy) 1 else 0) + (if (select) 1 else 0) + (if (clear) 1 else 0) + (if (add) 1 else 0)
+    val availableWidthDp = LocalQueueHeadingWidthDp.current
+    val tidyStyle = selectQueueTidyStyle(visibleActionCount, availableWidthDp)
+    val tightSpacing = visibleActionCount >= 3 && availableWidthDp < 280f
+    val textHorizontalPad = if (tightSpacing) 5.dp else 8.dp
     Row(verticalAlignment = Alignment.CenterVertically) {
         QueueHeadingAction(tidy, animate) { interactive ->
-            QueueTidyButton(locked, onTidy, interactive && enabled)
+            QueueTidyButton(locked, onTidy, interactive && enabled, tidyStyle, textHorizontalPad)
         }
         QueueHeadingAction(select, animate) { interactive ->
-            QueueSelectButton(locked, onSelect, interactive && enabled)
+            QueueSelectButton(locked, onSelect, interactive && enabled, textHorizontalPad)
         }
         QueueHeadingAction(clear, animate, if (reserveAddSpace) Modifier.weight(1f, fill = false) else Modifier) { interactive ->
             val modifier = if (reserveAddSpace) Modifier.widthIn(max = 88.dp) else Modifier
-            QueueClearButton(MaterialTheme.typography.labelLarge, locked, onClear, modifier, interactive && enabled)
+            QueueClearButton(MaterialTheme.typography.labelLarge, locked, onClear, modifier, interactive && enabled, textHorizontalPad)
         }
         QueueHeadingAction(add, animate) { interactive ->
-            Box(if (reserveAddSpace) Modifier.padding(start = 4.dp) else Modifier) {
+            Box(if (reserveAddSpace && !tightSpacing) Modifier.padding(start = 4.dp) else Modifier) {
                 QueueAddAllButton(locked, interactive && enabled, onAdd)
             }
         }
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun QueueTidyButton(locked: Boolean, onTidy: () -> Unit, interactive: Boolean = true) {
+private fun QueueTidyButton(
+    locked: Boolean,
+    onTidy: () -> Unit,
+    interactive: Boolean = true,
+    style: QueueTidyStyle = QueueTidyStyle.FULL_LABEL,
+    horizontalPadding: Dp = 8.dp,
+) {
+    val fullLabel = stringResource(Res.string.queue_tidy)
+    if (style == QueueTidyStyle.ICON) {
+        TooltipBox(
+            positionProvider = TooltipDefaults.rememberPlainTooltipPositionProvider(),
+            tooltip = {
+                PlainTooltip(containerColor = Color(0xFF282828), contentColor = Color.White) {
+                    Text(fullLabel, color = Color.White)
+                }
+            },
+            state = rememberTooltipState(),
+            focusable = false,
+            enableUserInput = !locked && interactive,
+        ) {
+            IconButton(
+                onClick = onTidy,
+                enabled = !locked && interactive,
+                modifier = Modifier.size(40.dp),
+            ) {
+                Icon(
+                    Icons.Rounded.CleaningServices,
+                    contentDescription = fullLabel,
+                    tint = Color.White.copy(alpha = if (locked) 0.25f else 0.75f),
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+        }
+        return
+    }
+    val shownText = if (style == QueueTidyStyle.SHORT_LABEL) {
+        stringResource(Res.string.queue_tidy_short)
+    } else {
+        fullLabel
+    }
     Box(
-        modifier = Modifier.widthIn(max = 104.dp).heightIn(min = 48.dp)
+        modifier = Modifier
+            .widthIn(max = if (style == QueueTidyStyle.SHORT_LABEL) 64.dp else 104.dp)
+            .heightIn(min = 48.dp)
             .clip(RoundedCornerShape(percent = 50))
             .clickable(enabled = !locked && interactive, role = Role.Button, onClick = onTidy)
-            .padding(horizontal = 8.dp, vertical = 4.dp),
+            .semantics { contentDescription = fullLabel }
+            .padding(horizontal = horizontalPadding, vertical = 4.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
-            text = stringResource(Res.string.queue_tidy),
+            text = shownText,
             style = MaterialTheme.typography.labelLarge,
             color = Color.White.copy(alpha = if (locked) 0.25f else 0.75f),
-            maxLines = 2,
+            maxLines = 1,
+            softWrap = false,
             overflow = TextOverflow.Ellipsis,
         )
     }
 }
 
 @Composable
-private fun QueueSelectButton(locked: Boolean, onSelect: () -> Unit, interactive: Boolean = true) {
+private fun QueueSelectButton(
+    locked: Boolean,
+    onSelect: () -> Unit,
+    interactive: Boolean = true,
+    horizontalPadding: Dp = 8.dp,
+) {
     Box(
         modifier = Modifier.widthIn(max = 88.dp).heightIn(min = 48.dp)
             .clip(RoundedCornerShape(percent = 50))
             .clickable(enabled = !locked && interactive, role = Role.Button, onClick = onSelect)
-            .padding(horizontal = 8.dp, vertical = 4.dp),
+            .padding(horizontal = horizontalPadding, vertical = 4.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
             text = stringResource(Res.string.queue_select),
             style = MaterialTheme.typography.labelLarge,
             color = Color.White.copy(alpha = if (locked) 0.25f else 0.75f),
-            maxLines = 2,
+            maxLines = 1,
+            softWrap = false,
             overflow = TextOverflow.Ellipsis,
         )
     }
@@ -1236,7 +1317,14 @@ private fun QueueAddAllButton(locked: Boolean, interactive: Boolean, onClick: ()
 }
 
 @Composable
-private fun QueueClearButton(style: TextStyle, locked: Boolean, onClear: () -> Unit, modifier: Modifier, interactive: Boolean) {
+private fun QueueClearButton(
+    style: TextStyle,
+    locked: Boolean,
+    onClear: () -> Unit,
+    modifier: Modifier,
+    interactive: Boolean,
+    horizontalPadding: Dp = 8.dp,
+) {
     Text(
         text = stringResource(Res.string.clear),
         style = style,
@@ -1246,7 +1334,7 @@ private fun QueueClearButton(style: TextStyle, locked: Boolean, onClear: () -> U
         modifier = modifier
             .clip(RoundedCornerShape(percent = 50))
             .clickable(enabled = !locked && interactive, onClick = onClear)
-            .padding(horizontal = 8.dp, vertical = 4.dp),
+            .padding(horizontal = horizontalPadding, vertical = 4.dp),
     )
 }
 

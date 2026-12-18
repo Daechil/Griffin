@@ -53,6 +53,7 @@ import org.jetbrains.compose.resources.stringResource
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Color
@@ -146,8 +147,8 @@ private val LANDSCAPE_HANDLE_STRIP = 24.dp
 internal fun LandscapePlayerLayout(
     pane: PlayerPane,
     background: @Composable (Modifier) -> Unit,
-    /** The sleeve; handed a modifier that already fixes its square size. */
-    artwork: @Composable (Modifier) -> Unit,
+    /** The sleeve; handed a modifier that already fixes its square size, plus whether the window is compact. */
+    artwork: @Composable (Modifier, compact: Boolean) -> Unit,
     /** The row under the sleeve, emitted into its column. */
     actions: @Composable () -> Unit,
     /** Credits and transport. [compact] is a phone-height window. */
@@ -197,7 +198,7 @@ internal fun LandscapePlayerLayout(
                             .fillMaxWidth(),
                         contentAlignment = Alignment.Center,
                     ) {
-                        artwork(Modifier.size(minOf(maxWidth, maxHeight)))
+                        artwork(Modifier.size(minOf(maxWidth, maxHeight)), compact)
                     }
                     Spacer(Modifier.height(if (compact) 12.dp else 24.dp))
                     actions()
@@ -544,17 +545,34 @@ internal fun LandscapeCredits(
     }
 }
 
+internal val LYRICS_BAR_MIN_STATUS_WIDTH = 150.dp
+internal val LYRICS_BAR_TWO_ROW_GAP = 2.dp
+private val LYRICS_BAR_MIN_ROW_HEIGHT = 42.dp
+
 /**
- * Three-slot row under the landscape lyrics: [reading slot] [status line] [meaning + translate].
+ * Decides whether [LyricsBarRow] places the button groups and status line in a
+ * single horizontal row, or splits into a 42dp button row above a full-width
+ * status line so buttons never overlap and the status caption stays readable.
+ */
+internal fun lyricsBarUsesSingleRow(
+    maxWidthPx: Int,
+    leftWidthPx: Int,
+    rightWidthPx: Int,
+    minStatusWidthPx: Int,
+): Boolean {
+    if (leftWidthPx <= 0 && rightWidthPx <= 0) return true
+    return maxWidthPx >= leftWidthPx + rightWidthPx + minStatusWidthPx
+}
+
+/**
+ * Responsive lyrics action bar: [left toggles] [status line] [right toggles].
  *
- * A custom layout rather than a Row plus an `onSizeChanged` readback: the old version read the
- * reading slot's width a frame late, so the status line sat in one place for a frame and then
- * jumped. Here the slot widths are known in the same measure pass. When [balanceSides] holds,
- * the pane is wide enough (380dp) and the reading slot is a single disc, the left slot reserves
- * as much room as the right group so the status line stays centred between them.
+ * Uses a single row when `maxWidth >= left + right + 150dp`, and automatically
+ * splits into a dedicated button row (`42dp`) above a full-width status line
+ * when narrow (e.g. 5 buttons on 360–412dp portrait or 560dp landscape phones).
  */
 @Composable
-private fun LyricsBarRow(
+internal fun LyricsBarRow(
     balanceSides: Boolean,
     modifier: Modifier = Modifier,
     content: @Composable () -> Unit,
@@ -564,33 +582,132 @@ private fun LyricsBarRow(
         val left = measurables[0].measure(loose)
         val right = measurables[2].measure(loose)
         val bounded = constraints.hasBoundedWidth
-        val roomy = bounded && constraints.maxWidth >= 380.dp.roundToPx()
-        val leftReserve = if (balanceSides && roomy && left.width <= 48.dp.roundToPx()) {
-            maxOf(left.width, right.width)
-        } else {
-            left.width
-        }
-        val statusMax = if (bounded) (constraints.maxWidth - leftReserve - right.width).coerceAtLeast(0) else Int.MAX_VALUE
-        val status = measurables[1].measure(
-            loose.copy(minWidth = if (bounded) statusMax else 0, maxWidth = statusMax),
+        val minStatusPx = LYRICS_BAR_MIN_STATUS_WIDTH.roundToPx()
+        val minRowHeightPx = LYRICS_BAR_MIN_ROW_HEIGHT.roundToPx()
+        val singleRow = !bounded || lyricsBarUsesSingleRow(
+            maxWidthPx = constraints.maxWidth,
+            leftWidthPx = left.width,
+            rightWidthPx = right.width,
+            minStatusWidthPx = minStatusPx,
         )
-        val height = maxOf(left.height, status.height, right.height)
-        val width = if (bounded) constraints.maxWidth else leftReserve + status.width + right.width
-        layout(width, height) {
-            left.placeRelative(0, (height - left.height) / 2)
-            status.placeRelative(leftReserve, (height - status.height) / 2)
-            right.placeRelative(width - right.width, (height - right.height) / 2)
+        if (singleRow) {
+            val roomy = bounded && constraints.maxWidth >= 380.dp.roundToPx()
+            val balancedLeft = maxOf(left.width, right.width)
+            val canBalance = balanceSides && roomy && left.width <= 48.dp.roundToPx() &&
+                constraints.maxWidth >= balancedLeft + right.width + minStatusPx
+            val leftReserve = if (canBalance) balancedLeft else left.width
+            val statusMax = if (bounded) {
+                (constraints.maxWidth - leftReserve - right.width).coerceAtLeast(0)
+            } else {
+                Int.MAX_VALUE
+            }
+            val status = measurables[1].measure(
+                loose.copy(minWidth = if (bounded) statusMax else 0, maxWidth = statusMax),
+            )
+            val height = maxOf(minRowHeightPx, left.height, status.height, right.height)
+            val width = if (bounded) constraints.maxWidth else leftReserve + status.width + right.width
+            layout(width, height) {
+                left.placeRelative(0, (height - left.height) / 2)
+                status.placeRelative(leftReserve, (height - status.height) / 2)
+                right.placeRelative(width - right.width, (height - right.height) / 2)
+            }
+        } else {
+            val width = constraints.maxWidth
+            val buttonRowHeight = maxOf(minRowHeightPx, left.height, right.height)
+            val status = measurables[1].measure(
+                loose.copy(minWidth = width, maxWidth = width),
+            )
+            val gapPx = LYRICS_BAR_TWO_ROW_GAP.roundToPx()
+            val height = buttonRowHeight + gapPx + status.height
+            val buttonsSum = left.width + right.width
+            val fitScale = if (buttonsSum > width && buttonsSum > 0) {
+                width.toFloat() / buttonsSum.toFloat()
+            } else {
+                1f
+            }
+            layout(width, height) {
+                if (fitScale < 1f) {
+                    left.placeRelativeWithLayer(0, (buttonRowHeight - left.height) / 2) {
+                        scaleX = fitScale
+                        scaleY = fitScale
+                        transformOrigin = TransformOrigin(0f, 0.5f)
+                    }
+                    right.placeRelativeWithLayer(width - right.width, (buttonRowHeight - right.height) / 2) {
+                        scaleX = fitScale
+                        scaleY = fitScale
+                        transformOrigin = TransformOrigin(1f, 0.5f)
+                    }
+                } else {
+                    left.placeRelative(0, (buttonRowHeight - left.height) / 2)
+                    right.placeRelative(width - right.width, (buttonRowHeight - right.height) / 2)
+                }
+                status.placeRelative(0, buttonRowHeight + gapPx)
+            }
         }
     }
 }
+
+/**
+ * Shared lyrics toolbar used under the lyrics sheet in portrait, landscape and
+ * side panels. Keeps toggle slots symmetric (`42dp` slot / `34dp` disc) and
+ * cleanly separates controls from the scrolling lyrics text.
+ */
+@Composable
+internal fun LyricsBar(
+    hasLyrics: Boolean,
+    karaoke: Boolean,
+    status: String,
+    onStatusClick: (() -> Unit)?,
+    romanizationToggle: @Composable () -> Unit,
+    translationToggle: @Composable () -> Unit,
+    showMeaningToggle: Boolean = false,
+    meaningToggle: @Composable () -> Unit = {},
+    togglesAlpha: Float = 1f,
+    modifier: Modifier = Modifier,
+) {
+    LyricsBarRow(
+        balanceSides = showMeaningToggle && hasLyrics,
+        modifier = modifier,
+    ) {
+        Box(
+            modifier = Modifier
+                .heightIn(min = LYRICS_BAR_MIN_ROW_HEIGHT)
+                .graphicsLayer { alpha = togglesAlpha },
+            contentAlignment = Alignment.CenterStart,
+        ) {
+            if (hasLyrics) romanizationToggle()
+        }
+        Box(
+            modifier = Modifier.padding(horizontal = 8.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            LyricsStatusWithChange(
+                status = status,
+                onStatusClick = onStatusClick,
+            )
+        }
+        Row(
+            modifier = Modifier
+                .heightIn(min = LYRICS_BAR_MIN_ROW_HEIGHT)
+                .graphicsLayer { alpha = togglesAlpha },
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (showMeaningToggle && hasLyrics) {
+                meaningToggle()
+            }
+            if (karaoke || hasLyrics) {
+                translationToggle()
+            }
+        }
+    }
+}
+
 /**
  * The landscape player's right column with the lyrics open: the sheet, and
  * under it the romanize / source / translate bar.
  *
- * The bar is where the portrait player's status line and its two floating
- * toggles went. There the line sits over the scrubber and the toggles float
- * over the foot of the words; here there is no scrubber beside the lyrics, and
- * the bar gives all three a place of their own that costs the sheet no lines.
+ * The bar is where the portrait player's status line and its toggles live too,
+ * giving all of them a place of their own outside the scrolling sheet.
  */
 @Composable
 internal fun LandscapeLyricsPane(
@@ -603,6 +720,7 @@ internal fun LandscapeLyricsPane(
     picking: Boolean = false,
     /** The pick bar itself, drawn in place of the row below. */
     pickBar: @Composable () -> Unit = {},
+    karaoke: Boolean = false,
     romanizationToggle: @Composable () -> Unit,
     translationToggle: @Composable () -> Unit,
     /** A third disc beside the translate one — "what this song means" — when it is on offer. */
@@ -633,67 +751,25 @@ internal fun LandscapeLyricsPane(
                 )
             }
         }
-        // While a pick is open the row below gives way to the bar: the two
-        // toggles in it would redraw the very lines the pick is indexing, and
-        // the status line is the one thing the bar's own Cancel and Share sit
-        // where.
+        // While a pick is open the row below gives way to the bar: the toggles
+        // in it would redraw the very lines the pick is indexing, and the
+        // status line is the one thing the bar's own Cancel and Share sit where.
         if (picking) {
             Box(Modifier.fillMaxWidth()) { pickBar() }
         } else {
-            LyricsBarRow(
-                // The reading slot is balanced against the right group only when the pane
-                // has room and that slot holds a single disc (not both romanize + ふ).
-                // Decided inside the layout pass from measured widths, so the status
-                // line is already in place on the first frame.
-                balanceSides = showMeaningToggle,
+            LyricsBar(
+                hasLyrics = hasLyrics,
+                karaoke = karaoke,
+                status = status,
+                onStatusClick = onStatusClick,
+                romanizationToggle = romanizationToggle,
+                translationToggle = translationToggle,
+                showMeaningToggle = showMeaningToggle,
+                meaningToggle = meaningToggle,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = 10.dp),
-            ) {
-                // Minimum slot width so the status line stays steady as lyrics
-                // arrive, while expanding freely when the ふ disc sits beside romanize.
-                Box(
-                    modifier = Modifier
-                        .widthIn(min = 34.dp)
-                        .heightIn(min = 34.dp),
-                    contentAlignment = Alignment.CenterStart,
-                ) {
-                    if (hasLyrics) romanizationToggle()
-                }
-                Box(
-                    modifier = Modifier.padding(horizontal = 8.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    LyricsStatusWithChange(
-                        status = status,
-                        onStatusClick = onStatusClick,
-                    )
-                }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (showMeaningToggle) {
-                        Box(
-                            modifier = Modifier
-                                .widthIn(min = 34.dp)
-                                .heightIn(min = 34.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            if (hasLyrics) meaningToggle()
-                        }
-                        Spacer(Modifier.width(6.dp))
-                    }
-                    Box(
-                        modifier = Modifier
-                            .widthIn(min = 34.dp)
-                            .heightIn(min = 34.dp),
-                        contentAlignment = Alignment.CenterEnd,
-                    ) {
-                        translationToggle()
-                    }
-                }
-            }
+                    .padding(top = 8.dp),
+            )
         }
     }
 }
-
-/** Two 34dp lyrics toggles and the gap between them: romanization and translation on the left. */
-private val LYRICS_TOGGLE_SLOT = 76.dp

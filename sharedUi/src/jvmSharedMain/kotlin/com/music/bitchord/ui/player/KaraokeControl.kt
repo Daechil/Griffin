@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MicExternalOn
 import androidx.compose.material.icons.rounded.Piano
@@ -44,6 +45,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.PathBuilder
 import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
@@ -62,6 +64,7 @@ import androidx.compose.ui.window.PopupProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.music.bitchord.data.lyrics.LyricLine
 import com.music.bitchord.sharedui.resources.Res
+import com.music.bitchord.sharedui.resources.close
 import com.music.bitchord.sharedui.resources.karaoke_device_too_slow
 import com.music.bitchord.sharedui.resources.karaoke_failed
 import com.music.bitchord.sharedui.resources.karaoke_not_on_output
@@ -103,10 +106,9 @@ internal fun LyricsToggles(
         )
     }
     when {
-        left -> Row(verticalAlignment = Alignment.Top) {
+        left -> Row(verticalAlignment = Alignment.CenterVertically) {
             ReadingToggleButtons(lyricsTranslation = translation, enabled = hasLyrics)
             if (karaoke) {
-                Spacer(Modifier.width(8.dp))
                 translate()
             }
         }
@@ -132,6 +134,12 @@ internal fun KaraokeControl(enabled: Boolean = true, onTouch: () -> Unit = {}) {
     val chrome = LocalPlayerChrome.current
     // Why a tap on a phone too slow for it did nothing, said for a few seconds.
     var explaining by remember { mutableStateOf(false) }
+    // Lets the listener fold the stem sliders away while Karaoke keeps running (especially
+    // in landscape / side panels where controls stay open over the lyrics).
+    var stemsExpanded by remember { mutableStateOf(true) }
+    LaunchedEffect(on) {
+        if (on) stemsExpanded = true
+    }
     LaunchedEffect(explaining) {
         if (explaining) {
             delay(EXPLAIN_MS)
@@ -160,40 +168,60 @@ internal fun KaraokeControl(enabled: Boolean = true, onTouch: () -> Unit = {}) {
         preparing -> stringResource(Res.string.karaoke_preparing)
         else -> null
     }
+    val showStems = on && !unsupported && stemsExpanded
     Box(
         modifier = Modifier
-            .size(DISC)
-            .clip(CircleShape)
-            .additiveChrome(chrome)
-            .background(Color.White.copy(alpha = discAlpha))
+            .size(TOUCH_SLOT)
             .clickable(
                 enabled = enabled,
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
+                role = Role.Button,
                 onClick = {
                     onTouch()
-                    if (unsupported) explaining = true else settings.setKaraokeEnabled(!on)
+                    when {
+                        unsupported -> explaining = true
+                        on && !stemsExpanded -> stemsExpanded = true
+                        else -> settings.setKaraokeEnabled(!on)
+                    }
                 },
             )
             .semantics { contentDescription = description },
         contentAlignment = Alignment.Center,
     ) {
-        if (preparing) {
-            CircularProgressIndicator(modifier = Modifier.size(16.dp), color = tint, strokeWidth = 1.7.dp)
-        } else {
-            Icon(Icons.Rounded.MicExternalOn, contentDescription = null, tint = tint, modifier = Modifier.size(19.dp))
-        }
-        // In a popup rather than laid out: the column stands over the lyrics, outside the
-        // mic's own slot, and has to take touches there.
-        val shown = remember { MutableTransitionState(false) }
-        shown.targetState = enabled && (on || note != null)
-        if (shown.currentState || shown.targetState) {
-            Popup(
-                popupPositionProvider = remember { KaraokeAboveAnchor() },
-                properties = PopupProperties(focusable = false, clippingEnabled = false),
-            ) {
-                AnimatedVisibility(visibleState = shown, enter = fadeIn(), exit = fadeOut()) {
-                    StemColumn(stems = on && !unsupported, note = note, onTouch = onTouch)
+        Box(
+            modifier = Modifier
+                .size(DISC)
+                .clip(CircleShape)
+                .additiveChrome(chrome)
+                .background(Color.White.copy(alpha = discAlpha)),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (preparing) {
+                CircularProgressIndicator(modifier = Modifier.size(16.dp), color = tint, strokeWidth = 1.7.dp)
+            } else {
+                Icon(Icons.Rounded.MicExternalOn, contentDescription = null, tint = tint, modifier = Modifier.size(19.dp))
+            }
+            // In a popup rather than laid out: the column stands over the lyrics, outside the
+            // mic's own slot, and has to take touches there.
+            val shown = remember { MutableTransitionState(false) }
+            shown.targetState = enabled && (showStems || note != null)
+            if (shown.currentState || shown.targetState) {
+                Popup(
+                    popupPositionProvider = remember { KaraokeAboveAnchor() },
+                    properties = PopupProperties(focusable = false, clippingEnabled = false),
+                ) {
+                    AnimatedVisibility(visibleState = shown, enter = fadeIn(), exit = fadeOut()) {
+                        StemColumn(
+                            stems = showStems,
+                            note = note,
+                            onCollapse = {
+                                onTouch()
+                                stemsExpanded = false
+                            },
+                            onTouch = onTouch,
+                        )
+                    }
                 }
             }
         }
@@ -202,9 +230,15 @@ internal fun KaraokeControl(enabled: Boolean = true, onTouch: () -> Unit = {}) {
 
 /** The four discs with their sliders, and any note, right-aligned over the mic. */
 @Composable
-private fun StemColumn(stems: Boolean, note: String?, onTouch: () -> Unit) {
+private fun StemColumn(
+    stems: Boolean,
+    note: String?,
+    onCollapse: () -> Unit,
+    onTouch: () -> Unit,
+) {
     val settings = PlayerSettings
     val saved by settings.karaokeMix.collectAsStateWithLifecycle()
+    val collapseLabel = stringResource(Res.string.close)
     Column(
         horizontalAlignment = Alignment.End,
         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -220,6 +254,27 @@ private fun StemColumn(stems: Boolean, note: String?, onTouch: () -> Unit) {
             )
         }
         if (stems) {
+            Box(
+                modifier = Modifier
+                    .size(DISC)
+                    .clip(CircleShape)
+                    .background(Color.White.copy(alpha = 0.18f))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        role = Role.Button,
+                        onClick = onCollapse,
+                    )
+                    .semantics { contentDescription = collapseLabel },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    Icons.Rounded.KeyboardArrowDown,
+                    contentDescription = null,
+                    tint = Color.White.copy(alpha = 0.85f),
+                    modifier = Modifier.size(20.dp),
+                )
+            }
             for (stem in KaraokeStem.entries) {
                 StemRow(stem, saved[stem]) {
                     onTouch()
@@ -384,6 +439,7 @@ private class KaraokeAboveAnchor : PopupPositionProvider {
     }
 }
 
+private val TOUCH_SLOT = 42.dp
 private val DISC = 34.dp
 private val SLIDER = 132.dp
 private const val EXPLAIN_MS = 4_000L

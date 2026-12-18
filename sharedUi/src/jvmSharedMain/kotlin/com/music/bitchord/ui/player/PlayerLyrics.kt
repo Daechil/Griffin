@@ -52,9 +52,9 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Translate
-import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -575,33 +575,45 @@ internal fun LyricsStatusWithChange(
     modifier: Modifier = Modifier,
 ) {
     val haptics = rememberHaptics()
+    val tint = chromeWhite(0.65f)
     Row(
-        modifier = modifier.additiveChrome(LocalPlayerChrome.current),
+        modifier = modifier
+            .additiveChrome(LocalPlayerChrome.current)
+            .then(
+                if (onStatusClick != null) {
+                    Modifier.clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                    ) {
+                        haptics.play(Haptic.Select)
+                        onStatusClick()
+                    }
+                } else {
+                    Modifier
+                },
+            ),
         verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterHorizontally),
     ) {
         Text(
             text = status,
-            style = MaterialTheme.typography.titleMedium,
-            color = chromeWhite(0.55f),
-            textDecoration = if (onStatusClick != null) TextDecoration.Underline else null,
+            style = MaterialTheme.typography.labelLarge.copy(
+                fontSize = 13.sp,
+                lineHeight = 18.sp,
+            ),
+            color = tint,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier
-                .weight(1f, fill = false)
-                .then(
-                    if (onStatusClick != null) {
-                        Modifier.clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
-                        ) {
-                            haptics.play(Haptic.Select)
-                            onStatusClick()
-                        }
-                    } else {
-                        Modifier
-                    },
-                ),
+            modifier = Modifier.weight(1f, fill = false),
         )
+        if (onStatusClick != null) {
+            Icon(
+                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                contentDescription = null,
+                tint = tint,
+                modifier = Modifier.size(16.dp),
+            )
+        }
     }
 }
 
@@ -1591,14 +1603,13 @@ internal fun TranslationToggleButton(
                     modifier = Modifier.size(19.dp),
                 )
                 if (badge && state is LyricsTranslationUiState.Ready) {
-                    Icon(
-                        imageVector = Icons.Rounded.AutoAwesome,
-                        contentDescription = null,
-                        tint = tint,
+                    Box(
                         modifier = Modifier
                             .align(Alignment.TopEnd)
-                            .offset(x = (-4).dp, y = 4.dp)
-                            .size(9.dp),
+                            .offset(x = (-5).dp, y = 5.dp)
+                            .size(5.dp)
+                            .clip(CircleShape)
+                            .background(tint),
                     )
                 }
             }
@@ -2254,7 +2265,7 @@ internal fun LyricsPanel(
             // below takes taps at the initial pass, so while a pick is open it
             // would swallow every choice before the row ever saw it.
             .revealLyricsControlsOnTap(!controlsOpen && !picking, onBottomHalfTap)
-            .fadingEdges(),
+            .fadingEdges(topFadePx = { 52.dp.toPx() }),
         // Each row carries GLOW_ROOM of its own inset for the halo, so the
         // list hands that much back — otherwise the lines would sit a glow's
         // width further apart and further in than they used to.
@@ -2264,7 +2275,7 @@ internal fun LyricsPanel(
             top = if (centered) {
                 with(LocalDensity.current) { viewportHeight.toDp() } * 0.5f
             } else {
-                40.dp - GLOW_ROOM
+                50.dp - GLOW_ROOM
             },
             bottom = with(LocalDensity.current) { viewportHeight.toDp() } * 0.8f,
             start = PLAYER_GUTTER - GLOW_ROOM,

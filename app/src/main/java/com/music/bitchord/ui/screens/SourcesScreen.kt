@@ -1064,6 +1064,7 @@ private fun SourceRow(
             if (config.kind.isUserAdded && config.isComplete) {
                 Row(
                     modifier = Modifier
+                        .minimumInteractiveComponentSize()
                         .clickable(
                             onClickLabel = stringResource(R.string.source_proxy_edit),
                             onClick = onEditProxy,
@@ -1104,7 +1105,7 @@ private fun SourceRow(
                         imageVector = SfIcons.ChevronRight,
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(10.dp),
+                        modifier = Modifier.size(14.dp),
                     )
                 }
             }
@@ -1142,6 +1143,16 @@ private fun AudioQuality.localizedLabel(): String = stringResource(
     },
 )
 
+@Composable
+private fun SourceKind.localizedLabels(): List<String> = when (this) {
+    SourceKind.YOUTUBE -> listOf(
+        stringResource(R.string.source_label_lossy),
+        stringResource(R.string.source_label_full_catalogue),
+        stringResource(R.string.source_label_radio),
+    )
+    else -> labels
+}
+
 /** The second line of a row: what this source is, or what is wrong with it. */
 @Composable
 private fun SourceConfig.statusLine(health: SourceHealth?): String = when {
@@ -1149,12 +1160,12 @@ private fun SourceConfig.statusLine(health: SourceHealth?): String = when {
     // Downloads are a line of their own under this one — see [SourceRow].
     health is SourceHealth.Ok -> listOfNotNull(
         health.detail,
-        kind.labels.take(3).joinToString(" · "),
+        kind.localizedLabels().take(3).joinToString(" · "),
     ).joinToString(" · ")
     health is SourceHealth.Rejected -> health.reason
     health is SourceHealth.Unreachable -> stringResource(R.string.source_unreachable, health.reason)
     kind.needsServer -> stringResource(R.string.checking)
-    else -> kind.labels.take(3).joinToString(" · ")
+    else -> kind.localizedLabels().take(3).joinToString(" · ")
 }
 
 /**

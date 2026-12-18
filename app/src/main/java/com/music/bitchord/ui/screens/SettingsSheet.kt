@@ -2751,7 +2751,7 @@ fun SettingsScreen(
                             "${proxyProtocol.name} · $host:$proxyPort"
                         }
                     },
-                    value = stringResource(if (proxyEnabled) R.string.proxy_on else R.string.off),
+                    value = stringResource(if (proxyEnabled) R.string.proxy_on else R.string.proxy_off_state),
                     onClick = onEditProxy,
                 )
             }

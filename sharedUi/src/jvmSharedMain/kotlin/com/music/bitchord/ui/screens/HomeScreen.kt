@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -201,6 +202,9 @@ fun HomeScreen(
     // Top Picks' pictures and motion wait for the feed — see LocalArtworkImages.
     val feedReady = state !is UiState.Loading
     // KO: the home layout the listener set (Settings › 홈 화면 섹션).
+    val koHomeLayout by HomeLayoutPreferences.layout.collectAsStateWithLifecycle()
+    val listenAgainHidden = HomeSection.LISTEN_AGAIN.id in koHomeLayout.hidden
+    val speedDialLeadAllowed = koHomeLayout.order.isEmpty() && !listenAgainHidden
     val arrangedFeed = arrangedHomeFeed((state as? UiState.Success)?.data.orEmpty())
     // KO: customize_home is hidden in Settings while ko_home_sections owns section order and visibility;
     // ignore any leftover upstream homeLayout overrides so rows are neither double-arranged nor stuck hidden.
@@ -253,8 +257,9 @@ fun HomeScreen(
                 }
             }
             // Speed dial leads Home once the feed lands (see
-            // [withSpeedDialLeading]), so its grid holds that place meanwhile.
-            if (state is UiState.Loading && speedDialOn && !chipFeed) {
+            // [withSpeedDialLeading]), so its grid holds that place meanwhile —
+            // except when the listener customized section order or hid Listen again.
+            if (state is UiState.Loading && speedDialOn && !chipFeed && speedDialLeadAllowed) {
                 speedDialSkeleton()
             }
             // Top Picks can paint before the feed lands. Once it has, every
@@ -311,7 +316,8 @@ fun HomeScreen(
                         currentSong = currentSong,
                         isPlaying = isPlaying,
                         // A chip's feed is YouTube's page, not the listener's Home.
-                        speedDialGrid = speedDialOn && !chipFeed,
+                        speedDialGrid = speedDialOn && !chipFeed && !listenAgainHidden,
+                        allowSpeedDialLead = speedDialLeadAllowed,
                     )
                     if (loadingMore) feedMoreSkeleton()
                 }
@@ -381,6 +387,7 @@ private fun HomeChipItem(title: String, selected: Boolean, onClick: () -> Unit) 
     val label by animateColorAsState(if (selected) MaterialTheme.colorScheme.surface else ink, label = "chipLabel")
     Box(
         modifier = Modifier
+            .heightIn(min = 40.dp)
             .clip(ChipShape)
             .background(fill)
             .clickable(onClick = onClick)
@@ -427,6 +434,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.homeRows(
     currentSong: Song?,
     isPlaying: Boolean,
     speedDialGrid: Boolean,
+    allowSpeedDialLead: Boolean = true,
 ) {
     val speedDialKey = if (speedDialGrid) {
         shelves.firstOrNull { isSpeedDialSource(it.title) && it.items.isNotEmpty() }
@@ -453,7 +461,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.homeRows(
     // reach the lazy list: two items with one key would crash on scroll.
     val shelfByKey = shelves.distinctBy { HomeLayout.keyForShelf(it.title, RECENTS_TITLE) }
         .associateBy { HomeLayout.keyForShelf(it.title, RECENTS_TITLE) }
-    layout.arrange(natural).withSpeedDialLeading(speedDialKey, layout).forEach { section ->
+    layout.arrange(natural).withSpeedDialLeading(speedDialKey, layout, allowLead = allowSpeedDialLead).forEach { section ->
         when (section.key) {
             HomeLayout.TOP_PICKS -> when {
                 !topPicks.isNullOrEmpty() -> item(key = "top-picks") {
@@ -517,8 +525,12 @@ private fun androidx.compose.foundation.lazy.LazyListScope.homeRows(
  * has moved that shelf in the Home editor has said where they want it, and
  * that place stands.
  */
-private fun List<HomeSectionPref>.withSpeedDialLeading(key: String?, layout: HomeLayout): List<HomeSectionPref> {
-    if (key == null || layout.sections.any { it.key == key }) return this
+private fun List<HomeSectionPref>.withSpeedDialLeading(
+    key: String?,
+    layout: HomeLayout,
+    allowLead: Boolean = true,
+): List<HomeSectionPref> {
+    if (!allowLead || key == null || layout.sections.any { it.key == key }) return this
     val at = indexOfFirst { it.key == key }
     if (at <= 0) return this
     return toMutableList().also { it.add(0, it.removeAt(at)) }

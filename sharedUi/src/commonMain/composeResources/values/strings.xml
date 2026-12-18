@@ -397,4 +397,6 @@
     <string name="lossless_miss_stream_refused">%1$s stream refused</string>
     <string name="lossless_miss_fake_lossless">%1$s fake lossless rejected</string>
     <string name="lossless_miss_timeout">%1$s did not buffer in time</string>
+    <string name="queue_tidy_short">Tidy</string>
+    <string name="source_generic">Source</string>
 </resources>

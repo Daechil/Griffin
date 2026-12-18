@@ -86,59 +86,77 @@ fun ArtistPickerDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
-        Column(
-            Modifier
-                .width(ALERT_WIDTH)
-                .clip(RoundedCornerShape(ALERT_CORNER))
-                .background(MaterialTheme.colorScheme.surface),
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .dialogSafeArea()
+                .clickable(
+                    indication = null,
+                    interactionSource = remember { MutableInteractionSource() },
+                    onClick = onDismiss,
+                ),
+            contentAlignment = Alignment.Center,
         ) {
             Column(
                 Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 19.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
+                    .dialogCardWidth()
+                    .clip(RoundedCornerShape(ALERT_CORNER))
+                    .background(MaterialTheme.colorScheme.surface)
+                    .clickable(
+                        indication = null,
+                        interactionSource = remember { MutableInteractionSource() },
+                        onClick = {},
+                    ),
             ) {
-                Text(
-                    text = stringResource(R.string.open_artist),
-                    style = MaterialTheme.typography.bodyLarge.copy(fontSize = 17.sp, fontWeight = FontWeight.W600),
-                    color = onSurface,
-                    textAlign = TextAlign.Center,
-                )
-                Text(
-                    text = song.title,
-                    modifier = Modifier.padding(top = 4.dp),
-                    style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp, lineHeight = 17.sp),
-                    color = onSurface,
-                    textAlign = TextAlign.Center,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (song.artist.isNotBlank()) {
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 19.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
                     Text(
-                        text = song.artist,
-                        style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp, lineHeight = 17.sp),
-                        color = onSurface.copy(alpha = 0.6f),
+                        text = stringResource(R.string.open_artist),
+                        style = MaterialTheme.typography.bodyLarge.copy(fontSize = 17.sp, fontWeight = FontWeight.W600),
+                        color = onSurface,
                         textAlign = TextAlign.Center,
-                        maxLines = 1,
+                    )
+                    Text(
+                        text = song.title,
+                        modifier = Modifier.padding(top = 4.dp),
+                        style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp, lineHeight = 17.sp),
+                        color = onSurface,
+                        textAlign = TextAlign.Center,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
+                    if (song.artist.isNotBlank()) {
+                        Text(
+                            text = song.artist,
+                            style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp, lineHeight = 17.sp),
+                            color = onSurface.copy(alpha = 0.6f),
+                            textAlign = TextAlign.Center,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
-            }
 
-            AlertRule()
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 300.dp)
-                    .verticalScroll(scroll),
-            ) {
-                artists.forEachIndexed { index, artist ->
-                    if (index > 0) AlertRule(Modifier.padding(start = 16.dp))
-                    ArtistRow(artist = artist, onClick = { pick(artist) })
+                AlertRule()
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .weight(1f, fill = false)
+                        .heightIn(max = 300.dp)
+                        .verticalScroll(scroll),
+                ) {
+                    artists.forEachIndexed { index, artist ->
+                        if (index > 0) AlertRule(Modifier.padding(start = 16.dp))
+                        ArtistRow(artist = artist, onClick = { pick(artist) })
+                    }
                 }
+                AlertRule()
+                AlertAction(label = stringResource(R.string.done), emphasised = true, onClick = onDismiss)
             }
-            AlertRule()
-            AlertAction(label = stringResource(R.string.done), emphasised = true, onClick = onDismiss)
         }
     }
 }

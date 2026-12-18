@@ -88,6 +88,7 @@ fun LyricsSidePanel(
                 },
                 status = lyricsTranslation.status,
                 onStatusClick = { showLyricsProviders = true },
+                karaoke = karaokeFeature,
                 romanizationToggle = {
                     LyricsToggles(lyricsTranslation, lyrics, karaokeFeature, left = true)
                 },

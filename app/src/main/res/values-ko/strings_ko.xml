@@ -919,7 +919,7 @@
     <string name="addon_api_key">API 키</string>
     <string name="muzo_api_key_description">개인 Muzo API 키를 입력해 주세요. 키는 이 기기에 암호화되어 저장되며 HTTPS로 data.kouzu.in에만 전송돼요.</string>
     <string name="pipeline_upgrade">무손실 업그레이드</string>
-    <string name="pipeline_upgrade_not_used">미적용: %1$s</string>
+    <string name="pipeline_upgrade_not_used">미적용 · %1$s</string>
     <string name="lossless_miss_too_long">15분 초과 트랙 자동 무손실 제외</string>
     <string name="lossless_miss_rate_limited">%1$s 요청 한도 초과 (429)</string>
     <string name="lossless_miss_rate_limited_generic">요청 한도 초과 (429)</string>
@@ -933,4 +933,15 @@
     <string name="lossless_miss_stream_refused">%1$s 스트림 거부</string>
     <string name="lossless_miss_fake_lossless">%1$s 가짜 무손실 거부</string>
     <string name="lossless_miss_timeout">%1$s 버퍼링 시간 초과</string>
+    <string name="source_generic">소스</string>
+    <string name="pipeline_resampler_none">없음</string>
+    <string name="pipeline_resampler_active">리샘플러</string>
+    <string name="pipeline_quality_passthrough">원본 통과</string>
+    <string name="pipeline_quality_resampled">리샘플링됨</string>
+    <string name="pipeline_eq_flat">기본</string>
+    <string name="pipeline_system_default">시스템 기본값</string>
+    <string name="proxy_off_state">꺼짐</string>
+    <string name="source_label_lossy">손실 음원</string>
+    <string name="source_label_full_catalogue">전체 카탈로그</string>
+    <string name="source_label_radio">라디오</string>
 </resources>

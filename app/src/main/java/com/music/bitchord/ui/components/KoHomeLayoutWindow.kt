@@ -134,11 +134,21 @@ private fun HomeLayoutWindow(onDismiss: () -> Unit) {
                     color = MaterialTheme.colorScheme.onBackground,
                     modifier = Modifier.weight(1f),
                 )
-                IconButton(onClick = { move(id, -1) }, enabled = index > 0) {
-                    Icon(Icons.Rounded.KeyboardArrowUp, contentDescription = moveUp.format(name))
+                val upEnabled = index > 0
+                val downEnabled = index < order.lastIndex
+                IconButton(onClick = { move(id, -1) }, enabled = upEnabled) {
+                    Icon(
+                        Icons.Rounded.KeyboardArrowUp,
+                        contentDescription = moveUp.format(name),
+                        tint = MaterialTheme.colorScheme.onBackground.copy(alpha = if (upEnabled) 1f else 0.38f),
+                    )
                 }
-                IconButton(onClick = { move(id, 1) }, enabled = index < order.lastIndex) {
-                    Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = moveDown.format(name))
+                IconButton(onClick = { move(id, 1) }, enabled = downEnabled) {
+                    Icon(
+                        Icons.Rounded.KeyboardArrowDown,
+                        contentDescription = moveDown.format(name),
+                        tint = MaterialTheme.colorScheme.onBackground.copy(alpha = if (downEnabled) 1f else 0.38f),
+                    )
                 }
             }
         }

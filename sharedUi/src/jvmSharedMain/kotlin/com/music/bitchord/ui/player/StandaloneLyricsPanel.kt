@@ -27,12 +27,18 @@ fun StandaloneLyricsPanel(
     /** Seeks the player, in song time (the lyrics offset already applied). */
     onSeek: (Long) -> Unit,
     modifier: Modifier = Modifier,
+    /** Phonetic reading copies of [lines], index for index; null for none. */
+    readingLines: List<LyricLine>? = null,
+    /** Furigana ruby annotations for [lines], index for index; null for none. */
+    furiganaLines: List<String?>? = null,
 ) {
     val offsetMs by PlayerSettings.lyricsOffsetMs.collectAsStateWithLifecycle()
     val playhead = rememberLyricPlayhead(position)
     LyricsPanel(
         lines = lines,
         subLines = subLines?.takeIf { it.size == lines.size },
+        readingLines = readingLines?.takeIf { it.size == lines.size },
+        furiganaLines = furiganaLines?.takeIf { it.size == lines.size },
         trackKey = trackKey,
         playhead = playhead,
         looking = false,

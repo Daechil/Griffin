@@ -242,7 +242,7 @@ private val HEADER_HEIGHT = 60.dp
 private val ART_TITLE_GAP = 20.dp
 
 /** How much lower the sleeve's foot (stats, Best Part) sits over full-screen art than on the card. */
-private val BANNER_FOOT_DROP = 26.dp
+private val BANNER_FOOT_DROP = 14.dp
 /**
  * How long the sleeve takes to travel the whole way between the full player and
  * the queue's header.
@@ -1942,7 +1942,12 @@ fun NowPlayingScreen(
     // Lyrics, output and queue, with the output name under them — the row both
     // layouts end on, and the only thing in the landscape player's left column
     // besides the sleeve.
-    val queueRepeatBadgePresence = rememberQueueRepeatBadgePresence(queueOpen, repeatMode, shuffleEnabled)
+    val queueRepeatBadgePresence = rememberQueueRepeatBadgePresence(
+        queueOpen = queueOpen,
+        repeatMode = repeatMode,
+        shuffleEnabled = shuffleEnabled,
+        autoplayEnabled = autoplayEnabled,
+    )
     val queueAutoplayBadgePresence = rememberQueueAutoplayBadgePresence(queueOpen, autoplayEnabled)
     val playerActions: @Composable () -> Unit = {
         PlayerActionRow(
@@ -2483,7 +2488,8 @@ fun NowPlayingScreen(
                                 .then(if (!frostOff) Modifier.hazeSource(queueHaze, zIndex = -1f) else Modifier),
                         )
                     },
-                    artwork = { artworkModifier ->
+                    artwork = { artworkModifier, compact ->
+                        val showNerdStats by PlayerSettings.showNerdStats.collectAsStateWithLifecycle()
                         LandscapeArtwork(
                             art = art,
                             autoMixFrames = autoMixFrames,
@@ -2598,10 +2604,31 @@ fun NowPlayingScreen(
                                     }
                                 }
                             }
+                            // On compact landscape covers, add a subtle bottom scrim behind the stats
+                            // so light album artwork never washes out the text.
+                            if (compact && showNerdStats) {
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.BottomCenter)
+                                        .fillMaxWidth()
+                                        .fillMaxHeight(0.38f)
+                                        .graphicsLayer {
+                                            shape = landscapeArtShape()
+                                            clip = true
+                                            alpha = if (panelOpen) 0f else dockFade()
+                                        }
+                                        .background(
+                                            Brush.verticalGradient(
+                                                colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.58f)),
+                                            ),
+                                        ),
+                                )
+                            }
                             // The stats belong to the player, not to the sleeve, so
                             // they leave it along with the rest of the player.
                             SleeveNerdStats(
                                 song = song,
+                                compact = compact,
                                 modifier = Modifier
                                     .align(Alignment.BottomCenter)
                                     .padding(horizontal = 10.dp, vertical = 8.dp)
@@ -2717,6 +2744,7 @@ fun NowPlayingScreen(
                                     hazeState = queueHaze,
                                 )
                             },
+                            karaoke = karaokeFeature,
                             romanizationToggle = {
                                 LyricsToggles(lyricsTranslation, lyrics, karaokeFeature, left = true)
                             },
@@ -4465,59 +4493,6 @@ fun NowPlayingScreen(
                                     )
                                 }
 
-                            // Floated over the foot of the lyrics rather than placed in
-                            // the controls below them. In the controls it was a row of
-                            // layout like any other, and the bottom block is measured at
-                            // its natural height — so the button's 34dp came straight
-                            // off the panel above it and the lyrics lost a line. Drawn
-                            // here it costs the panel nothing and still reads as sitting
-                            // on top of the half player, because that is where it is.
-                            //
-                            // Arrives and leaves on the controls' own fade: the panel is
-                            // for reading, and a control parked over the words when
-                            // nobody asked for the controls is one more thing between
-                            // the reader and them.
-                            val translateShown = lyricsPanelVisible && lyricsControlsOpen
-                            val translateFade by animateFloatAsState(
-                                targetValue = if (translateShown) 1f else 0f,
-                                animationSpec = tween(if (translateShown) 220 else 160),
-                                label = "translateFade",
-                            )
-                            if (translateFade > 0.01f && !lyricPicker.picking) {
-                                Box(
-                                    modifier = Modifier
-                                        .align(Alignment.BottomStart)
-                                        .graphicsLayer { alpha = translateFade },
-                                ) {
-                                    // Not tappable on the way out: a disc at 20%
-                                    // opacity is on its way to gone, not a target.
-                                    LyricsToggles(
-                                        lyricsTranslation, lyrics, karaokeFeature, left = true,
-                                        enabled = translateShown,
-                                    )
-                                }
-                                Row(
-                                    modifier = Modifier
-                                        .align(Alignment.BottomEnd)
-                                        .graphicsLayer { alpha = translateFade },
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    if (songMeaningAvailable) {
-                                        SongMeaningButton(
-                                            enabled = translateShown && !lyrics.isNullOrEmpty(),
-                                            onClick = { showSongMeaning = true },
-                                        )
-                                        // Both discs now sit in 42dp touch slots with a 4dp
-                                        // inset, so 6dp here (the landscape bar's gap too)
-                                        // keeps the old 14dp of air between the drawn circles.
-                                        Spacer(Modifier.width(6.dp))
-                                    }
-                                    LyricsToggles(
-                                        lyricsTranslation, lyrics, karaokeFeature, left = false,
-                                        enabled = translateShown, onKaraokeTouch = { lyricsControlsTouches++ },
-                                    )
-                                }
-                            }
                             // The bar arrives and leaves without a transition of its own:
                             // it is an instruction over the words, and one that has to
                             // be legible the instant it is on. Anything that animated
@@ -4680,49 +4655,78 @@ fun NowPlayingScreen(
                     // 24sp, taller again in Devanagari or Thai — so every track change
                     // (sung line → loading line) grew the deck and shrank the sleeve.
                     val lyricsPreviewHidden = hideLyricsPreview || !syncedLyricsEnabled
-                    // Animated, so opening the lyrics panel eases the controls down
-                    // to make room for the source label rather than snapping them.
-                    val lyricSlot by animateDpAsState(
-                        targetValue = if (lyricsPreviewHidden && !lyricsOpen) 0.dp else lyricSlotHeight,
-                        label = "lyricSlot",
+                    val lyricsToolbarEnabled = lyricsOpen && collapseDone && lyricsControlsOpen
+                    val lyricsToolbarFade by animateFloatAsState(
+                        targetValue = if (lyricsToolbarEnabled) 1f else 0f,
+                        animationSpec = tween(if (lyricsToolbarEnabled) 220 else 160),
+                        label = "lyricsToolbarFade",
                     )
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            // When there is no preview to show, collapse the slot
-                            // rather than leave an empty gap where the line would be.
-                            .height(lyricSlot)
-                            // Clipped only mid-animation: at rest the lines sit 6dp
-                            // low and are meant to overhang the slot.
-                            .then(if (lyricSlot < lyricSlotHeight) Modifier.clipToBounds() else Modifier),
-                        contentAlignment = Alignment.CenterStart,
-                    ) {
-                    if (!lyricsOpen && !lyricsPreviewHidden) {
-                        CurrentLyricStrip(
-                            lines = lyricsTranslation.displayedLyrics,
-                            trackKey = song.videoId,
-                            playhead = lyricsPlayhead,
-                            isPlaying = isPlaying && position.advancing,
-                            durationMs = durationMs,
-                            lyricsUnavailable = lyricsUnavailable,
-                            loadingText = lyricsLoadingText,
-                            // Still visible over the queue, so still a valid way in:
-                            // opens the same full lyrics panel it always has, closing
-                            // the queue behind it the same way the "Up next" glyph
-                            // closes lyrics behind the queue.
-                            onClick = openLyrics,
-                        )
-                    }
                     if (lyricsOpen) {
-                        LyricsStatusWithChange(
+                        LyricsBar(
+                            hasLyrics = lyricsTranslation.displayedLyrics.isNotEmpty(),
+                            karaoke = karaokeFeature,
                             status = lyricsTranslation.status,
                             onStatusClick = { showLyricsProviders = true },
+                            romanizationToggle = {
+                                LyricsToggles(
+                                    lyricsTranslation, lyrics, karaokeFeature, left = true,
+                                    enabled = lyricsToolbarEnabled,
+                                )
+                            },
+                            translationToggle = {
+                                LyricsToggles(
+                                    lyricsTranslation, lyrics, karaokeFeature, left = false,
+                                    enabled = lyricsToolbarEnabled,
+                                    onKaraokeTouch = { lyricsControlsTouches++ },
+                                )
+                            },
+                            showMeaningToggle = songMeaningAvailable,
+                            meaningToggle = {
+                                SongMeaningButton(
+                                    enabled = lyricsToolbarEnabled && !lyrics.isNullOrEmpty(),
+                                    onClick = { showSongMeaning = true },
+                                )
+                            },
+                            togglesAlpha = lyricsToolbarFade,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .offset(y = 6.dp)
-                                .padding(vertical = 4.dp),
+                                .padding(top = 4.dp, bottom = 2.dp),
                         )
-                    }
+                    } else {
+                        // Animated, so closing the lyrics panel eases the preview slot
+                        // back cleanly rather than snapping it.
+                        val lyricSlot by animateDpAsState(
+                            targetValue = if (lyricsPreviewHidden) 0.dp else lyricSlotHeight,
+                            label = "lyricSlot",
+                        )
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                // When there is no preview to show, collapse the slot
+                                // rather than leave an empty gap where the line would be.
+                                .height(lyricSlot)
+                                // Clipped only mid-animation: at rest the lines sit 6dp
+                                // low and are meant to overhang the slot.
+                                .then(if (lyricSlot < lyricSlotHeight) Modifier.clipToBounds() else Modifier),
+                            contentAlignment = Alignment.CenterStart,
+                        ) {
+                            if (!lyricsPreviewHidden) {
+                                CurrentLyricStrip(
+                                    lines = lyricsTranslation.displayedLyrics,
+                                    trackKey = song.videoId,
+                                    playhead = lyricsPlayhead,
+                                    isPlaying = isPlaying && position.advancing,
+                                    durationMs = durationMs,
+                                    lyricsUnavailable = lyricsUnavailable,
+                                    loadingText = lyricsLoadingText,
+                                    // Still visible over the queue, so still a valid way in:
+                                    // opens the same full lyrics panel it always has, closing
+                                    // the queue behind it the same way the "Up next" glyph
+                                    // closes lyrics behind the queue.
+                                    onClick = openLyrics,
+                                )
+                            }
+                        }
                     }
                     val transitionWindow by PlayerSettings.smartTransitionWindow.collectAsStateWithLifecycle()
                     PlayerScrubber(

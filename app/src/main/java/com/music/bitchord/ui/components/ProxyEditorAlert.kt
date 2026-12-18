@@ -6,13 +6,10 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -72,7 +69,54 @@ fun GlobalProxyEditorAlert(
     val canSave = !testing && validation == null
     val canTest = canSave && draft.enabled
 
-    AlertScaffold(hazeState = hazeState, onDismiss = { if (!testing) onDismiss() }) {
+    AlertScaffold(
+        hazeState = hazeState,
+        onDismiss = { if (!testing) onDismiss() },
+        actions = {
+            AlertRule()
+            AlertAction(
+                label = if (testing) stringResource(R.string.proxy_testing) else stringResource(R.string.proxy_test),
+                emphasised = false,
+                enabled = canTest,
+                onClick = {
+                    testing = true
+                    status = null
+                    scope.launch {
+                        val result = ProxyTester.test(draft.toConfig())
+                        testing = false
+                        status = result.toStatus(context)
+                    }
+                },
+            )
+            AlertRule()
+            AlertAction(
+                label = stringResource(R.string.proxy_save),
+                emphasised = true,
+                enabled = canSave,
+                onClick = {
+                    AppSettings.setProxyConfig(draft.toConfig())
+                    onDismiss()
+                },
+            )
+            AlertRule()
+            AlertAction(
+                label = stringResource(R.string.proxy_reset),
+                emphasised = false,
+                enabled = !testing,
+                onClick = {
+                    draft = GlobalProxyDraft()
+                    status = null
+                },
+            )
+            AlertRule()
+            AlertAction(
+                label = stringResource(R.string.cancel),
+                emphasised = false,
+                enabled = !testing,
+                onClick = onDismiss,
+            )
+        },
+    ) {
         ProxyAlertBody(
             title = stringResource(R.string.proxy),
             description = stringResource(R.string.proxy_subtitle),
@@ -113,48 +157,6 @@ fun GlobalProxyEditorAlert(
                 )
             }
         }
-        AlertRule()
-        AlertAction(
-            label = if (testing) stringResource(R.string.proxy_testing) else stringResource(R.string.proxy_test),
-            emphasised = false,
-            enabled = canTest,
-            onClick = {
-                testing = true
-                status = null
-                scope.launch {
-                    val result = ProxyTester.test(draft.toConfig())
-                    testing = false
-                    status = result.toStatus(context)
-                }
-            },
-        )
-        AlertRule()
-        AlertAction(
-            label = stringResource(R.string.proxy_save),
-            emphasised = true,
-            enabled = canSave,
-            onClick = {
-                AppSettings.setProxyConfig(draft.toConfig())
-                onDismiss()
-            },
-        )
-        AlertRule()
-        AlertAction(
-            label = stringResource(R.string.proxy_reset),
-            emphasised = false,
-            enabled = !testing,
-            onClick = {
-                draft = GlobalProxyDraft()
-                status = null
-            },
-        )
-        AlertRule()
-        AlertAction(
-            label = stringResource(R.string.cancel),
-            emphasised = false,
-            enabled = !testing,
-            onClick = onDismiss,
-        )
     }
 }
 
@@ -182,7 +184,65 @@ fun SourceProxyEditorAlert(
     val canSave = !testing && validation == null
     val canTest = !testing && validation == null
 
-    AlertScaffold(hazeState = hazeState, onDismiss = { if (!testing) onDismiss() }) {
+    AlertScaffold(
+        hazeState = hazeState,
+        onDismiss = { if (!testing) onDismiss() },
+        actions = {
+            AlertRule()
+            AlertAction(
+                label = if (testing) stringResource(R.string.proxy_testing) else stringResource(R.string.source_proxy_test),
+                emphasised = false,
+                enabled = canTest,
+                onClick = {
+                    testing = true
+                    status = null
+                    val target = testTarget(config)
+                    scope.launch {
+                        val result = when (draft.mode) {
+                            ProxyMode.INHERIT ->
+                                ProxyTester.test(AppSettings.proxyConfig.takeIf { it.enabled }, target)
+                            ProxyMode.DIRECT -> ProxyTester.test(null, target)
+                            ProxyMode.CUSTOM -> ProxyTester.test(draft.toSourceProxy().customConfig(), target)
+                        }
+                        testing = false
+                        status = result.toStatus(context)
+                    }
+                },
+            )
+            AlertRule()
+            AlertAction(
+                label = stringResource(R.string.proxy_save),
+                emphasised = true,
+                enabled = canSave,
+                onClick = {
+                    // Re-read the row: the source may have learned a manifest or
+                    // changed a policy while this editor was open, and saving a
+                    // stale copy would undo that.
+                    SourceRegistry.config(config.id)?.let { latest ->
+                        SourceRegistry.update(latest.copy(proxy = draft.toSourceProxy()))
+                    }
+                    onSaved()
+                },
+            )
+            AlertRule()
+            AlertAction(
+                label = stringResource(R.string.proxy_reset),
+                emphasised = false,
+                enabled = !testing,
+                onClick = {
+                    draft = SourceProxyDraft()
+                    status = null
+                },
+            )
+            AlertRule()
+            AlertAction(
+                label = stringResource(R.string.cancel),
+                emphasised = false,
+                enabled = !testing,
+                onClick = onDismiss,
+            )
+        },
+    ) {
         ProxyAlertBody(
             title = stringResource(R.string.source_proxy),
             description = config.displayName,
@@ -245,59 +305,6 @@ fun SourceProxyEditorAlert(
                 }
             }
         }
-        AlertRule()
-        AlertAction(
-            label = if (testing) stringResource(R.string.proxy_testing) else stringResource(R.string.source_proxy_test),
-            emphasised = false,
-            enabled = canTest,
-            onClick = {
-                testing = true
-                status = null
-                val target = testTarget(config)
-                scope.launch {
-                    val result = when (draft.mode) {
-                        ProxyMode.INHERIT ->
-                            ProxyTester.test(AppSettings.proxyConfig.takeIf { it.enabled }, target)
-                        ProxyMode.DIRECT -> ProxyTester.test(null, target)
-                        ProxyMode.CUSTOM -> ProxyTester.test(draft.toSourceProxy().customConfig(), target)
-                    }
-                    testing = false
-                    status = result.toStatus(context)
-                }
-            },
-        )
-        AlertRule()
-        AlertAction(
-            label = stringResource(R.string.proxy_save),
-            emphasised = true,
-            enabled = canSave,
-            onClick = {
-                // Re-read the row: the source may have learned a manifest or
-                // changed a policy while this editor was open, and saving a
-                // stale copy would undo that.
-                SourceRegistry.config(config.id)?.let { latest ->
-                    SourceRegistry.update(latest.copy(proxy = draft.toSourceProxy()))
-                }
-                onSaved()
-            },
-        )
-        AlertRule()
-        AlertAction(
-            label = stringResource(R.string.proxy_reset),
-            emphasised = false,
-            enabled = !testing,
-            onClick = {
-                draft = SourceProxyDraft()
-                status = null
-            },
-        )
-        AlertRule()
-        AlertAction(
-            label = stringResource(R.string.cancel),
-            emphasised = false,
-            enabled = !testing,
-            onClick = onDismiss,
-        )
     }
 }
 
@@ -411,12 +418,7 @@ private fun ProxyAlertBody(
             },
             textAlign = TextAlign.Center,
         )
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(max = 380.dp)
-                .verticalScroll(rememberScrollState()),
-        ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
             content()
         }
     }
@@ -479,27 +481,36 @@ private fun ProxyEndpointFields(
         onSelect = { onProtocol(ProxyProtocol.entries[it]) },
     )
     Spacer(Modifier.height(10.dp))
-    ProxyField(
-        label = stringResource(R.string.proxy_host),
-        value = host,
-        placeholder = stringResource(R.string.proxy_host_hint),
-        enabled = enabled,
-        onChange = onHost,
-    )
-    Spacer(Modifier.height(8.dp))
-    ProxyField(
-        label = stringResource(R.string.proxy_port),
-        value = port,
-        placeholder = stringResource(R.string.proxy_port_hint),
-        keyboardType = KeyboardType.Number,
-        enabled = enabled,
-        onChange = onPort,
-    )
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.Top,
+    ) {
+        Column(Modifier.weight(3f)) {
+            ProxyField(
+                label = stringResource(R.string.proxy_host),
+                value = host,
+                placeholder = stringResource(R.string.proxy_host_hint),
+                enabled = enabled,
+                onChange = onHost,
+            )
+        }
+        Column(Modifier.weight(1f)) {
+            ProxyField(
+                label = stringResource(R.string.proxy_port),
+                value = port,
+                placeholder = stringResource(R.string.proxy_port_hint),
+                keyboardType = KeyboardType.Number,
+                enabled = enabled,
+                onChange = onPort,
+            )
+        }
+    }
     Spacer(Modifier.height(8.dp))
     ProxyField(
         label = stringResource(R.string.proxy_username),
         value = username,
-        placeholder = stringResource(R.string.proxy_username),
+        placeholder = "user",
         enabled = enabled,
         onChange = onUsername,
     )
@@ -507,7 +518,7 @@ private fun ProxyEndpointFields(
     ProxyField(
         label = stringResource(R.string.proxy_password),
         value = password,
-        placeholder = stringResource(R.string.proxy_password),
+        placeholder = "••••",
         isPassword = true,
         enabled = enabled,
         onChange = onPassword,

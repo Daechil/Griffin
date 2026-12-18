@@ -55,6 +55,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -62,6 +63,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.music.bitchord.R
 import com.music.bitchord.data.LosslessMissReason
@@ -387,15 +390,15 @@ fun AudioPipelineDialog(
                 dsdRateHz != null ->
                     "FIR decimation ×${dsdRateHz / DsdFormat.PCM_RATE}, ${DsdFormat.tapsFor(dsdRateHz)} taps"
                 inRate == null || outRate == null -> "—"
-                isPassthrough -> "None"
-                else -> "Resampler"
+                isPassthrough -> stringResource(R.string.pipeline_resampler_none)
+                else -> stringResource(R.string.pipeline_resampler_active)
             }
             val cutoffText = if (dsdRateHz != null) rateText(DsdFilter.CUTOFF_HZ) else "—"
             val qualityText = when {
                 dsdRateHz != null -> "DSD to PCM, full band below the cutoff"
                 inRate == null || outRate == null -> "—"
-                isPassthrough -> "Passthrough"
-                else -> "Resampled"
+                isPassthrough -> stringResource(R.string.pipeline_quality_passthrough)
+                else -> stringResource(R.string.pipeline_quality_resampled)
             }
 
             PipelineRule()
@@ -420,7 +423,7 @@ fun AudioPipelineDialog(
             val eqPresetText = if (eqEnabled) {
                 eqPreset.name.lowercase().replace('_', ' ').replaceFirstChar { it.uppercase() }
             } else {
-                "Flat"
+                stringResource(R.string.pipeline_eq_flat)
             }
             val stereoExpandText = if (spatialAudio) "250%" else "100%"
             val buffersText = outputStatus.bufferSize?.let { size ->
@@ -495,7 +498,7 @@ fun AudioPipelineDialog(
             }
 
             // 5. Output Device Stage
-            val deviceName = outputStatus.deviceName.ifBlank { "System default" }
+            val deviceName = outputStatus.deviceName.ifBlank { stringResource(R.string.pipeline_system_default) }
             val audioTrackEncoding = when (outputStatus.actualEncoding) {
                 AudioFormat.ENCODING_PCM_FLOAT -> "Float32"
                 AudioFormat.ENCODING_PCM_24BIT_PACKED -> "PCM24"
@@ -986,12 +989,15 @@ internal fun PipelineDoneAction(label: String, onClick: () -> Unit) {
 @Composable
 private fun CodecUpgradeNote(current: String, better: String) {
     val context = LocalContext.current
-    val developerOptions = remember { CodecSettings.developerOptionsEnabled(context) }
+    var developerOptions by remember { mutableStateOf(CodecSettings.developerOptionsEnabled(context)) }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        developerOptions = CodecSettings.developerOptionsEnabled(context)
+    }
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .padding(top = 4.dp, bottom = 4.dp)
-            .clickable { CodecSettings.open(context) },
+            .clickable(role = Role.Button) { CodecSettings.open(context) },
     ) {
         Text(
             text = stringResource(R.string.bt_codec_upgrade_title, better),
@@ -999,7 +1005,7 @@ private fun CodecUpgradeNote(current: String, better: String) {
                 fontSize = 12.5.sp,
                 lineHeight = 17.sp,
                 fontWeight = FontWeight.SemiBold,
-                color = Color(0xFF64B5F6),
+                color = MaterialTheme.colorScheme.primary,
             ),
         )
         Text(
@@ -1009,8 +1015,8 @@ private fun CodecUpgradeNote(current: String, better: String) {
                 current,
             ),
             style = MaterialTheme.typography.bodySmall.copy(
-                fontSize = 11.sp,
-                lineHeight = 14.sp,
+                fontSize = 12.sp,
+                lineHeight = 16.sp,
                 color = Color.White.copy(alpha = 0.72f),
             ),
         )
@@ -1039,6 +1045,7 @@ private fun rateText(hz: Int): String =
 @Composable
 private fun UpgradeMiss.localizedPipelineSummary(): String {
     val src = sourceName
+    val genericSource = stringResource(R.string.source_generic)
     return when (reason) {
         LosslessMissReason.DURATION_TOO_LONG -> stringResource(R.string.lossless_miss_too_long)
         LosslessMissReason.RATE_LIMITED -> if (src != null) {
@@ -1049,7 +1056,7 @@ private fun UpgradeMiss.localizedPipelineSummary(): String {
         LosslessMissReason.DURATION_MISMATCH -> if (copySec != null && trackSec != null) {
             stringResource(
                 R.string.lossless_miss_duration_mismatch,
-                src ?: "Source",
+                src ?: genericSource,
                 NerdStats.clock(copySec!!),
                 NerdStats.clock(trackSec!!),
             )
@@ -1068,11 +1075,11 @@ private fun UpgradeMiss.localizedPipelineSummary(): String {
             stringResource(R.string.lossless_miss_source_skipped_generic)
         }
         LosslessMissReason.STREAM_REFUSED ->
-            stringResource(R.string.lossless_miss_stream_refused, src ?: "Source")
+            stringResource(R.string.lossless_miss_stream_refused, src ?: genericSource)
         LosslessMissReason.FAKE_LOSSLESS ->
-            stringResource(R.string.lossless_miss_fake_lossless, src ?: "Source")
+            stringResource(R.string.lossless_miss_fake_lossless, src ?: genericSource)
         LosslessMissReason.TIMEOUT ->
-            stringResource(R.string.lossless_miss_timeout, src ?: "Source")
+            stringResource(R.string.lossless_miss_timeout, src ?: genericSource)
     }
 }
 

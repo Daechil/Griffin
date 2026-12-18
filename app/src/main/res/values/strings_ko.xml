@@ -934,4 +934,15 @@ Adding: %4$s
     <string name="lossless_miss_stream_refused">%1$s stream refused</string>
     <string name="lossless_miss_fake_lossless">%1$s fake lossless rejected</string>
     <string name="lossless_miss_timeout">%1$s did not buffer in time</string>
+    <string name="source_generic">Source</string>
+    <string name="pipeline_resampler_none">None</string>
+    <string name="pipeline_resampler_active">Resampler</string>
+    <string name="pipeline_quality_passthrough">Passthrough</string>
+    <string name="pipeline_quality_resampled">Resampled</string>
+    <string name="pipeline_eq_flat">Flat</string>
+    <string name="pipeline_system_default">System default</string>
+    <string name="proxy_off_state">Off</string>
+    <string name="source_label_lossy">Lossy</string>
+    <string name="source_label_full_catalogue">Full catalogue</string>
+    <string name="source_label_radio">Radio</string>
 </resources>

@@ -83,6 +83,11 @@ internal object LyricsHints {
         showing = hint
     }
 
+    /** Hides a currently showing hint without marking it seen (e.g. while Karaoke popup is open). */
+    internal fun defer(hint: LyricsHint) {
+        if (showing == hint) showing = null
+    }
+
     fun close(hint: LyricsHint) {
         if (showing == hint) showing = null
         closedThisVisit = true
@@ -107,12 +112,16 @@ internal fun LyricsHintAnchor(hint: LyricsHint, text: String, enabled: Boolean, 
         if (enabled) LyricsHints.register(token, hint)
         onDispose { LyricsHints.unregister(token) }
     }
+    val karaokeEnabled by PlayerSettings.karaokeEnabled.collectAsStateWithLifecycle()
     val seen by PlayerSettings.lyricsHintsSeen.collectAsStateWithLifecycle()
-    val mine = LyricsHints.due(seen) == token
+    val mine = !karaokeEnabled && LyricsHints.due(seen) == token
     var visible by remember { mutableStateOf(false) }
     LaunchedEffect(mine) {
         visible = false
-        if (!mine) return@LaunchedEffect
+        if (!mine) {
+            LyricsHints.defer(hint)
+            return@LaunchedEffect
+        }
         // A beat after the disc appears, not in the middle of the sheet opening.
         delay(HINT_DELAY_MS)
         visible = true

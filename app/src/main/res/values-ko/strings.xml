@@ -111,8 +111,8 @@
     <string name="overridden">덮어써짐</string>
     <string name="add_module_source">모듈 소스 추가</string>
     <string name="remove_source">이 소스 제거</string>
-    <string name="test">시험</string>
-    <string name="testing">시험 중…</string>
+    <string name="test">연결 테스트</string>
+    <string name="testing">연결 테스트 중…</string>
     <string name="connected">연결됨</string>
     <string name="account_integrations">계정 및 연동</string>
     <string name="youtube_premium_audio">YouTube Premium 오디오</string>
@@ -164,7 +164,7 @@
     <string name="queue">대기열</string>
     <string name="source_unrecognised">BitChord가 이 링크를 확인할 수 없어요</string>
     <string name="source_already_added">%1$s 소스로 이미 추가됐어요</string>
-    <string name="source_setup_required">눌러서 설정을 마치세요</string>
+    <string name="source_setup_required">눌러서 설정을 마쳐 주세요</string>
     <string name="source_skipped_by_quality">%1$s 이용 안 함 · %2$s 품질 설정됨</string>
     <string name="source_unreachable">현재 접속 불가 · %1$s</string>
     <string name="checking">확인 중…</string>
@@ -419,7 +419,7 @@
     <string name="activity_playing">재생 중</string>
     <string name="activity_watching">감상 중</string>
     <string name="add_addon">애드온 추가</string>
-    <string name="add_addon_detail">직접 호스팅하는 애드온 서버나 링크를 받은 서버를 BitChord에 지정하세요</string>
+    <string name="add_addon_detail">직접 호스팅하는 애드온 서버나 링크를 받은 서버를 BitChord에 연결해 보세요</string>
     <string name="add_to_queue">대기열에 추가</string>
     <string name="after_this_song">이 곡 다음에</string>
     <string name="always_on">항상 켬</string>
@@ -492,7 +492,7 @@
     <string name="pipeline_bit_depth">비트 심도</string>
     <string name="pipeline_sample_rate">샘플 레이트</string>
     <string name="pipeline_bitrate">비트레이트</string>
-    <string name="pipeline_pcm_data_rate" translatable="false">PCM Data Rate</string>
+    <string name="pipeline_pcm_data_rate">PCM 데이터 전송률</string>
     <string name="pipeline_channels">채널</string>
     <string name="pipeline_decoder_name">디코더 이름</string>
     <string name="pipeline_io_rate">입출력 레이트</string>
@@ -616,7 +616,7 @@
     <string name="max_delay_subtitle">초 단위로 최대 스크로블 지연을 설정해요</string>
     <string name="min_song_duration">최소 곡 길이</string>
     <string name="min_song_duration_subtitle">이보다 짧은 곡은 스크로블하지 않아요</string>
-    <string name="addon_url_description">애드온의 루트 경로나 manifest.json으로 가는 URL을 붙여넣으세요. BitChord에서 애드온이 검색하고 스트리밍할 수 있는 항목을 읽은 뒤, 평문으로 음악을 요청해요.</string>
+    <string name="addon_url_description">애드온의 루트 경로나 manifest.json으로 가는 URL을 붙여 넣어 주세요. BitChord에서 애드온이 검색하고 스트리밍할 수 있는 항목을 읽은 뒤, 평문으로 음악을 요청해요.</string>
     <string name="monthly_listeners">월간 청취자 %1$s</string>
     <string name="name">이름</string>
     <string name="no_playlists_yet">아직 재생목록이 없어요. 상단의 행을 이용해 새로 만드세요.</string>
@@ -667,7 +667,7 @@
     <string name="signed_in_as">%1$s 계정으로 로그인함</string>
     <string name="signing_in">로그인하는 중…</string>
     <string name="sleep_timer">수면 타이머</string>
-    <string name="sources_no_lossless">켜진 소스 중 무손실 오디오를 지원하는 소스가 없어요. 트랜스코딩 없이 무손실 파일을 재생하려면 애드온을 추가하세요.</string>
+    <string name="sources_no_lossless">켜진 소스 중 무손실 오디오를 지원하는 소스가 없어요. 트랜스코딩 없이 무손실 파일을 재생하려면 애드온을 추가해 보세요.</string>
     <string name="sources_order_footer">위에 있는 소스부터 찾아요. 곡이 없거나 연결이 안 되면 다음 소스로 넘어가고, YouTube보다 위에 있는 소스에 더 좋은 버전이 있으면 그걸로 바꿀 수 있어요.</string>
     <string name="sources_order_header">소스, 이 순서로 연결 시도</string>
     <string name="sources_quality_capped">이 연결 환경에서는 고품질 이하로 설정되었기 때문에, 스트림을 제한에 맞추어 트랜스코딩해요. 다운로드에는 영향을 주지 않아요.</string>
@@ -821,9 +821,9 @@
     <string name="artist">아티스트</string>
     <string name="webdav">WebDAV</string>
     <string name="webdav_subtitle">내 서버의 음악</string>
-    <string name="webdav_not_configured">소스에서 서버에 연결하세요</string>
-    <string name="webdav_empty">WebDAV 서버에서 오디오 파일을 찾을 수 없어요. 설정에서 URL을 확인하세요.</string>
-    <string name="webdav_description">WebDAV 음악 폴더를 BitChord에 지정하세요 — Nextcloud 음악 경로나 WebDAV를 응답하는 아무 서버나 연결할 수 있어요.</string>
+    <string name="webdav_not_configured">소스에서 서버를 연결해 주세요</string>
+    <string name="webdav_empty">WebDAV 서버에서 오디오 파일을 찾을 수 없어요. 설정에서 URL을 확인해 주세요.</string>
+    <string name="webdav_description">WebDAV 음악 폴더를 BitChord에 연결해 보세요 — Nextcloud 음악 경로나 WebDAV를 응답하는 아무 서버나 연결할 수 있어요.</string>
     <string name="webdav_server_url">서버 URL</string>
     <string name="webdav_server_url_hint">https://cloud.example.com/remote.php/dav/files/user/Music</string>
     <string name="webdav_disconnect">연결 해제</string>
@@ -838,9 +838,9 @@
     <string name="webdav_upload_summary">%1$d개 업로드함 · %2$d개 건너뜀 · %3$d개 실패함</string>
     <string name="smb">SMB</string>
     <string name="smb_subtitle">파일 공유로 음악 듣기</string>
-    <string name="smb_not_configured">소스에서 공유 서버를 연결하세요</string>
-    <string name="smb_empty">SMB 공유 서버에서 오디오 파일을 찾을 수 없어요. 소스에서 서버를 확인하세요.</string>
-    <string name="smb_description">공유 음악 폴더를 BitChord에 지정하세요 — NAS 또는 SMB를 응답하는 Windows 공유 폴더나 연결할 수 있어요.</string>
+    <string name="smb_not_configured">소스에서 공유 서버를 연결해 주세요</string>
+    <string name="smb_empty">SMB 공유 서버에서 오디오 파일을 찾을 수 없어요. 소스에서 서버를 확인해 주세요.</string>
+    <string name="smb_description">공유 음악 폴더를 BitChord에 연결해 보세요 — NAS 또는 SMB를 응답하는 Windows 공유 폴더나 연결할 수 있어요.</string>
     <string name="smb_server_hint">nas.local 또는 192.168.1.10:4445</string>
     <string name="smb_share_hint">공유 서버 이름, 예: Music</string>
     <string name="smb_folder_hint">공유 서버 내 폴더, 예: media/music (선택)</string>
@@ -1511,7 +1511,7 @@
     <string name="network">네트워크</string>
     <string name="proxy">프록시</string>
     <string name="proxy_subtitle">HTTP, HTTPS 또는 SOCKS5 프록시로 연결해요</string>
-    <string name="proxy_off">꺼짐 - 직접 연결 사용 중</string>
+    <string name="proxy_off">직접 연결 사용 중</string>
     <string name="proxy_not_configured">프록시를 켰지만 주소와 포트를 설정하지 않았어요</string>
     <string name="proxy_on">켜짐</string>
     <string name="proxy_enable">프록시 사용</string>
