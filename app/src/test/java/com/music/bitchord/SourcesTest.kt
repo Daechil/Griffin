@@ -1094,7 +1094,7 @@ class SourcesTest {
         override val displayName: String,
         private val answerAfterMs: Long,
         private val format: StreamFormat?,
-        override val kind: SourceKind = SourceKind.TIDAL,
+        override val kind: SourceKind = SourceKind.ADDON,
         private val candidates: List<Song>? = null,
     ) : MusicSource {
         override val configId = displayName
@@ -1190,9 +1190,9 @@ class SourcesTest {
     fun crossSourceUpgradeHonorsConfidenceAndAlbum() = runBlocking {
         val original = song("Dramaturgy", "Eve", "3:58", "Bunka").copy(isExplicit = false)
         val target = TrackMatcher.targetOf(original)
-        val cd = FakeSource("Tidal", 5, StreamFormat("flac", bitDepth = 16), candidates = listOf(original))
+        val cd = FakeSource("Tidal", 5, StreamFormat("flac", bitDepth = 16), kind = SourceKind.TIDAL, candidates = listOf(original))
         suspend fun choose(row: Song): Int? {
-            val hi = FakeSource("Qobuz", 0, StreamFormat("flac", bitDepth = 24), candidates = listOf(row))
+            val hi = FakeSource("Qobuz", 0, StreamFormat("flac", bitDepth = 24), kind = SourceKind.QOBUZ, candidates = listOf(row))
             return SourceResolver.bestAcross(listOf(hi, cd), target, StreamRequest.Lossless, waitForAll = true)
                 ?.second?.format?.bitDepth
         }

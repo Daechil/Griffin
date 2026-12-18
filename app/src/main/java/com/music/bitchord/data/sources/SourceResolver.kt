@@ -6,6 +6,7 @@ import com.music.bitchord.data.TrackLog
 import com.music.bitchord.data.lyrics.OriginalNames
 import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.sources.TrackMatcher.ScoredMatch
+import com.music.bitchord.data.sources.lossless.LosslessPriority
 import com.music.bitchord.data.settings.AppSettings
 import com.music.bitchord.data.settings.AudioQuality
 import com.music.bitchord.data.settings.DownloadQuality
@@ -15,6 +16,7 @@ import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.selects.select
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
@@ -535,21 +537,23 @@ object SourceResolver {
      * to YouTube, which is what the caller would have done anyway: nothing has
      * been pinned, so the ordinary resolve at playback time is untouched.
      */
-    suspend fun prefetchSubstitute(target: TrackMatcher.Target): SourceStream? {
-        if (target.title.isBlank() || TrackMatcher.isUnnamed(target.artist) || target.isVideo) return null
-        val active = SourceRegistry.activeForPlayback()
-        val youtube = active.firstOrNull { it.kind == SourceKind.YOUTUBE } ?: return null
-        val quick = rankedAbove(youtube.configId, active).filter { it.kind.worthPrefetching }
-        if (quick.isEmpty()) return null
-        // Every quick source's answer, not the first: a quick 320kbps answer would
-        // otherwise cancel the lossless lookup that is the point. Nobody is waiting here.
-        val (source, stream) = bestAcross(quick, target, requestForNow(), waitForAll = true) ?: return null
-        TrackLog.d(
-            TAG,
-            "warmed: '${target.title}' from ${source.displayName} at ${stream.format.summary}",
-        )
-        return stream
-    }
+    suspend fun prefetchSubstitute(target: TrackMatcher.Target): SourceStream? =
+        // GRIFFIN: speculative prefetch runs as non-foreground so long broker cooldowns Fail-Fast.
+        withContext(LosslessPriority(foreground = false)) {
+            if (target.title.isBlank() || TrackMatcher.isUnnamed(target.artist) || target.isVideo) return@withContext null
+            val active = SourceRegistry.activeForPlayback()
+            val youtube = active.firstOrNull { it.kind == SourceKind.YOUTUBE } ?: return@withContext null
+            val quick = rankedAbove(youtube.configId, active).filter { it.kind.worthPrefetching }
+            if (quick.isEmpty()) return@withContext null
+            // Every quick source's answer, not the first: a quick 320kbps answer would
+            // otherwise cancel the lossless lookup that is the point. Nobody is waiting here.
+            val (source, stream) = bestAcross(quick, target, requestForNow(), waitForAll = true) ?: return@withContext null
+            TrackLog.d(
+                TAG,
+                "warmed: '${target.title}' from ${source.displayName} at ${stream.format.summary}",
+            )
+            stream
+        }
 
     /**
      * A stream that genuinely satisfies the current request, for a track that
@@ -838,64 +842,33 @@ object SourceResolver {
             }
         }
 
-        // Every bit-exact source asked at once, then read in rank order. Walked
-        // one at a time, a slow first addon spent the whole budget and the
-        // second was never asked; raced like [bestAcross], a quicker FLAC from
-        // a lower-ranked addon would beat the one the user put first.
-        val bitExactRuns = bitExact.map { source ->
-            source to async {
-                matchAndStream(
-                    source,
-                    target,
-                    // The request the guard above already narrowed, rather than a
-                    // second statement of it that could drift from the first.
-                    request,
-                    waitForAll = true,
-                    strictLength = strictLength,
-                )?.let { keep(it.stream) }
-            }
+        // Non-Zarz bit-exact sources run upfront in parallel, then read in rank
+        // order so a slow first addon doesn't spend the whole budget.
+        // GRIFFIN: built-in Zarz lossless sources (Tidal/Qobuz) run sequentially in
+        // priority order instead of concurrent async fan-out against api.zarz.moe.
+        val bitExactOutcome = resolveBitExactForDownload(
+            bitExact = bitExact,
+            target = target,
+            request = request,
+            strictLength = strictLength,
+            keep = keep,
+            until = until,
+        )
+        bitExactOutcome.premium?.let { (source, stream) ->
+            TrackLog.d(
+                TAG,
+                "download: '${target.title}' from ${source.displayName} at ${stream.format.summary}",
+            )
+            // Nothing is waiting on it any more, and leaving it running
+            // would hold this whole call open on a source whose answer has
+            // just been beaten by the requested premium rendition.
+            elsewhereBest.cancel()
+            return@coroutineScope stream
         }
-
         // The best lossy copy seen so far and who offered it — carried together
         // so the log line at the end can say where the file came from, which is
         // the only record of it there will be once it is on disk.
-        var best: Pair<MusicSource, SourceStream>? = null
-        try {
-            for ((source, run) in bitExactRuns) {
-                val stream = when {
-                    run.isCompleted || until == null -> run.await()
-                    else -> withTimeoutOrNull(remainingMs(until)) { run.await() }.also {
-                        if (it == null && !run.isCompleted) {
-                            TrackLog.w(TAG, "${source.displayName} ran out of download lookup time")
-                        }
-                    }
-                } ?: continue
-                // Dolby Atmos is not bit-exact PCM, but it is the native premium
-                // rendition that playback already prefers.  Keep it on the same
-                // first-class download path instead of throwing it away and
-                // falling back to YouTube solely because it has no bitrate tag.
-                if (stream.format.isLossless == true || stream.format.isDolbyAtmos) {
-                    TrackLog.d(
-                        TAG,
-                        "download: '${target.title}' from ${source.displayName} at ${stream.format.summary}",
-                    )
-                    // Nothing is waiting on it any more, and leaving it running
-                    // would hold this whole call open on a source whose answer has
-                    // just been beaten by the requested premium rendition.
-                    elsewhereBest.cancel()
-                    return@coroutineScope stream
-                }
-                TrackLog.d(
-                    TAG,
-                    "${source.displayName} offered ${stream.format.summary} to download; not lossless or Dolby",
-                )
-                if (isBetter(stream.format, best?.second?.format)) best = source to stream
-            }
-        } finally {
-            // [coroutineScope] does not return while a child runs, so one that
-            // ran out of time would otherwise hold the download past its budget.
-            bitExactRuns.forEach { (_, run) -> run.cancel() }
-        }
+        var best: Pair<MusicSource, SourceStream>? = bitExactOutcome.bestLossy
 
         // Nothing bit-exact anywhere — or nothing was being looked for.
         // Whatever is left competes on rendition alone, wherever it came from.
@@ -931,6 +904,89 @@ object SourceResolver {
                 "over YouTube's AAC",
         )
         chosen
+    }
+
+    internal data class BitExactOutcome(
+        val premium: Pair<MusicSource, SourceStream>? = null,
+        val bestLossy: Pair<MusicSource, SourceStream>? = null,
+    )
+
+    // GRIFFIN: non-Zarz bit-exact sources run concurrently upfront, while built-in Zarz
+    // lossless sources (Tidal/Qobuz) run sequentially in priority order to prevent
+    // simultaneous duplicate calls and double 429 hits against api.zarz.moe.
+    internal suspend fun resolveBitExactForDownload(
+        bitExact: List<MusicSource>,
+        target: TrackMatcher.Target,
+        request: StreamRequest,
+        strictLength: Boolean,
+        keep: suspend (SourceStream) -> SourceStream? = { it },
+        until: Long? = null,
+    ): BitExactOutcome = coroutineScope {
+        val parallelRuns = bitExact
+            .filterNot { it.kind.isLossless }
+            .associateWith { source ->
+                async {
+                    matchAndStream(
+                        source,
+                        target,
+                        request,
+                        waitForAll = true,
+                        strictLength = strictLength,
+                    )?.let { keep(it.stream) }
+                }
+            }
+        var bestLossy: Pair<MusicSource, SourceStream>? = null
+        try {
+            for (source in bitExact) {
+                val stream = if (source.kind.isLossless) {
+                    val fetch: suspend () -> SourceStream? = {
+                        matchAndStream(
+                            source,
+                            target,
+                            request,
+                            waitForAll = true,
+                            strictLength = strictLength,
+                        )?.let { keep(it.stream) }
+                    }
+                    if (until == null) {
+                        fetch()
+                    } else {
+                        val rem = remainingMs(until)
+                        if (rem <= 0L) {
+                            TrackLog.w(TAG, "${source.displayName} ran out of download lookup time")
+                            null
+                        } else {
+                            withTimeoutOrNull(rem) { fetch() }.also {
+                                if (it == null && remainingMs(until) <= 0L) {
+                                    TrackLog.w(TAG, "${source.displayName} ran out of download lookup time")
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    val run = parallelRuns.getValue(source)
+                    when {
+                        run.isCompleted || until == null -> run.await()
+                        else -> withTimeoutOrNull(remainingMs(until)) { run.await() }.also {
+                            if (it == null && !run.isCompleted) {
+                                TrackLog.w(TAG, "${source.displayName} ran out of download lookup time")
+                            }
+                        }
+                    }
+                } ?: continue
+                if (stream.format.isLossless == true || stream.format.isDolbyAtmos) {
+                    return@coroutineScope BitExactOutcome(premium = source to stream, bestLossy = bestLossy)
+                }
+                TrackLog.d(
+                    TAG,
+                    "${source.displayName} offered ${stream.format.summary} to download; not lossless or Dolby",
+                )
+                if (isBetter(stream.format, bestLossy?.second?.format)) bestLossy = source to stream
+            }
+        } finally {
+            parallelRuns.values.forEach { it.cancel() }
+        }
+        BitExactOutcome(bestLossy = bestLossy)
     }
 
     /**
@@ -1119,7 +1175,11 @@ object SourceResolver {
     ): Pair<MusicSource, SourceStream>? = coroutineScope {
         val until = timeoutMs?.let { System.nanoTime() + it * 1_000_000 }
         val rank = sources.withIndex().associate { (index, source) -> source to index }
-        val running: MutableList<Deferred<Pair<MusicSource, MatchedStream?>>> = sources
+        // GRIFFIN: keep built-in Zarz lossless sources (Tidal/Qobuz) sequential in priority order
+        // so they never fan out concurrently against api.zarz.moe, while other sources still race.
+        val (zarzSources, parallelSources) = sources.partition { it.kind.isLossless }
+        val zarzAccepted = java.util.Collections.synchronizedList(mutableListOf<Pair<MusicSource, MatchedStream>>())
+        val running: MutableList<Deferred<Pair<MusicSource, MatchedStream?>?>> = parallelSources
             .map { source ->
                 async {
                     source to matchAndStream(
@@ -1139,6 +1199,31 @@ object SourceResolver {
                 }
             }
             .toMutableList()
+        if (zarzSources.isNotEmpty()) {
+            running += async {
+                for (source in zarzSources) {
+                    val matched = matchAndStream(
+                        source,
+                        target,
+                        request,
+                        waitForAll,
+                        strictLength,
+                        requireSharedArtist,
+                        driftSec,
+                        lengthLater,
+                        checkFileLength,
+                        allowClaude,
+                    )?.let { candidate ->
+                        refine(source, candidate.stream)?.let { candidate.copy(stream = it) }
+                    }
+                    if (matched != null && accept(source, matched.stream)) {
+                        zarzAccepted += source to matched
+                        if (!waitForAll) break
+                    }
+                }
+                null
+            }
+        }
         val accepted = mutableListOf<Pair<MusicSource, MatchedStream>>()
         try {
             while (running.isNotEmpty()) {
@@ -1159,7 +1244,8 @@ object SourceResolver {
                 val ready = listOf(first) + running.filter { it !== first && it.isCompleted }
                 running -= ready.toSet()
                 for (done in ready) {
-                    val (source, matched) = done.await()
+                    val result = done.await() ?: continue
+                    val (source, matched) = result
                     if (matched != null && accept(source, matched.stream)) accepted += source to matched
                 }
                 // Playback needs the first usable answer so sound can start.
@@ -1167,11 +1253,13 @@ object SourceResolver {
                 // playing, and its caller explicitly requested every source's
                 // patient result. Let every source finish so a fast lower tier
                 // cannot cancel a later, better rendition.
-                if (accepted.isNotEmpty() && !waitForAll) break
+                val hasAny = accepted.isNotEmpty() || synchronized(zarzAccepted) { zarzAccepted.isNotEmpty() }
+                if (hasAny && !waitForAll) break
             }
         } finally {
             running.forEach { it.cancel() }
         }
+        synchronized(zarzAccepted) { accepted += zarzAccepted }
         // Anchor the pool once. A succession of near-ties must not move it away from the best row.
         val ordered = accepted.sortedBy { rank.getValue(it.first) }
         val top = ordered.map { it.second.match }.minWithOrNull(TrackMatcher.confidence)

@@ -1,5 +1,8 @@
 package com.music.bitchord.data.sources
 
+import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.ProcessLifecycleOwner
 import com.music.bitchord.data.TrackLog
 import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.settings.AppSettings
@@ -160,6 +163,35 @@ class LosslessSource(
                         owed.value = false
                         if (provider.session.expired.value) notify(provider)
                     }
+                }
+            }
+        }
+        /**
+         * GRIFFIN: proactively renews verified & enabled lossless sessions on foreground return
+         * (subject to each session's 1-hour per-provider throttle). Must be installed on the main
+         * thread because [ProcessLifecycleOwner] requires main-thread registration.
+         */
+        fun installForegroundRenewal(
+            scope: CoroutineScope,
+            observe: (DefaultLifecycleObserver) -> Unit = { ProcessLifecycleOwner.get().lifecycle.addObserver(it) },
+        ) {
+            val observer = object : DefaultLifecycleObserver {
+                override fun onStart(owner: LifecycleOwner) {
+                    scope.launch { renewEarlyForEnabled() }
+                }
+            }
+            runCatching { observe(observer) }
+                .onFailure { TrackLog.w(TAG, "Lossless foreground renewal can't observe lifecycle", it) }
+        }
+
+        internal suspend fun renewEarlyForEnabled() {
+            val enabledKinds = SourceRegistry.configs.value
+                .filter { it.enabled && it.kind.isLossless }
+                .map { it.kind }
+                .toSet()
+            LosslessProvider.all.forEach { provider ->
+                if (kindOf(provider) in enabledKinds && provider.session.verified.value) {
+                    provider.session.renewEarly()
                 }
             }
         }

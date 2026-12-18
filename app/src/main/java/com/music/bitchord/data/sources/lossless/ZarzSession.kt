@@ -4,9 +4,13 @@ import android.os.Looper
 import com.music.bitchord.data.Http
 import com.music.bitchord.data.TrackLog
 import com.music.bitchord.data.runCatchingCancellable
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -30,13 +34,21 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okio.ByteString.Companion.encodeUtf8
+import java.io.IOException
 import java.net.URLDecoder
 import java.net.URLEncoder
 import java.security.SecureRandom
 import java.time.Duration
 import java.time.Instant
+import java.time.ZoneOffset
+import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
 import java.time.format.DateTimeParseException
+import java.util.Locale
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.CoroutineContext
+import kotlin.coroutines.coroutineContext
 
 /**
  * Where session records are kept. BitChordApplication points these at an
@@ -57,7 +69,126 @@ object LosslessStore {
 /** The broker wants its one-time browser check (a captcha) before it will answer. */
 class VerificationRequired(val url: String = "") : Exception("Verification required")
 
-class ZarzException(message: String) : Exception(message)
+class ZarzException(
+    message: String,
+    val rateLimited: Boolean = false,
+    val retryAfterSeconds: Long? = null,
+) : Exception(message)
+
+/**
+ * Coroutine context hint marking whether a lossless lookup is user-facing foreground work
+ * (`foreground = true`) or speculative background/prefetch work (`foreground = false`).
+ * Non-foreground callers Fail-Fast on long broker cooldowns even near the tail end.
+ */
+internal class LosslessPriority(val foreground: Boolean) : AbstractCoroutineContextElement(Key) {
+    companion object Key : CoroutineContext.Key<LosslessPriority>
+}
+
+/**
+ * Shared HTTP 429 cooldown tracker across Tidal and Qobuz for `api.zarz.moe` (both share the
+ * same broker IP bucket). Short cooldowns (<= [SHORT_WAIT_CEILING_SECONDS]) are waited and
+ * retried up to [MAX_RATE_LIMIT_RETRIES] times; longer cooldowns Fail-Fast immediately instead
+ * of stalling playback for up to [MAX_RATE_LIMIT_DELAY_SECONDS].
+ */
+class BrokerThrottle(
+    internal var clock: () -> Long = System::currentTimeMillis,
+    internal var sleeper: suspend (Long) -> Unit = { delay(it) },
+) {
+    private val lock = Any()
+    private var blockedUntilMs: Long = 0L
+    private var lastWindowLong: Boolean = false
+
+    val isRateLimited: Boolean
+        get() = remainingMs() > 0L
+
+    fun remainingMs(nowMs: Long = clock()): Long = synchronized(lock) {
+        val rem = blockedUntilMs - nowMs
+        if (rem <= 0L) {
+            lastWindowLong = false
+            0L
+        } else {
+            rem
+        }
+    }
+
+    fun isLongWindow(nowMs: Long = clock()): Boolean = synchronized(lock) {
+        if (blockedUntilMs <= nowMs) {
+            lastWindowLong = false
+            false
+        } else {
+            lastWindowLong
+        }
+    }
+
+    /** Records a broker cooldown of [delayMs] (clamped to [MAX_RATE_LIMIT_DELAY_SECONDS]). */
+    fun recordRateLimit(delayMs: Long, nowMs: Long = clock()): Long {
+        val clamped = delayMs.coerceIn(0L, MAX_RATE_LIMIT_DELAY_SECONDS * 1_000L)
+        val until = nowMs + clamped
+        synchronized(lock) {
+            if (until > blockedUntilMs) blockedUntilMs = until
+            if (clamped > SHORT_WAIT_CEILING_SECONDS * 1_000L) lastWindowLong = true
+        }
+        return clamped
+    }
+
+    /**
+     * Checks the shared cooldown before issuing a broker call.
+     * Throws a rate-limited [ZarzException] immediately on >10s cooldowns (or for background
+     * callers during any remaining tail of a long cooldown).
+     */
+    suspend fun beforeRequest(foreground: Boolean = true) {
+        val waitMs = synchronized(lock) {
+            val now = clock()
+            val rem = blockedUntilMs - now
+            if (rem <= 0L) {
+                lastWindowLong = false
+                return
+            }
+            if (rem > SHORT_WAIT_CEILING_SECONDS * 1_000L || (!foreground && lastWindowLong)) {
+                val secs = (rem + 999L) / 1_000L
+                throw ZarzException(
+                    "Broker rate-limited (retry after ${secs}s)",
+                    rateLimited = true,
+                    retryAfterSeconds = secs,
+                )
+            }
+            rem
+        }
+        if (waitMs > 0L) sleeper(waitMs)
+    }
+
+    /**
+     * Handles an HTTP 429 reply. Records the shared cooldown, then either sleeps and returns
+     * `true` to retry (cooldown <= 10s, within [MAX_RATE_LIMIT_RETRIES], and allowed for
+     * [foreground]) or returns `false` so the caller Fails-Fast immediately.
+     */
+    suspend fun onRateLimited(
+        retryAfterMs: Long?,
+        attempt: Int,
+        foreground: Boolean = true,
+    ): Boolean {
+        val rawDelay = retryAfterMs ?: (RATE_LIMIT_BASE_MS * (1L shl attempt.coerceIn(0, 4)))
+        val clamped = recordRateLimit(rawDelay)
+        val longNow = clamped > SHORT_WAIT_CEILING_SECONDS * 1_000L || isLongWindow()
+        if (clamped > SHORT_WAIT_CEILING_SECONDS * 1_000L) return false
+        if (!foreground && longNow) return false
+        if (attempt >= MAX_RATE_LIMIT_RETRIES) return false
+        if (clamped > 0L) sleeper(clamped)
+        return true
+    }
+
+    fun reset() = synchronized(lock) {
+        blockedUntilMs = 0L
+        lastWindowLong = false
+    }
+
+    companion object {
+        const val SHORT_WAIT_CEILING_SECONDS = 10L
+        const val MAX_RATE_LIMIT_DELAY_SECONDS = 900L
+        const val RATE_LIMIT_BASE_MS = 1_200L
+        const val MAX_RATE_LIMIT_RETRIES = 2
+    }
+}
 
 /**
  * A signed session with the `api.zarz.moe` broker the SpotiFLAC / Mornye Tidal
@@ -72,7 +203,14 @@ class ZarzException(message: String) : Exception(message)
  * call after that is HMAC-signed with a key that rolls every [WINDOW_SECONDS].
  * The broker scopes a session to [appVersion], so each provider holds its own.
  */
-class ZarzSession(val appVersion: String, private val userAgent: () -> String) {
+class ZarzSession(
+    val appVersion: String,
+    internal val throttle: BrokerThrottle = sharedThrottle,
+    private val refreshScope: CoroutineScope = defaultRefreshScope,
+    internal val clock: () -> Long = System::currentTimeMillis,
+    internal val sleeper: suspend (Long) -> Unit = { delay(it) },
+    private val userAgent: () -> String = { "Mornye/$appVersion" },
+) {
 
     @Serializable
     private data class Record(
@@ -86,25 +224,66 @@ class ZarzSession(val appVersion: String, private val userAgent: () -> String) {
         }
         fun usable(now: Instant) =
             sessionId.isNotBlank() && sessionSecret.isNotBlank() && (expiry()?.let { now < it } ?: true)
+        fun sameCredentials(other: Record): Boolean =
+            sessionId == other.sessionId && sessionSecret == other.sessionSecret
         fun cleared() = copy(sessionId = "", sessionSecret = "", expiresAt = "")
     }
 
-    private class Reply(val code: Int, val text: String)
+    internal data class TestReply(
+        val code: Int,
+        val text: String,
+        val headers: Map<String, String> = emptyMap(),
+    )
+
+    private class Reply(
+        val code: Int,
+        val text: String,
+        val headers: Map<String, String> = emptyMap(),
+    ) {
+        fun header(name: String): String? =
+            headers.entries.firstOrNull { it.key.equals(name, ignoreCase = true) }?.value
+    }
+
+    private sealed interface RefreshOutcome {
+        data object Renewed : RefreshOutcome
+        data object NotDue : RefreshOutcome
+        data object Skipped : RefreshOutcome
+        data object Forgotten : RefreshOutcome
+        data object Rejected : RefreshOutcome
+        data class Challenge(val url: String) : RefreshOutcome
+        data class Transient(val cause: Throwable) : RefreshOutcome
+    }
+
+    private sealed interface RecoveryResult {
+        data object Recovered : RecoveryResult
+        data object Forgotten : RecoveryResult
+        data object Rejected : RecoveryResult
+        data class Challenge(val url: String) : RecoveryResult
+        data class Transient(val cause: Throwable) : RecoveryResult
+    }
 
     private val key = "zarz_session_" + appVersion.substringBefore('@')
     private val mutex = Mutex()
     private val stateLock = Any()
     private val persistLock = Any()
+    private val refreshLock = Any()
     private var generation = 0L
     private var forgetGeneration = 0L
+    private var lastEarlyRenewAttemptMs = Long.MIN_VALUE
+    private var lastBootstrapFailureMs = Long.MIN_VALUE
+    private var activeRefresh: Deferred<RefreshOutcome>? = null
     @Volatile private var record: Record = LosslessStore.read(key)
         ?.let { runCatching { json.decodeFromString(Record.serializer(), it) }.getOrNull() }
         ?: Record()
-    private val _verified = MutableStateFlow(record.usable(Instant.now()))
+    private val _verified = MutableStateFlow(record.usable(nowInstant()))
 
     /** Test seam: replaces HTTP transport in JVM unit tests without touching the network. */
     @Volatile
     internal var transportForTest: (suspend (method: String, url: String, body: String?, headers: Map<String, String>) -> Pair<Int, String>)? = null
+
+    /** Test seam: replaces HTTP transport with response headers (e.g., `Retry-After`). */
+    @Volatile
+    internal var transportReplyForTest: (suspend (method: String, url: String, body: String?, headers: Map<String, String>) -> TestReply)? = null
 
     /** Test seam: invoked each time [parse] decodes a JSON reply. */
     @Volatile
@@ -138,6 +317,8 @@ class ZarzSession(val appVersion: String, private val userAgent: () -> String) {
      */
     val lost: SharedFlow<Unit> get() = _lost
 
+    private fun nowInstant(): Instant = Instant.ofEpochMilli(clock())
+
     /**
      * Reports a session that has passed its end as lost without waiting for the
      * next request: a capped quality never makes one, and the Sources screen
@@ -145,12 +326,12 @@ class ZarzSession(val appVersion: String, private val userAgent: () -> String) {
      */
     fun check() {
         val current = synchronized(stateLock) { record }
-        if (!current.usable(Instant.now())) loseOffMain(current)
+        if (!current.usable(nowInstant())) loseOffMain(current)
     }
 
     private suspend fun checkSuspend() {
         val current = synchronized(stateLock) { record }
-        if (!current.usable(Instant.now())) loseSuspend(current)
+        if (!current.usable(nowInstant())) loseSuspend(current)
     }
 
     /**
@@ -159,26 +340,50 @@ class ZarzSession(val appVersion: String, private val userAgent: () -> String) {
      * through it; requests alone would leave an idle one to run out.
      */
     suspend fun renewOrCheck() {
-        refresh(onlyIfDue = true)
+        refresh(onlyIfDue = true, foreground = false)
         checkSuspend()
     }
 
     /**
-     * Renews now, whatever time is left (an expiry reminder was tapped): the
+     * Renews now, whatever time is left (an expiry reminder was tapped or fired): the
      * new end (epoch ms), or null when there was no session to renew or the
      * broker refused, which leaves verifying again by hand.
      */
     suspend fun renewNow(): Long? {
-        val renewed = refresh(onlyIfDue = false)
+        val renewed = refresh(onlyIfDue = false, foreground = false)
         checkSuspend()
         return if (renewed) _expiresAt.value else null
+    }
+
+    /**
+     * Proactively renews an active session on foreground return, throttled to at most once per
+     * [EARLY_RENEW_INTERVAL_MS] (1 hour) per provider. Transient failures are swallowed and leave
+     * the existing session intact.
+     */
+    suspend fun renewEarly(): Boolean {
+        val nowMs = clock()
+        val now = Instant.ofEpochMilli(nowMs)
+        val shouldAttempt = synchronized(stateLock) {
+            if (!record.usable(now)) return@synchronized false
+            if (lastEarlyRenewAttemptMs != Long.MIN_VALUE && nowMs - lastEarlyRenewAttemptMs < EARLY_RENEW_INTERVAL_MS) {
+                return@synchronized false
+            }
+            lastEarlyRenewAttemptMs = nowMs
+            true
+        }
+        if (!shouldAttempt) return false
+        return runCatchingCancellable {
+            refresh(onlyIfDue = false, foreground = false)
+        }.onFailure {
+            TrackLog.w(TAG, "$appVersion: early session renewal failed: ${it.message}")
+        }.getOrDefault(false)
     }
 
     /** Must be called while holding [stateLock]. */
     private fun applyStateLocked(next: Record, clearExpiredIfValid: Boolean = true): Long {
         record = next
         val gen = ++generation
-        val usable = next.usable(Instant.now())
+        val usable = next.usable(nowInstant())
         _verified.value = usable
         _expiresAt.value = next.expiry()?.takeIf { usable }?.toEpochMilli()
         if (clearExpiredIfValid && usable) _expired.value = false
@@ -245,6 +450,8 @@ class ZarzSession(val appVersion: String, private val userAgent: () -> String) {
         val (cleared, gen) = synchronized(stateLock) {
             _expired.value = false
             forgetGeneration++
+            lastEarlyRenewAttemptMs = Long.MIN_VALUE
+            lastBootstrapFailureMs = Long.MIN_VALUE
             val next = record.cleared()
             next to applyStateLocked(next, clearExpiredIfValid = false)
         }
@@ -259,13 +466,18 @@ class ZarzSession(val appVersion: String, private val userAgent: () -> String) {
      */
     suspend fun verificationUrl(): String = mutex.withLock {
         val (snap, startForgetGen) = synchronized(stateLock) { record to forgetGeneration }
-        val response = send(
-            "GET",
-            "$BASE/bootstrap?app_version=${appVersion.urlEncoded()}&install_id=${snap.installId}",
-            null,
-            emptyMap(),
+        val response = sendWithRateLimit(
+            method = "GET",
+            url = "$BASE/bootstrap?app_version=${appVersion.urlEncoded()}&install_id=${snap.installId}",
+            body = null,
+            headers = emptyMap(),
+            foreground = true,
+            label = "/bootstrap",
         )
-        if (response.code !in 200..299) throw ZarzException("Verification service returned HTTP ${response.code}")
+        if (response.code !in 200..299) {
+            val error = runCatching { parse(response) }.getOrNull()
+            throw ZarzException(formatHttpError(response.code, "/bootstrap", error))
+        }
         val body = parse(response)
         val session = body.str("session_id")
         if (session.isNotBlank() && body.str("session_secret").isNotBlank()) {
@@ -281,11 +493,8 @@ class ZarzSession(val appVersion: String, private val userAgent: () -> String) {
             committed?.let { persistSuspend(it.first, it.second) }
             return ""
         }
-        body.str("auth_url").ifBlank { body.str("challenge_url") }.ifBlank {
-            body.str("challenge_id").takeIf { it.isNotBlank() }?.let {
-                "$BASE/challenge?id=${it.urlEncoded()}&cb=${"$CALLBACK?cb_version=v2grant".urlEncoded()}"
-            }
-        } ?: throw ZarzException("Verification service returned neither a session nor a challenge")
+        body.challengeUrl().takeIf { it.isNotBlank() }
+            ?: throw ZarzException("Verification service returned neither a session nor a challenge")
     }
 
     /** Trades the grant from the captcha callback for a session. */
@@ -297,8 +506,18 @@ class ZarzSession(val appVersion: String, private val userAgent: () -> String) {
             put("app_version", appVersion)
             put("platform", PLATFORM)
         }.toString()
-        val response = send("POST", "$BASE/session/exchange", body, emptyMap())
-        if (response.code !in 200..299) throw ZarzException("Verification was not accepted (HTTP ${response.code})")
+        val response = sendWithRateLimit(
+            method = "POST",
+            url = "$BASE/session/exchange",
+            body = body,
+            headers = emptyMap(),
+            foreground = true,
+            label = "/session/exchange",
+        )
+        if (response.code !in 200..299) {
+            val error = runCatching { parse(response) }.getOrNull()
+            throw ZarzException(formatHttpError(response.code, "/session/exchange", error))
+        }
         val fields = parse(response)
         if (fields.str("session_id").isBlank() || fields.str("session_secret").isBlank()) {
             throw ZarzException("Verification response held no session")
@@ -323,103 +542,422 @@ class ZarzSession(val appVersion: String, private val userAgent: () -> String) {
      * the broker wants the captcha again — the session is dropped then, so the
      * Sources screen shows "Verify".
      */
-    suspend fun post(path: String, body: JsonObject, headers: Map<String, String> = emptyMap()): JsonObject =
-        call("POST", path, body.toString(), headers)
+    suspend fun post(
+        path: String,
+        body: JsonObject,
+        headers: Map<String, String> = emptyMap(),
+        foreground: Boolean? = null,
+    ): JsonObject = call("POST", path, body.toString(), headers, resolveForeground(foreground))
 
     /** A signed GET; [path] may carry a query, which (as in Mornye) is not part of the signature. */
-    suspend fun get(path: String): JsonObject = call("GET", path, null, emptyMap())
+    suspend fun get(path: String, foreground: Boolean? = null): JsonObject =
+        call("GET", path, null, emptyMap(), resolveForeground(foreground))
 
-    private suspend fun call(method: String, path: String, text: String?, headers: Map<String, String>): JsonObject {
-        refresh(onlyIfDue = true)
-        var providerRetries = 0
+    private suspend fun resolveForeground(explicit: Boolean?): Boolean =
+        explicit ?: coroutineContext[LosslessPriority]?.foreground ?: true
+
+    private suspend fun sendWithRateLimit(
+        method: String,
+        url: String,
+        body: String?,
+        headers: Map<String, String>,
+        foreground: Boolean,
+        label: String,
+    ): Reply {
+        var rateLimitRetries = 0
         while (true) {
-            val current = synchronized(stateLock) { record }
-            if (!current.usable(Instant.now())) {
+            throttle.beforeRequest(foreground)
+            val response = send(method, url, body, headers)
+            if (response.code != 429) return response
+            val error = runCatching { parse(response) }.getOrNull()
+            val retryAfterMs = parseRetryAfterMs(response.header("Retry-After"), error, clock())
+            if (throttle.onRateLimited(retryAfterMs, rateLimitRetries, foreground)) {
+                rateLimitRetries++
+                continue
+            }
+            val secs = retryAfterMs?.let { (it + 999L) / 1_000L }
+                ?: (throttle.remainingMs() + 999L) / 1_000L
+            throw ZarzException(
+                formatHttpError(429, label, error),
+                rateLimited = true,
+                retryAfterSeconds = secs.takeIf { it > 0L },
+            )
+        }
+    }
+
+    private suspend fun call(
+        method: String,
+        path: String,
+        text: String?,
+        headers: Map<String, String>,
+        foreground: Boolean,
+    ): JsonObject {
+        refresh(onlyIfDue = true, foreground = foreground)
+        var providerRetries = 0
+        var rateLimitRetries = 0
+        var concurrentCredRetries = 0
+        var recoveredOnce = false
+        val cleanPath = path.substringBefore('?')
+        while (true) {
+            val (current, startForgetGen) = synchronized(stateLock) { record to forgetGeneration }
+            if (!current.usable(nowInstant())) {
                 TrackLog.w(TAG, "$appVersion: session past its end (${current.expiresAt.ifBlank { "none held" }})")
                 mutex.withLock { loseSuspend(current) }
                 throw VerificationRequired()
             }
+            throttle.beforeRequest(foreground)
             val signed = signedHeaders(
-                current, method, "/v2" + path.substringBefore('?'), text.orEmpty(),
-                System.currentTimeMillis(), randomHex(12),
+                current, method, "/v2$cleanPath", text.orEmpty(),
+                clock(), randomHex(12),
             )
             val response = send(method, BASE + path, text, signed + headers)
             if (response.code in 200..299) return parse(response)
             val error = runCatching { parse(response) }.getOrNull()
-            val code = error?.str("code")?.uppercase().orEmpty()
-            val origin = error?.str("origin")?.lowercase().orEmpty()
+            val safeCode = sanitizeErrorCode(error?.str("code").orEmpty())
+            val safeOrigin = sanitizeErrorOrigin(error?.str("origin").orEmpty())
+            val safeAction = sanitizeErrorAction(error?.str("action").orEmpty())
+            val retryAfterMs = parseRetryAfterMs(response.header("Retry-After"), error, clock())
+
             when {
-                response.code == 503 && origin == "provider" && code == "PROVIDER_UNAVAILABLE" && providerRetries < 2 -> {
+                response.code == 429 -> {
+                    if (throttle.onRateLimited(retryAfterMs, rateLimitRetries, foreground)) {
+                        rateLimitRetries++
+                    } else {
+                        val secs = retryAfterMs?.let { (it + 999L) / 1_000L }
+                            ?: (throttle.remainingMs() + 999L) / 1_000L
+                        throw ZarzException(
+                            formatHttpError(429, cleanPath, error),
+                            rateLimited = true,
+                            retryAfterSeconds = secs.takeIf { it > 0L },
+                        )
+                    }
+                }
+                canRetryProvider(response.code, safeCode, safeOrigin, error, retryAfterMs) && providerRetries < 2 -> {
                     providerRetries++
-                    delay(PROVIDER_RETRY_MS)
+                    sleeper(retryAfterMs?.coerceAtLeast(0L) ?: PROVIDER_RETRY_MS)
                 }
-                (response.code == 401 && code == "SESSION_INVALID") || (response.code == 428 && code == "VERIFY_REQUIRED") -> {
-                    // Says whether the broker or our clock ended it, and how much time the session still had.
-                    val left = current.expiry()?.let { Duration.between(Instant.now(), it).toMinutes() }
-                    TrackLog.w(
-                        TAG,
-                        "$appVersion: broker refused the session on ${path.substringBefore('?')}: HTTP ${response.code} $code" +
-                            (error?.str("error")?.takeIf { it.isNotBlank() }?.let { " (${it.take(120)})" }.orEmpty()) +
-                            ", ${left ?: "?"} min were left",
-                    )
-                    mutex.withLock { loseSuspend(current) }
-                    throw VerificationRequired()
+                rejectsSession(response.code, safeCode, safeOrigin) -> {
+                    val challenge = error?.challengeUrl().orEmpty()
+                    if (challenge.isNotBlank()) {
+                        logSessionRefusal(cleanPath, response.code, safeCode, safeOrigin, safeAction, current)
+                        mutex.withLock { loseSuspend(current) }
+                        throw VerificationRequired(challenge)
+                    }
+
+                    // If another coroutine already rotated credentials while this call was in flight,
+                    // re-sign and retry immediately without dropping or re-refreshing the session.
+                    val latest = synchronized(stateLock) { record }
+                    if (!latest.sameCredentials(current) && latest.usable(nowInstant()) && concurrentCredRetries < 2) {
+                        concurrentCredRetries++
+                        continue
+                    }
+
+                    // Confirmed rejected a second time after recovery -> drop session now.
+                    if (recoveredOnce) {
+                        logSessionRefusal(cleanPath, response.code, safeCode, safeOrigin, safeAction, current)
+                        mutex.withLock { loseSuspend(current) }
+                        throw VerificationRequired()
+                    }
+
+                    // 1st rejection without challengeUrl: try forced refresh once, then silent /bootstrap once.
+                    when (val recovery = recoverRejectedSession(current, startForgetGen, foreground)) {
+                        RecoveryResult.Recovered -> {
+                            recoveredOnce = true
+                            continue
+                        }
+                        RecoveryResult.Forgotten -> throw VerificationRequired()
+                        is RecoveryResult.Challenge -> {
+                            logSessionRefusal(cleanPath, response.code, safeCode, safeOrigin, safeAction, current)
+                            mutex.withLock { loseSuspend(current) }
+                            throw VerificationRequired(recovery.url)
+                        }
+                        is RecoveryResult.Transient -> {
+                            TrackLog.w(
+                                TAG,
+                                "$appVersion: keeping session after transient recovery failure on $cleanPath: ${recovery.cause.message}",
+                            )
+                            throw recovery.cause
+                        }
+                        RecoveryResult.Rejected -> {
+                            logSessionRefusal(cleanPath, response.code, safeCode, safeOrigin, safeAction, current)
+                            mutex.withLock { loseSuspend(current) }
+                            throw VerificationRequired()
+                        }
+                    }
                 }
-                else -> throw ZarzException(
-                    "HTTP ${response.code} for ${path.substringBefore('?')}" +
-                        (error?.str("error")?.takeIf { it.isNotBlank() }?.let { ": $it" }.orEmpty()),
-                )
+                else -> throw ZarzException(formatHttpError(response.code, cleanPath, error))
             }
         }
     }
 
+    private fun logSessionRefusal(
+        cleanPath: String,
+        statusCode: Int,
+        safeCode: String,
+        safeOrigin: String,
+        safeAction: String,
+        current: Record,
+    ) {
+        val left = current.expiry()?.let { Duration.between(nowInstant(), it).toMinutes() }
+        val details = buildList {
+            if (safeCode.isNotEmpty()) add("code=$safeCode")
+            if (safeOrigin.isNotEmpty()) add("origin=$safeOrigin")
+            if (safeAction.isNotEmpty()) add("action=$safeAction")
+        }.joinToString(", ")
+        TrackLog.w(
+            TAG,
+            "$appVersion: broker refused the session on $cleanPath: HTTP $statusCode" +
+                (if (details.isNotEmpty()) " [$details]" else "") +
+                ", ${left ?: "?"} min were left",
+        )
+    }
+
+    private suspend fun recoverRejectedSession(
+        used: Record,
+        startForgetGen: Long,
+        foreground: Boolean,
+    ): RecoveryResult {
+        when (val refreshResult = runSingleFlightRefresh(onlyIfDue = false, foreground = foreground)) {
+            RefreshOutcome.Renewed -> return RecoveryResult.Recovered
+            RefreshOutcome.Forgotten -> return RecoveryResult.Forgotten
+            is RefreshOutcome.Challenge -> return RecoveryResult.Challenge(refreshResult.url)
+            is RefreshOutcome.Transient -> return RecoveryResult.Transient(refreshResult.cause)
+            RefreshOutcome.Rejected, RefreshOutcome.Skipped, RefreshOutcome.NotDue -> {
+                // Forced refresh did not recover (or was itself rejected without challenge):
+                // attempt one silent /v2/bootstrap before giving up.
+                return trySilentBootstrap(used, startForgetGen, foreground)
+            }
+        }
+    }
+
+    private suspend fun trySilentBootstrap(
+        used: Record,
+        startForgetGen: Long,
+        foreground: Boolean,
+    ): RecoveryResult = mutex.withLock {
+        val nowMs = clock()
+        val snap = synchronized(stateLock) {
+            if (forgetGeneration != startForgetGen) return@withLock RecoveryResult.Forgotten
+            if (!record.sameCredentials(used) && record.usable(Instant.ofEpochMilli(nowMs))) {
+                return@withLock RecoveryResult.Recovered
+            }
+            if (lastBootstrapFailureMs != Long.MIN_VALUE && nowMs - lastBootstrapFailureMs < BOOTSTRAP_COOLDOWN_MS) {
+                return@withLock RecoveryResult.Transient(
+                    ZarzException("Silent bootstrap cooling down after recent transient failure"),
+                )
+            }
+            record
+        }
+
+        val response = try {
+            throttle.beforeRequest(foreground)
+            send(
+                "GET",
+                "$BASE/bootstrap?app_version=${appVersion.urlEncoded()}&install_id=${snap.installId}",
+                null,
+                emptyMap(),
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: ZarzException) {
+            synchronized(stateLock) { lastBootstrapFailureMs = clock() }
+            return@withLock RecoveryResult.Transient(e)
+        } catch (e: IOException) {
+            synchronized(stateLock) { lastBootstrapFailureMs = clock() }
+            return@withLock RecoveryResult.Transient(e)
+        }
+
+        if (response.code == 429) {
+            val error = runCatching { parse(response) }.getOrNull()
+            val retryAfterMs = parseRetryAfterMs(response.header("Retry-After"), error, clock())
+            val clamped = throttle.recordRateLimit(retryAfterMs ?: BrokerThrottle.RATE_LIMIT_BASE_MS)
+            synchronized(stateLock) { lastBootstrapFailureMs = clock() }
+            return@withLock RecoveryResult.Transient(
+                ZarzException(
+                    formatHttpError(429, "/bootstrap", error),
+                    rateLimited = true,
+                    retryAfterSeconds = (clamped + 999L) / 1_000L,
+                ),
+            )
+        }
+        if (response.code in 500..599) {
+            val error = runCatching { parse(response) }.getOrNull()
+            synchronized(stateLock) { lastBootstrapFailureMs = clock() }
+            return@withLock RecoveryResult.Transient(
+                ZarzException(formatHttpError(response.code, "/bootstrap", error)),
+            )
+        }
+        if (response.code !in 200..299) {
+            val error = runCatching { parse(response) }.getOrNull()
+            val challenge = error?.challengeUrl().orEmpty()
+            return@withLock if (challenge.isNotBlank()) RecoveryResult.Challenge(challenge) else RecoveryResult.Rejected
+        }
+
+        val body = runCatching { parse(response) }.getOrNull() ?: return@withLock RecoveryResult.Rejected
+        val sessionId = body.str("session_id")
+        val sessionSecret = body.str("session_secret")
+        if (sessionId.isNotBlank() && sessionSecret.isNotBlank()) {
+            val committed = synchronized(stateLock) {
+                if (forgetGeneration != startForgetGen) return@synchronized null
+                val next = record.copy(
+                    sessionId = sessionId,
+                    sessionSecret = sessionSecret,
+                    expiresAt = body.str("expires_at"),
+                )
+                next to applyStateLocked(next)
+            }
+            if (committed == null) return@withLock RecoveryResult.Forgotten
+            persistSuspend(committed.first, committed.second)
+            TrackLog.d(TAG, "$appVersion: silently re-bootstrapped session")
+            return@withLock RecoveryResult.Recovered
+        }
+        val challenge = body.challengeUrl()
+        if (challenge.isNotBlank()) RecoveryResult.Challenge(challenge) else RecoveryResult.Rejected
+    }
+
     /** Mornye refreshes within the last hour of a session's life; a failure leaves the old one in use. */
-    private suspend fun refresh(onlyIfDue: Boolean): Boolean = mutex.withLock {
-        val now = Instant.now()
-        val (snap, startGen) = synchronized(stateLock) { record to generation }
-        val expiry = snap.expiry() ?: return@withLock false
-        if (!snap.usable(now) || (onlyIfDue && Duration.between(now, expiry) > Duration.ofHours(1))) return@withLock false
+    private suspend fun refresh(onlyIfDue: Boolean, foreground: Boolean = false): Boolean =
+        runSingleFlightRefresh(onlyIfDue = onlyIfDue, foreground = foreground) is RefreshOutcome.Renewed
+
+    /**
+     * Runs [performRefreshLocked] inside detached [refreshScope] with single-flight [activeRefresh],
+     * so caller cancellation (e.g., skipping a track) never cancels an in-flight token rotation
+     * and encrypted persistence, while [generation]/[forgetGeneration] still guard against [forget].
+     */
+    private suspend fun runSingleFlightRefresh(onlyIfDue: Boolean, foreground: Boolean): RefreshOutcome {
+        val now = nowInstant()
+        var startedHere = false
+        val deferred: Deferred<RefreshOutcome> = synchronized(refreshLock) {
+            activeRefresh?.takeIf { it.isActive }?.let { return@synchronized it }
+            val snap = synchronized(stateLock) { record }
+            if (!snap.usable(now)) return RefreshOutcome.Skipped
+            val expiry = snap.expiry()
+            if (onlyIfDue && (expiry == null || Duration.between(now, expiry) > Duration.ofHours(1))) {
+                return RefreshOutcome.NotDue
+            }
+            val created = refreshScope.async(start = CoroutineStart.LAZY) {
+                performRefreshLocked(onlyIfDue = onlyIfDue, foreground = foreground)
+            }
+            activeRefresh = created
+            created.invokeOnCompletion {
+                synchronized(refreshLock) {
+                    if (activeRefresh === created) activeRefresh = null
+                }
+            }
+            startedHere = true
+            created
+        }
+        if (startedHere) deferred.start()
+        return deferred.await()
+    }
+
+    private suspend fun performRefreshLocked(onlyIfDue: Boolean, foreground: Boolean): RefreshOutcome = mutex.withLock {
+        val now = nowInstant()
+        val (snap, startGen, startForgetGen) = synchronized(stateLock) {
+            Triple(record, generation, forgetGeneration)
+        }
+        if (!snap.usable(now)) return@withLock RefreshOutcome.Skipped
+        val expiry = snap.expiry()
+        if (onlyIfDue && (expiry == null || Duration.between(now, expiry) > Duration.ofHours(1))) {
+            return@withLock RefreshOutcome.NotDue
+        }
         val text = buildJsonObject { put("install_id", snap.installId) }.toString()
-        runCatchingCancellable {
+        try {
+            throttle.beforeRequest(foreground)
             val signed = signedHeaders(snap, "POST", "/v2/session/refresh", text, now.toEpochMilli(), randomHex(12))
             val response = send("POST", "$BASE/session/refresh", text, signed)
             if (response.code in 200..299) {
                 val fields = parse(response)
                 val committed = synchronized(stateLock) {
-                    if (generation != startGen) return@synchronized null
+                    if (forgetGeneration != startForgetGen) return@synchronized RefreshCommit.Forgotten
+                    if (generation != startGen) return@synchronized RefreshCommit.Stale
                     val next = snap.copy(
                         sessionId = fields.str("session_id").ifBlank { snap.sessionId },
                         sessionSecret = fields.str("session_secret").ifBlank { snap.sessionSecret },
                         expiresAt = fields.str("expires_at").ifBlank { snap.expiresAt },
                     )
-                    next to applyStateLocked(next)
+                    RefreshCommit.Committed(next, applyStateLocked(next))
                 }
-                if (committed == null) return@runCatchingCancellable false
-                persistSuspend(committed.first, committed.second)
-                TrackLog.d(TAG, "$appVersion: session renewed until ${committed.first.expiresAt}")
-                true
-            } else {
-                TrackLog.w(TAG, "$appVersion: session refresh returned HTTP ${response.code}")
-                false
+                return@withLock when (committed) {
+                    RefreshCommit.Forgotten -> RefreshOutcome.Forgotten
+                    RefreshCommit.Stale -> RefreshOutcome.Skipped
+                    is RefreshCommit.Committed -> {
+                        persistSuspend(committed.record, committed.gen)
+                        TrackLog.d(TAG, "$appVersion: session renewed until ${committed.record.expiresAt}")
+                        RefreshOutcome.Renewed
+                    }
+                }
             }
-        }.onFailure {
-            TrackLog.w(TAG, "$appVersion: session refresh failed: ${it.message}")
-        }.getOrDefault(false)
+
+            val error = runCatching { parse(response) }.getOrNull()
+            when {
+                response.code == 429 -> {
+                    val retryAfterMs = parseRetryAfterMs(response.header("Retry-After"), error, clock())
+                    val clamped = throttle.recordRateLimit(retryAfterMs ?: BrokerThrottle.RATE_LIMIT_BASE_MS)
+                    TrackLog.w(TAG, "$appVersion: session refresh rate-limited (HTTP 429)")
+                    RefreshOutcome.Transient(
+                        ZarzException(
+                            formatHttpError(429, "/session/refresh", error),
+                            rateLimited = true,
+                            retryAfterSeconds = (clamped + 999L) / 1_000L,
+                        ),
+                    )
+                }
+                response.code in 500..599 -> {
+                    TrackLog.w(TAG, "$appVersion: session refresh transient HTTP ${response.code}")
+                    RefreshOutcome.Transient(ZarzException(formatHttpError(response.code, "/session/refresh", error)))
+                }
+                else -> {
+                    val challenge = error?.challengeUrl().orEmpty()
+                    TrackLog.w(TAG, "$appVersion: session refresh returned HTTP ${response.code}")
+                    if (challenge.isNotBlank()) RefreshOutcome.Challenge(challenge) else RefreshOutcome.Rejected
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: ZarzException) {
+            TrackLog.w(TAG, "$appVersion: session refresh failed: ${e.message}")
+            RefreshOutcome.Transient(e)
+        } catch (e: IOException) {
+            TrackLog.w(TAG, "$appVersion: session refresh network error: ${e.message}")
+            RefreshOutcome.Transient(e)
+        } catch (e: Exception) {
+            TrackLog.w(TAG, "$appVersion: session refresh failed: ${e.message}")
+            RefreshOutcome.Transient(ZarzException("Session refresh failed"))
+        }
+    }
+
+    private sealed interface RefreshCommit {
+        data object Forgotten : RefreshCommit
+        data object Stale : RefreshCommit
+        data class Committed(val record: Record, val gen: Long) : RefreshCommit
     }
 
     private suspend fun send(method: String, url: String, body: String?, headers: Map<String, String>): Reply =
         withContext(Dispatchers.IO) {
+            val allHeaders = buildMap {
+                put("Accept", "application/json")
+                put("User-Agent", userAgent())
+                putAll(headers)
+            }
+            transportReplyForTest?.let { override ->
+                val reply = override(method, url, body, allHeaders)
+                return@withContext Reply(reply.code, reply.text, reply.headers)
+            }
             transportForTest?.let { override ->
-                val (code, replyText) = override(method, url, body, headers)
+                val (code, replyText) = override(method, url, body, allHeaders)
                 return@withContext Reply(code, replyText)
             }
             val request = Request.Builder().url(url).apply {
-                header("Accept", "application/json")
-                header("User-Agent", userAgent())
-                headers.forEach { (name, value) -> header(name, value) }
+                allHeaders.forEach { (name, value) -> header(name, value) }
                 method(method, body?.toRequestBody(JSON_TYPE))
             }.build()
-            client.newCall(request).execute().use { Reply(it.code, it.body.string()) }
+            client.newCall(request).execute().use { resp ->
+                val respHeaders = buildMap {
+                    resp.headers("Retry-After").firstOrNull()?.let { put("Retry-After", it) }
+                }
+                Reply(resp.code, resp.body.string(), respHeaders)
+            }
         }
 
     private fun parse(response: Reply): JsonObject {
@@ -430,6 +968,28 @@ class ZarzSession(val appVersion: String, private val userAgent: () -> String) {
     private fun JsonObject.str(name: String): String =
         this[name]?.let { runCatching { it.jsonPrimitive.contentOrNull }.getOrNull() }.orEmpty()
 
+    private fun JsonObject.boolOrNull(name: String): Boolean? =
+        this[name]?.let { runCatching { it.jsonPrimitive.contentOrNull?.lowercase()?.toBooleanStrictOrNull() }.getOrNull() }
+
+    private fun JsonObject.challengeUrl(): String =
+        str("challenge_url").ifBlank { str("auth_url") }.ifBlank {
+            str("challenge_id").takeIf { it.isNotBlank() }?.let {
+                "$BASE/challenge?id=${it.urlEncoded()}&cb=${"$CALLBACK?cb_version=v2grant".urlEncoded()}"
+            }.orEmpty()
+        }
+
+    private fun formatHttpError(statusCode: Int, cleanPath: String, error: JsonObject?): String {
+        val code = sanitizeErrorCode(error?.str("code").orEmpty())
+        val origin = sanitizeErrorOrigin(error?.str("origin").orEmpty())
+        val action = sanitizeErrorAction(error?.str("action").orEmpty())
+        val parts = buildList {
+            if (code.isNotEmpty()) add("code=$code")
+            if (origin.isNotEmpty()) add("origin=$origin")
+            if (action.isNotEmpty()) add("action=$action")
+        }
+        return "HTTP $statusCode for $cleanPath" + if (parts.isNotEmpty()) " [${parts.joinToString(", ")}]" else ""
+    }
+
     private fun signedHeaders(record: Record, method: String, path: String, body: String, nowMs: Long, nonce: String): Map<String, String> =
         signedHeaders(record.sessionId, record.sessionSecret, appVersion, method, path, body, nowMs, nonce)
 
@@ -438,6 +998,10 @@ class ZarzSession(val appVersion: String, private val userAgent: () -> String) {
 
         /** Where the captcha page sends its grant. Never opened by the OS: the WebView catches it. */
         const val CALLBACK = "mornye://session-grant"
+        internal const val UNRECOGNIZED = "<unrecognized>"
+        internal const val EARLY_RENEW_INTERVAL_MS = 60L * 60_000L
+        internal const val BOOTSTRAP_COOLDOWN_MS = 2_000L
+        internal const val MAX_PROVIDER_RETRY_SECONDS = 3L
         private const val SCHEME = "ZARZ-HMAC-V1"
         private const val PREFIX = "X-Zarz-"
         private const val PLATFORM = "extension"
@@ -449,6 +1013,39 @@ class ZarzSession(val appVersion: String, private val userAgent: () -> String) {
         private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
         private val random = SecureRandom()
         private val persistScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        private val defaultRefreshScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+        /** Shared broker rate-limit throttle across Tidal and Qobuz (`api.zarz.moe`). */
+        val sharedThrottle = BrokerThrottle()
+
+        private val KNOWN_ERROR_CODES = setOf(
+            "SESSION_INVALID",
+            "REQUEST_AUTH_INVALID",
+            "VERIFY_REQUIRED",
+            "PROVIDER_UNAVAILABLE",
+            "RATE_LIMITED",
+            "TOO_MANY_REQUESTS",
+            "INVALID_TICKET",
+            "TICKET_EXPIRED",
+            "NOT_FOUND",
+            "BAD_REQUEST",
+            "FORBIDDEN",
+            "INTERNAL_ERROR",
+            "UPSTREAM_ERROR",
+            "CHALLENGE_REQUIRED",
+            "CHALLENGE_EXPIRED",
+            "GRANT_INVALID",
+        )
+        private val KNOWN_ERROR_ORIGINS = setOf("gateway", "provider", "broker", "client", "upstream")
+        private val KNOWN_ERROR_ACTIONS = setOf("retry", "reverify", "refresh", "bootstrap", "abort", "wait")
+
+        private val RFC_850_FORMATTERS: List<DateTimeFormatter> = listOf(
+            DateTimeFormatter.ofPattern("EEEE, dd-MMM-yy HH:mm:ss z", Locale.US),
+            DateTimeFormatter.ofPattern("EEE, dd-MMM-yy HH:mm:ss z", Locale.US),
+            DateTimeFormatter.ofPattern("EEEE, dd-MMM-yyyy HH:mm:ss z", Locale.US),
+        )
+        private val ASCTIME_FORMATTER: DateTimeFormatter =
+            DateTimeFormatter.ofPattern("EEE MMM d HH:mm:ss yyyy", Locale.US).withZone(ZoneOffset.UTC)
 
         /** The broker's own calls: no redirects to follow, and a ceiling on the whole call. */
         private val client: OkHttpClient by lazy {
@@ -457,6 +1054,113 @@ class ZarzSession(val appVersion: String, private val userAgent: () -> String) {
                 .followSslRedirects(false)
                 .callTimeout(CALL_TIMEOUT_SECONDS, TimeUnit.SECONDS)
                 .build()
+        }
+
+        internal fun sanitizeErrorCode(raw: String): String {
+            val normalized = raw.trim().uppercase(Locale.US)
+            return when {
+                normalized.isEmpty() -> ""
+                normalized in KNOWN_ERROR_CODES -> normalized
+                else -> UNRECOGNIZED
+            }
+        }
+
+        internal fun sanitizeErrorOrigin(raw: String): String {
+            val normalized = raw.trim().lowercase(Locale.US)
+            return when {
+                normalized.isEmpty() -> ""
+                normalized in KNOWN_ERROR_ORIGINS -> normalized
+                else -> UNRECOGNIZED
+            }
+        }
+
+        internal fun sanitizeErrorAction(raw: String): String {
+            val normalized = raw.trim().lowercase(Locale.US)
+            return when {
+                normalized.isEmpty() -> ""
+                normalized in KNOWN_ERROR_ACTIONS -> normalized
+                else -> UNRECOGNIZED
+            }
+        }
+
+        internal fun rejectsSession(statusCode: Int, safeCode: String, safeOrigin: String): Boolean {
+            if (safeOrigin.isNotEmpty() && safeOrigin != "gateway") return false
+            return (statusCode == 401 && safeCode == "SESSION_INVALID") ||
+                (statusCode == 403 && safeCode == "REQUEST_AUTH_INVALID") ||
+                (statusCode == 428 && safeCode == "VERIFY_REQUIRED")
+        }
+
+        internal fun canRetryProvider(
+            statusCode: Int,
+            safeCode: String,
+            safeOrigin: String,
+            error: JsonObject?,
+            retryAfterMs: Long?,
+        ): Boolean {
+            if (statusCode != 503 || safeOrigin != "provider" || safeCode != "PROVIDER_UNAVAILABLE") return false
+            val retryable = error?.get("retryable")
+                ?.let { runCatching { it.jsonPrimitive.contentOrNull?.lowercase(Locale.US)?.toBooleanStrictOrNull() }.getOrNull() }
+            if (retryable == false) return false
+            val retryMode = error?.get("retry_mode")
+                ?.let { runCatching { it.jsonPrimitive.contentOrNull }.getOrNull() }
+                ?.trim()
+                ?.lowercase(Locale.US)
+                .orEmpty()
+            if (retryMode.isNotEmpty() && retryMode != "same_operation") return false
+            if (retryAfterMs != null && retryAfterMs > MAX_PROVIDER_RETRY_SECONDS * 1_000L) return false
+            return true
+        }
+
+        /**
+         * Parses HTTP `Retry-After` (integer seconds, IMF-fixdate, RFC 850, or asctime) and
+         * JSON `retry_after_seconds` / `retry_after`, capped at [BrokerThrottle.MAX_RATE_LIMIT_DELAY_SECONDS].
+         */
+        internal fun parseRetryAfterMs(
+            headerValue: String?,
+            body: JsonObject?,
+            nowMs: Long = System.currentTimeMillis(),
+        ): Long? {
+            val maxMs = BrokerThrottle.MAX_RATE_LIMIT_DELAY_SECONDS * 1_000L
+            parseRetryAfterValue(headerValue, nowMs)?.let { return it.coerceIn(0L, maxMs) }
+            val bodyRaw = body?.get("retry_after_seconds")
+                ?.let { runCatching { it.jsonPrimitive.contentOrNull }.getOrNull() }
+                ?.takeIf { it.isNotBlank() }
+                ?: body?.get("retry_after")
+                    ?.let { runCatching { it.jsonPrimitive.contentOrNull }.getOrNull() }
+                    ?.takeIf { it.isNotBlank() }
+            return parseRetryAfterValue(bodyRaw, nowMs)?.coerceIn(0L, maxMs)
+        }
+
+        private fun parseRetryAfterValue(raw: String?, nowMs: Long): Long? {
+            val trimmed = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+            trimmed.toLongOrNull()?.let { seconds ->
+                return seconds.coerceIn(0L, BrokerThrottle.MAX_RATE_LIMIT_DELAY_SECONDS) * 1_000L
+            }
+            trimmed.toDoubleOrNull()?.takeIf { it.isFinite() }?.let { seconds ->
+                val clamped = seconds.coerceIn(0.0, BrokerThrottle.MAX_RATE_LIMIT_DELAY_SECONDS.toDouble())
+                return (clamped * 1_000.0).toLong()
+            }
+            val parsedInstant = parseHttpDate(trimmed, nowMs) ?: return null
+            return (parsedInstant.toEpochMilli() - nowMs).coerceAtLeast(0L)
+        }
+
+        private fun parseHttpDate(value: String, nowMs: Long): Instant? {
+            // 1. IMF-fixdate / RFC 1123: "Sun, 06 Nov 1994 08:49:37 GMT"
+            runCatching { ZonedDateTime.parse(value, DateTimeFormatter.RFC_1123_DATE_TIME).toInstant() }
+                .getOrNull()?.let { return it }
+
+            // 2. RFC 850 (obsolete): "Sunday, 06-Nov-94 08:49:37 GMT"
+            val nowYear = Instant.ofEpochMilli(nowMs).atZone(ZoneOffset.UTC).year
+            for (formatter in RFC_850_FORMATTERS) {
+                val zdt = runCatching { ZonedDateTime.parse(value, formatter) }.getOrNull() ?: continue
+                // RFC 7231 §7.1.1.1: 2-digit year more than 50 years in the future refers to previous century.
+                val adjusted = if (zdt.year - nowYear > 50) zdt.minusYears(100) else zdt
+                return adjusted.toInstant()
+            }
+
+            // 3. ANSI C asctime(): "Sun Nov  6 08:49:37 1994"
+            val normalizedSpaces = value.replace(Regex("\\s+"), " ")
+            return runCatching { ZonedDateTime.parse(normalizedSpaces, ASCTIME_FORMATTER).toInstant() }.getOrNull()
         }
 
         /** The `grant` on a captcha callback, or null when [url] is not one. */

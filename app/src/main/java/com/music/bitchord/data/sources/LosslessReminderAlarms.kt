@@ -20,6 +20,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Android's half of [LosslessReminders]: an alarm at each lead renews the session in the background, which needs
@@ -69,7 +70,7 @@ object LosslessReminderAlarms {
         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
     )
 
-    private fun requestCode(provider: LosslessProvider, minutes: Int) = provider.id.hashCode() * 100 + minutes
+    private fun requestCode(provider: LosslessProvider, minutes: Int) = provider.id.hashCode() * 1000 + minutes
 
     internal fun notifyFailed(context: Context, provider: LosslessProvider, minutes: Int) {
         val manager = context.getSystemService(NotificationManager::class.java)
@@ -133,7 +134,8 @@ class LosslessReminderReceiver : BroadcastReceiver() {
         val pending = goAsync()
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             try {
-                if (LosslessReminders.renew(provider) is LosslessReminders.Outcome.Failed) {
+                // GRIFFIN: silent early-renewal slots (360m, 180m) must never show failure notifications.
+                LosslessReminders.handleAlarm(provider, minutes) {
                     LosslessReminderAlarms.notifyFailed(app, provider, minutes)
                 }
             } finally {
@@ -143,10 +145,34 @@ class LosslessReminderReceiver : BroadcastReceiver() {
     }
 }
 
-/** After a reboot: the app's start has read the sessions back, so their reminders can be set again. */
+/** After a reboot or APK upgrade: renew near-expiry sessions within the broadcast budget and re-arm alarms. */
 class LosslessBootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        if (intent.action == Intent.ACTION_BOOT_COMPLETED) LosslessReminderAlarms.rearm(context)
+        if (!shouldHandleAction(intent.action)) return
+        val app = context.applicationContext
+        val pending = goAsync()
+        if (pending == null) {
+            LosslessReminderAlarms.rearm(app)
+            return
+        }
+        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+            try {
+                withTimeoutOrNull(RESTORE_BUDGET_MS) {
+                    LosslessReminders.restoreAfterRestart(
+                        rearm = { LosslessReminderAlarms.rearm(app) },
+                    )
+                }
+            } finally {
+                pending.finish()
+            }
+        }
+    }
+
+    companion object {
+        private const val RESTORE_BUDGET_MS = 8_000L
+
+        internal fun shouldHandleAction(action: String?): Boolean =
+            action == Intent.ACTION_BOOT_COMPLETED || action == Intent.ACTION_MY_PACKAGE_REPLACED
     }
 }
 

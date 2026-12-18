@@ -74,15 +74,14 @@ if (addonAuthServer.isEmpty()) {
 
 /*
  * What the built-in Tidal and Qobuz sources send as their User-Agent to the
- * Zarz broker and the two catalogues (LosslessProvider.userAgent). It matches
- * the Mornye release those extensions come from; bump it with Mornye's
- * releases. Empty falls back to that default.
+ * two catalogues (LosslessProvider.userAgent). Broker requests to api.zarz.moe
+ * send `Mornye/$appVersion`. Empty falls back to the Mornye default below.
  */
 val losslessUserAgent: String = (
     localProps.getProperty("LOSSLESS_USER_AGENT")
         ?: System.getenv("LOSSLESS_USER_AGENT")
         ?: ""
-    ).trim().ifEmpty { "Mornye/5.4.0" }
+    ).trim().ifEmpty { "Mornye/5.5.1" }
 
 // See the root build.gradle.kts: one version for the phone and its watch app.
 val betaSuffix = rootProject.extra["bitchordBetaSuffix"] as String

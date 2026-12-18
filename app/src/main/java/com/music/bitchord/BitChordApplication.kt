@@ -353,6 +353,8 @@ class BitChordApplication : Application(), SingletonImageLoader.Factory, Configu
         // The public "apps open right now" count; see Presence.
         com.music.bitchord.data.presence.AndroidPresence.install(this)
         backgroundInit.join()
+        // GRIFFIN: proactively renew enabled lossless sessions when returning to the foreground (1h per-provider throttle).
+        com.music.bitchord.data.sources.LosslessSource.installForegroundRenewal(startupScope)
         // Listens queued before the app was killed go out now rather than
         // waiting for the next play to trigger a flush. Off the joined thread:
         // a service that is slow to answer must not delay the first frame.

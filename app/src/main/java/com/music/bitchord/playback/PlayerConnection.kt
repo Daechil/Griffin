@@ -264,30 +264,50 @@ private fun Bundle.artistsFromBundle(): List<ArtistRef> {
 private const val ARTISTS_NAMES = "artistNames"
 private const val ARTISTS_IDS = "artistIds"
 
+// GRIFFIN: 3-state Boolean? helpers so unknown (null) is never coerced to clean (false) across Bundles.
+internal fun readExplicitFlag(
+    containsKey: (String) -> Boolean,
+    getBoolean: (String, Boolean) -> Boolean,
+    key: String,
+): Boolean? {
+    if (!containsKey(key)) return null
+    val whenFalse = getBoolean(key, false)
+    val whenTrue = getBoolean(key, true)
+    return if (whenFalse == whenTrue) whenFalse else null
+}
+
+internal fun Bundle.readExplicitFlag(key: String): Boolean? =
+    readExplicitFlag(this::containsKey, this::getBoolean, key)
+
+internal fun songBundleEntries(song: Song): List<Pair<String, Any?>> = buildList {
+    add("videoId" to song.videoId)
+    add("title" to song.title)
+    add("artist" to song.artist)
+    add("thumbnailUrl" to song.thumbnailUrl)
+    add("durationText" to song.durationText)
+    add("artistId" to song.artistId)
+    add("albumId" to song.albumId)
+    add("albumName" to song.albumName)
+    add("isVideo" to song.isVideo)
+    add("isVideoOrigin" to song.isVideoOrigin)
+    add("setVideoId" to song.setVideoId)
+    add("fromAutoplay" to song.fromAutoplay)
+    add("radioName" to song.radioName)
+    add("localUri" to song.localUri)
+    add("downloadFormat" to song.downloadFormat)
+    add("localPath" to song.localPath)
+    add("sourceQuality" to song.sourceQuality)
+    add("playbackSource" to song.playbackSource)
+    add("playbackSourceType" to song.playbackSourceType?.name)
+    add("playbackSourceId" to song.playbackSourceId)
+    // Omit when null so unknown explicit state stays null rather than turning into false.
+    song.isExplicit?.let { add("isExplicit" to it) }
+    add("queueTier" to song.queueTier.name)
+    add("queueEntryId" to song.queueEntryId)
+}
+
 fun Song.toSongBundle(): Bundle = bundleOf(
-    "videoId" to videoId,
-    "title" to title,
-    "artist" to artist,
-    "thumbnailUrl" to thumbnailUrl,
-    "durationText" to durationText,
-    "artistId" to artistId,
-    "albumId" to albumId,
-    "albumName" to albumName,
-    "isVideo" to isVideo,
-    "isVideoOrigin" to isVideoOrigin,
-    "setVideoId" to setVideoId,
-    "fromAutoplay" to fromAutoplay,
-    "radioName" to radioName,
-    "localUri" to localUri,
-    "downloadFormat" to downloadFormat,
-    "localPath" to localPath,
-    "sourceQuality" to sourceQuality,
-    "playbackSource" to playbackSource,
-    "playbackSourceType" to playbackSourceType?.name,
-    "playbackSourceId" to playbackSourceId,
-    "isExplicit" to (isExplicit ?: false),
-    "queueTier" to queueTier.name,
-    "queueEntryId" to queueEntryId,
+    *songBundleEntries(this).toTypedArray(),
     // `bundleOf` has no overload for a list of strings, so the two halves of
     // the credits go in afterwards.
 ).apply {
@@ -320,7 +340,8 @@ fun songFromBundle(b: Bundle): Song {
         playbackSource = b.getString("playbackSource"),
         playbackSourceType = b.getString("playbackSourceType")?.let { runCatching { com.music.bitchord.data.model.PlaybackSourceType.valueOf(it) }.getOrNull() },
         playbackSourceId = b.getString("playbackSourceId"),
-        isExplicit = if (b.containsKey("isExplicit")) b.getBoolean("isExplicit") else null,
+        // GRIFFIN: preserve 3-state Boolean? (null = unknown, true = explicit, false = clean).
+        isExplicit = b.readExplicitFlag("isExplicit"),
         queueTier = queueTier,
         queueEntryId = b.getString("queueEntryId"),
     )
@@ -633,8 +654,8 @@ fun MediaItem.toSong() = Song(
     artists = mediaMetadata.extras?.artistsFromBundle() ?: emptyList(),
     albumId = mediaMetadata.extras?.getString(EXTRA_ALBUM_ID),
     albumName = mediaMetadata.albumTitle?.toString(),
-    isExplicit = mediaMetadata.extras?.takeIf { it.containsKey(EXTRA_EXPLICIT) }
-        ?.getBoolean(EXTRA_EXPLICIT),
+    // GRIFFIN: preserve 3-state Boolean? so unknown tracks stay null and can match explicit recordings.
+    isExplicit = mediaMetadata.extras?.readExplicitFlag(EXTRA_EXPLICIT),
     isVideo = mediaMetadata.extras?.getBoolean(EXTRA_IS_VIDEO) == true,
     isVideoOrigin = mediaMetadata.extras?.getBoolean(EXTRA_VIDEO_ORIGIN) == true ||
         mediaMetadata.extras?.getBoolean(EXTRA_IS_VIDEO) == true,
@@ -834,6 +855,29 @@ private fun Song.pickedMixQuery(configId: String): String {
     return "&${SourceResolver.MIX_PARAM}=${SourceResolver.mixOf(sourceQuality)}"
 }
 
+// GRIFFIN: omit EXTRA_EXPLICIT when isExplicit == null (bundleOf(key to null) writes a null entry whose containsKey is true).
+internal fun mediaItemExtraEntries(song: Song, offlineUri: String?): List<Pair<String, Any?>> = buildList {
+    add(EXTRA_QUEUE_TIER to song.queueTier.name)
+    add(EXTRA_QUEUE_ENTRY_ID to song.queueEntryId)
+    add(EXTRA_FROM_AUTOPLAY to song.fromAutoplay)
+    add(EXTRA_RADIO_NAME to song.radioName)
+    add(EXTRA_PLAYBACK_SOURCE to song.playbackSource)
+    add(EXTRA_PLAYBACK_SOURCE_TYPE to song.playbackSourceType?.name)
+    add(EXTRA_PLAYBACK_SOURCE_ID to song.playbackSourceId)
+    add(EXTRA_LOCAL_URI to offlineUri)
+    add(EXTRA_LOCAL_PATH to song.localPath)
+    add(EXTRA_DURATION to song.durationText)
+    add(EXTRA_ARTIST_ID to song.artistId)
+    add(EXTRA_ALBUM_ID to song.albumId)
+    add(EXTRA_SET_VIDEO_ID to song.setVideoId)
+    song.isExplicit?.let { add(EXTRA_EXPLICIT to it) }
+    add(EXTRA_IS_VIDEO to song.isVideo)
+    add(EXTRA_VIDEO_ORIGIN to song.isVideoOrigin)
+    add(EXTRA_IS_PODCAST to song.isPodcast)
+    add(EXTRA_SOURCE_QUALITY to song.sourceQuality)
+    add(EXTRA_SOURCE_HI_RES to song.sourceHiRes)
+}
+
 fun Song.toMediaItem(): MediaItem {
     val sourceTrack = SourceRegistry.parseTrackKey(videoId)
     // A row from search or a playlist carries no file of its own, but the track
@@ -943,25 +987,7 @@ fun Song.toMediaItem(): MediaItem {
                 ) {
                     setExtras(
                         bundleOf(
-                            EXTRA_QUEUE_TIER to queueTier.name,
-                            EXTRA_QUEUE_ENTRY_ID to queueEntryId,
-                            EXTRA_FROM_AUTOPLAY to fromAutoplay,
-                            EXTRA_RADIO_NAME to radioName,
-                            EXTRA_PLAYBACK_SOURCE to playbackSource,
-                            EXTRA_PLAYBACK_SOURCE_TYPE to playbackSourceType?.name,
-                            EXTRA_PLAYBACK_SOURCE_ID to playbackSourceId,
-                            EXTRA_LOCAL_URI to offlineUri,
-                            EXTRA_LOCAL_PATH to localPath,
-                            EXTRA_DURATION to durationText,
-                            EXTRA_ARTIST_ID to artistId,
-                            EXTRA_ALBUM_ID to albumId,
-                            EXTRA_SET_VIDEO_ID to setVideoId,
-                            EXTRA_EXPLICIT to isExplicit,
-                            EXTRA_IS_VIDEO to isVideo,
-                            EXTRA_VIDEO_ORIGIN to isVideoOrigin,
-                            EXTRA_IS_PODCAST to isPodcast,
-                            EXTRA_SOURCE_QUALITY to sourceQuality,
-                            EXTRA_SOURCE_HI_RES to sourceHiRes,
+                            *mediaItemExtraEntries(this@toMediaItem, offlineUri).toTypedArray(),
                         ),
                     )
                 }

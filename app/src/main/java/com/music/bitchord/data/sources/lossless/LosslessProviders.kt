@@ -45,13 +45,52 @@ data class LosslessTrack(
 data class LosslessStream(val url: String, val format: StreamFormat, val transport: String? = null)
 
 /**
+ * Single-entry cache for Tidal's public client-credentials OAuth token.
+ * [reject] clears the cache only if the currently cached token is still the exact [used]
+ * reference that received a 401, eliminating the race where a stale 401 wipes a concurrently
+ * refreshed token.
+ */
+internal class TidalTokenCache(
+    private val clock: () -> Instant = Instant::now,
+) {
+    private class Entry(val token: String, val expiresAt: Instant)
+
+    private val lock = Mutex()
+    @Volatile private var current: Entry? = null
+
+    suspend fun get(fetch: suspend () -> Pair<String, Int>): String = lock.withLock {
+        val now = clock()
+        current?.takeIf { it.token.isNotBlank() && now < it.expiresAt }?.let { return it.token }
+        val (fresh, lifetimeSec) = fetch()
+        if (fresh.isBlank()) throw ZarzException("Tidal gave no access token")
+        val expiresAt = clock() + Duration.ofSeconds((lifetimeSec - 60).coerceAtLeast(60).toLong())
+        current = Entry(fresh, expiresAt)
+        fresh
+    }
+
+    suspend fun reject(used: String) = lock.withLock {
+        val cached = current ?: return@withLock
+        if (cached.token === used) {
+            current = null
+        }
+    }
+
+    internal fun peek(): String? = current?.token
+
+    internal suspend fun clear() = lock.withLock {
+        current = null
+    }
+}
+
+/**
  * The built-in Tidal and Qobuz sources: catalogue search against each service's
  * own public web API, streams through the broker the SpotiFLAC extensions use —
  * see [ZarzSession]. Logic ported from SpotiFLAC-Extension `tidal-web` and
  * `qobuz-web` (LGPL-3.0), by way of GripS.
  */
 sealed class LosslessProvider(val id: String, val label: String, appVersion: String) {
-    val session = ZarzSession(appVersion) { userAgent }
+    // GRIFFIN: broker requests send Mornye/$appVersion; catalogue requests keep LosslessProvider.userAgent.
+    val session = ZarzSession(appVersion) { "Mornye/$appVersion" }
 
     abstract suspend fun search(query: String, limit: Int): List<LosslessTrack>
 
@@ -77,13 +116,10 @@ sealed class LosslessProvider(val id: String, val label: String, appVersion: Str
         private const val API = "https://tidal.com/v1"
         private const val CLIENT_ID = "txNoH4kkV41MfH25"
         private const val CLIENT_KEY = "dQjy0MinCEvxi1O4UmxvxWnDjt4cgHBPw8ll6nYBk98="
-        private val tokenLock = Mutex()
-        @Volatile private var token = ""
-        @Volatile private var tokenExpires = Instant.MIN
+        internal val tokenCache = TidalTokenCache()
 
         /** Tidal's signed-out web session: search answers nothing else since 2026-11-20. */
-        private suspend fun accessToken(): String = tokenLock.withLock {
-            if (token.isNotBlank() && Instant.now() < tokenExpires) return token
+        private suspend fun accessToken(): String = tokenCache.get {
             val response = http(
                 "https://auth.tidal.com/v1/oauth2/token",
                 method = "POST",
@@ -91,17 +127,17 @@ sealed class LosslessProvider(val id: String, val label: String, appVersion: Str
                 contentType = "application/x-www-form-urlencoded",
             )
             val body = response.second?.jsonObject ?: throw ZarzException("Tidal token request failed (HTTP ${response.first})")
-            token = body.str("access_token").ifBlank { throw ZarzException("Tidal gave no access token") }
+            val accessToken = body.str("access_token")
             val lifetime = body["expires_in"]?.jsonPrimitive?.intOrNull ?: 3600
-            tokenExpires = Instant.now() + Duration.ofSeconds((lifetime - 60).coerceAtLeast(60).toLong())
-            token
+            accessToken to lifetime
         }
 
         override suspend fun search(query: String, limit: Int): List<LosslessTrack> {
             val url = "$API/search/tracks?query=${query.urlEncoded()}&limit=$limit&offset=0" +
                 "&countryCode=US&locale=en_US&deviceType=BROWSER"
-            val (code, body) = http(url, headers = mapOf("Authorization" to "Bearer ${accessToken()}"))
-            if (code == 401) token = ""
+            val usedToken = accessToken()
+            val (code, body) = http(url, headers = mapOf("Authorization" to "Bearer $usedToken"))
+            if (code == 401) tokenCache.reject(usedToken)
             val items = body?.jsonObject?.get("items")?.jsonArray ?: throw ZarzException("Tidal search failed (HTTP $code)")
             return items.mapNotNull { element ->
                 val track = element.jsonObject
@@ -173,12 +209,17 @@ sealed class LosslessProvider(val id: String, val label: String, appVersion: Str
         /**
          * The broker's signed Qobuz catalogue first, as qobuz-web does; Qobuz's
          * own public API, which answers this app id with nothing for most
-         * queries, only when that fails.
+         * queries, only when that fails — and never while the broker is actively
+         * rate-limited, since streaming would Fail-Fast anyway.
          */
         override suspend fun search(query: String, limit: Int): List<LosslessTrack> {
             val params = "query=${query.urlEncoded()}&limit=$limit&offset=0"
             val body = runCatchingCancellable { session.get("/qbz/track/search?$params&app_id=$APP_ID") }
-                .onFailure { if (it is VerificationRequired) throw it; TrackLog.w(TAG, "Qobuz: signed search failed: ${it.message}") }
+                .onFailure { err ->
+                    if (err is VerificationRequired) throw err
+                    if ((err is ZarzException && err.rateLimited) || isRateLimited) throw err
+                    TrackLog.w(TAG, "Qobuz: signed search failed: ${err.message}")
+                }
                 .getOrNull()
                 ?: http("https://www.qobuz.com/api.json/0.2/track/search?$params", headers = mapOf("X-App-Id" to WIDGET_APP_ID)).second?.jsonObject
             val items = body?.get("tracks")?.jsonObject?.get("items")?.jsonArray
@@ -245,15 +286,37 @@ sealed class LosslessProvider(val id: String, val label: String, appVersion: Str
         )
 
         /**
-         * Sent on every broker and catalogue call. Matches what Mornye sends to
-         * api.zarz.moe (`Mornye/{version}`); set at build time from
-         * LOSSLESS_USER_AGENT, defaulting to the release these sources follow.
+         * Sent on catalogue API calls (`tidal.com`, `qobuz.com`). Matches Mornye's app
+         * User-Agent (`Mornye/{version}`); set at build time from LOSSLESS_USER_AGENT,
+         * defaulting to `Mornye/5.5.1`. Broker calls to `api.zarz.moe` send `Mornye/$appVersion`.
          */
         val userAgent: String get() = BuildConfig.LOSSLESS_USER_AGENT
+
+        /** True while the shared `api.zarz.moe` broker cooldown is active. */
+        val isRateLimited: Boolean get() = ZarzSession.sharedThrottle.isRateLimited
+
+        /** Remaining milliseconds of the shared broker cooldown, or 0 when clear. */
+        val rateLimitRemainingMs: Long get() = ZarzSession.sharedThrottle.remainingMs()
 
         val all: List<LosslessProvider> get() = listOf(Tidal, Qobuz)
 
         fun byId(id: String): LosslessProvider? = all.firstOrNull { it.id == id }
+
+        /**
+         * Proactively renews all currently verified lossless providers sequentially on foreground
+         * return (subject to each session's 1-hour throttle).
+         */
+        suspend fun renewEarly() {
+            all.forEach { provider ->
+                if (provider.session.verified.value) {
+                    provider.session.renewEarly()
+                }
+            }
+        }
+
+        /** Test seam for catalogue HTTP calls (`tidal.com`, `qobuz.com`). */
+        @Volatile
+        internal var httpForTest: (suspend (url: String, method: String, headers: Map<String, String>, body: String?) -> Pair<Int, String>)? = null
 
         /** Catalogue calls: the transport without the WebDAV credential, bounded as a whole. */
         private val client: OkHttpClient by lazy {
@@ -285,10 +348,18 @@ sealed class LosslessProvider(val id: String, val label: String, appVersion: Str
             body: String? = null,
             contentType: String? = null,
         ): Pair<Int, JsonElement?> = withContext(Dispatchers.IO) {
+            val allHeaders = buildMap {
+                put("Accept", "application/json")
+                put("User-Agent", userAgent)
+                putAll(headers)
+            }
+            httpForTest?.let { override ->
+                val (code, text) = override(url, method, allHeaders, body)
+                val parsed = if (code in 200..299) runCatching { json.parseToJsonElement(text) }.getOrNull() else null
+                return@withContext code to parsed
+            }
             val request = Request.Builder().url(url).apply {
-                header("Accept", "application/json")
-                header("User-Agent", userAgent)
-                headers.forEach { (name, value) -> header(name, value) }
+                allHeaders.forEach { (name, value) -> header(name, value) }
                 method(method, body?.toRequestBody(contentType?.let(FORM_OR_JSON::get)))
             }.build()
             client.newCall(request).execute().use { response ->

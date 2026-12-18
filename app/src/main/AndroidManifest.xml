@@ -707,12 +707,13 @@
             android:name=".data.sources.LosslessReminderReceiver"
             android:exported="false" />
 
-        <!-- A reboot drops alarms; this sets the lossless reminders again. -->
+        <!-- A reboot or APK upgrade drops alarms; this renews near-expiry sessions and sets the lossless reminders again. -->
         <receiver
             android:name=".data.sources.LosslessBootReceiver"
             android:exported="false">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
             </intent-filter>
         </receiver>
 
