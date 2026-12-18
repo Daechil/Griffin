@@ -707,9 +707,13 @@ fun AddonEditorAlert(
      */
     userAgentValue: String? = null,
     onUserAgentChange: (String) -> Unit = {},
+    /** Personal API key field shown for keyed addons (e.g. Muzo) instead of User-Agent. */
+    apiKeyValue: String? = null,
+    onApiKeyChange: (String) -> Unit = {},
     onDismiss: () -> Unit,
 ) {
     val agentLabel = stringResource(R.string.addon_user_agent)
+    val apiKeyLabel = stringResource(R.string.addon_api_key)
     ServerEditorAlert(
         hazeState = hazeState,
         title = title,
@@ -721,13 +725,23 @@ fun AddonEditorAlert(
                 placeholder = urlPlaceholder,
                 keyboardType = KeyboardType.Uri,
             ),
-            userAgentValue?.let {
+            if (apiKeyValue != null) {
                 EditorField(
-                    value = it,
-                    onChange = onUserAgentChange,
-                    placeholder = "$agentLabel · ${com.music.bitchord.data.sources.addon.AddonClient.DEFAULT_USER_AGENT}",
-                    keyboardType = KeyboardType.Uri,
+                    value = apiKeyValue,
+                    onChange = onApiKeyChange,
+                    placeholder = apiKeyLabel,
+                    keyboardType = KeyboardType.Password,
+                    isPassword = true,
                 )
+            } else {
+                userAgentValue?.let {
+                    EditorField(
+                        value = it,
+                        onChange = onUserAgentChange,
+                        placeholder = "$agentLabel · ${com.music.bitchord.data.sources.addon.AddonClient.DEFAULT_USER_AGENT}",
+                        keyboardType = KeyboardType.Uri,
+                    )
+                }
             },
         ),
         status = status,

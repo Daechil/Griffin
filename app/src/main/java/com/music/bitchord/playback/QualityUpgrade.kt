@@ -5,6 +5,7 @@ import android.util.Log
 import com.music.bitchord.data.TrackLog
 import com.music.bitchord.data.NerdStats
 import com.music.bitchord.data.runCatchingCancellable
+import com.music.bitchord.data.sources.SourceRegistry
 import com.music.bitchord.data.sources.SourceResolver
 import com.music.bitchord.data.sources.SourceStream
 import com.music.bitchord.data.sources.StreamFormat
@@ -215,6 +216,11 @@ object QualityUpgrade {
             inFlight?.cancel()
             return false
         }
+        if (mediaId !in handAsked && SourceResolver.skipsLongTrackSubstitution(target)) {
+            NerdStats.noteDurationTooLong(mediaId, target.durationSec)
+            inFlight?.cancel()
+            return false
+        }
         pending[mediaId] = Pending(target, inFlight, playing, servedBy)
         NerdStats.onLosslessRaceStart(mediaId)
         TrackLog.d(
@@ -389,6 +395,11 @@ object QualityUpgrade {
             asked += mediaId
             return false
         }
+        if (mediaId !in handAsked && SourceResolver.skipsLongTrackSubstitution(target)) {
+            asked += mediaId
+            NerdStats.noteDurationTooLong(mediaId, target.durationSec)
+            return false
+        }
         pending[mediaId] = Pending(target, inFlight = null, playing = playing)
         NerdStats.onLosslessRaceStart(mediaId)
         TrackLog.d(
@@ -492,6 +503,13 @@ object QualityUpgrade {
                             "outside the ±${slack}s tolerance; searching again",
                         about = mediaId,
                     )
+                    val lateSec = late.durationSec
+                    if (lateSec != null && effectiveDurationSec != null &&
+                        SourceResolver.worthSwapping(late.format, waiting.playing)
+                    ) {
+                        val sourceName = late.sourceConfigId?.let { SourceRegistry.config(it)?.displayName } ?: "Source"
+                        NerdStats.noteDurationMiss(mediaId, sourceName, lateSec, effectiveDurationSec)
+                    }
                 }
                 if (late != null && sameLength &&
                     SourceResolver.worthSwapping(late.format, waiting.playing)
@@ -517,6 +535,7 @@ object QualityUpgrade {
                 waiting.target.copy(durationSec = effectiveDurationSec),
                 playing = waiting.playing,
                 servedBy = waiting.servedBy,
+                byHand = mediaId in handAsked,
             ).also {
                 found = it
                 if (it != null && needsLosslessFollowUp(it.format)) {

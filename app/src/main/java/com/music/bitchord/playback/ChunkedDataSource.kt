@@ -11,6 +11,8 @@ import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.TransferListener
 import com.music.bitchord.data.innertube.PlayerClient
 import com.music.bitchord.data.innertube.StreamResolver
+import com.music.bitchord.data.sources.StreamMirrors
+import com.music.bitchord.data.sources.addon.AddonClient
 import java.io.InterruptedIOException
 
 /**
@@ -94,6 +96,23 @@ class ChunkedDataSource(
                     // back to the string itself rather than logging "null".
                     val who = dataSpec.uri.host ?: dataSpec.uri.toString().take(120)
                     TrackLog.w(TAG, "$who refused the stream: ${e.message}")
+                    for (mirror in StreamMirrors.of(dataSpec.uri.toString())) {
+                        if (!AddonClient.isAllowedHttpsUrl(mirror)) continue
+                        runCatching { upstream.close() }
+                        try {
+                            val mirrorSpec = dataSpec.buildUpon().setUri(Uri.parse(mirror)).build()
+                            val opened = upstream.open(mirrorSpec)
+                            baseSpec = mirrorSpec
+                            passthrough = true
+                            chunkOpen = true
+                            TrackLog.d(TAG, "$who refused; ${Uri.parse(mirror).host} served instead")
+                            return opened
+                        } catch (m: Exception) {
+                            if (m is InterruptedIOException) throw m
+                            runCatching { upstream.close() }
+                            TrackLog.w(TAG, "mirror ${Uri.parse(mirror).host} refused too: ${m.message}")
+                        }
+                    }
                     report(dataSpec, e)
                 }
                 throw e

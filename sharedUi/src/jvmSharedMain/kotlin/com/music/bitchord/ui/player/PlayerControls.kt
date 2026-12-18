@@ -136,7 +136,9 @@ import com.music.bitchord.ui.haptics.Haptic
 import com.music.bitchord.ui.haptics.rememberHaptics
 import com.music.bitchord.ui.icons.BitChordIcons
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.music.bitchord.data.LosslessMissReason
 import com.music.bitchord.data.NerdStats
+import com.music.bitchord.data.UpgradeMiss
 import com.music.bitchord.data.listentogether.PartyMember
 import com.music.bitchord.data.settings.TrackAnalysisState
 import com.music.bitchord.data.settings.AudioQuality
@@ -465,6 +467,7 @@ internal fun SleeveNerdStats(
 @Composable
 private fun NerdStatsLines(song: Song) {
     val nerdStats by NerdStats.current.collectAsStateWithLifecycle()
+    val upgradeMisses by NerdStats.upgradeMisses.collectAsStateWithLifecycle()
     val smartFadeOn by PlayerSettings.smartFadeEnabled.collectAsStateWithLifecycle()
     val smartAnalysis by PlayerSettings.smartAnalysis.collectAsStateWithLifecycle()
     val automixSummary by PlayerSettings.automixSummary.collectAsStateWithLifecycle()
@@ -505,6 +508,18 @@ private fun NerdStatsLines(song: Song) {
                 overflow = TextOverflow.Ellipsis,
                 textAlign = TextAlign.Center,
             )
+        }
+        if (nerdStats?.isLossless != true) {
+            upgradeMisses[song.videoId]?.let { miss ->
+                Text(
+                    text = stringResource(Res.string.pipeline_upgrade_not_used, miss.localizedSummary()),
+                    style = nerdStyle,
+                    color = Color.White.copy(alpha = 0.55f),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.Center,
+                )
+            }
         }
         // Only when Automix is actually switched on: otherwise this would
         // report on analysis nothing is going to use, which is noise rather
@@ -549,6 +564,46 @@ private fun NerdStatsLines(song: Song) {
                 textAlign = TextAlign.Center,
             )
         }
+    }
+}
+
+@Composable
+private fun UpgradeMiss.localizedSummary(): String {
+    val src = sourceName
+    return when (reason) {
+        LosslessMissReason.DURATION_TOO_LONG -> stringResource(Res.string.lossless_miss_too_long)
+        LosslessMissReason.RATE_LIMITED -> if (src != null) {
+            stringResource(Res.string.lossless_miss_rate_limited, src)
+        } else {
+            stringResource(Res.string.lossless_miss_rate_limited_generic)
+        }
+        LosslessMissReason.DURATION_MISMATCH -> if (copySec != null && trackSec != null) {
+            stringResource(
+                Res.string.lossless_miss_duration_mismatch,
+                src ?: "Source",
+                NerdStats.clock(copySec!!),
+                NerdStats.clock(trackSec!!),
+            )
+        } else {
+            stringResource(Res.string.lossless_miss_duration_mismatch_generic)
+        }
+        LosslessMissReason.NOT_FOUND -> stringResource(Res.string.lossless_miss_not_found)
+        LosslessMissReason.SOURCE_ERROR -> if (src != null) {
+            stringResource(Res.string.lossless_miss_source_error, src)
+        } else {
+            stringResource(Res.string.lossless_miss_source_error_generic)
+        }
+        LosslessMissReason.SOURCE_SKIPPED -> if (src != null) {
+            stringResource(Res.string.lossless_miss_source_skipped, src)
+        } else {
+            stringResource(Res.string.lossless_miss_source_skipped_generic)
+        }
+        LosslessMissReason.STREAM_REFUSED ->
+            stringResource(Res.string.lossless_miss_stream_refused, src ?: "Source")
+        LosslessMissReason.FAKE_LOSSLESS ->
+            stringResource(Res.string.lossless_miss_fake_lossless, src ?: "Source")
+        LosslessMissReason.TIMEOUT ->
+            stringResource(Res.string.lossless_miss_timeout, src ?: "Source")
     }
 }
 

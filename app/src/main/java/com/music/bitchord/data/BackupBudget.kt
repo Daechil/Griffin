@@ -25,6 +25,7 @@ object BackupBudget {
         // and the party's key, token and device identity (session state).
         "sharedpref" to "bitchord_tester_secure.xml",
         "sharedpref" to "bitchord_addon_auth_secure.xml",
+        "sharedpref" to "bitchord_addon_keys_secure.xml",
         // GripS lossless port: the Tidal/Qobuz broker sessions.
         "sharedpref" to "bitchord_lossless.xml",
         "sharedpref" to "bitchord_party_secret.xml",

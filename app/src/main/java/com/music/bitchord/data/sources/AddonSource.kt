@@ -1,5 +1,6 @@
 package com.music.bitchord.data.sources
 
+import com.music.bitchord.data.NerdStats
 import com.music.bitchord.data.TrackLog
 import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.proxy.ProxyRouter
@@ -42,7 +43,10 @@ class AddonSource(
     override val displayName: String get() = config.displayName
 
     /** Holds the pick for this instance's life: changing it is an edit, and [SourceRegistry] rebuilds on one. */
-    private val client = AddonClient(config.baseUrl, config.pickedQuality, config.userAgent)
+    private val client = AddonClient(config.baseUrl, config.pickedQuality, config.userAgent, config.apiKey)
+
+    /** Keyed addons (e.g. Muzo) look tracks up by YouTube video id and have no `/search` or manifest. */
+    val keyedByVideoId: Boolean get() = config.apiKey.isNotBlank() || SourceRegistry.isMuzo(config.baseUrl)
 
     /**
      * Rows this addon has recently handed over, by their own track id.
@@ -97,6 +101,7 @@ class AddonSource(
      */
     private suspend fun admitted(what: String): Boolean {
         if (shutOut(what)) return false
+        if (keyedByVideoId) return config.apiKey.isNotBlank()
         val declared = refreshPolicy()
         if (shutOut(what)) return false
         if ((declared ?: live.bitchordAuth) != true) return true
@@ -125,20 +130,24 @@ class AddonSource(
      * when nothing could be read and the stored answer has to stand.
      */
     suspend fun refreshPolicy(): Boolean? =
-        client.manifest().fold(
-            onSuccess = { manifest ->
-                recordPolicy(manifest)
-                manifest.requiresBitChordAuth
-            },
-            onFailure = { failure ->
-                if (failure is AddonException) {
-                    SourceRegistry.markAddonOutdated(config.id)
-                    false
-                } else {
-                    null
-                }
-            },
-        )
+        if (keyedByVideoId) {
+            null
+        } else {
+            client.manifest().fold(
+                onSuccess = { manifest ->
+                    recordPolicy(manifest)
+                    manifest.requiresBitChordAuth
+                },
+                onFailure = { failure ->
+                    if (failure is AddonException) {
+                        SourceRegistry.markAddonOutdated(config.id)
+                        false
+                    } else {
+                        null
+                    }
+                },
+            )
+        }
 
     private fun recordPolicy(manifest: AddonManifest) =
         SourceRegistry.updatePolicy(
@@ -167,6 +176,24 @@ class AddonSource(
         }
         if (shutOut("a health check")) {
             return@withContext SourceHealth.Rejected(NEEDS_LOSSLESS_OUTPUT)
+        }
+        if (keyedByVideoId) {
+            if (config.apiKey.isBlank()) {
+                return@withContext SourceHealth.Rejected("Muzo needs an API key")
+            }
+            return@withContext client.probeBase().fold(
+                onSuccess = { SourceHealth.Ok(null) },
+                onFailure = { failure ->
+                    val reason = client.maskSecret(failure.message.orEmpty())
+                        .ifBlank { "Could not reach the server" }
+                    if (failure is AddonException) {
+                        SourceHealth.Rejected(reason)
+                    } else {
+                        TrackLog.w(TAG, "keyed addon unreachable for ${config.displayName}: $reason")
+                        SourceHealth.Unreachable(reason)
+                    }
+                },
+            )
         }
         client.manifest().fold(
             onSuccess = { manifest ->
@@ -226,7 +253,7 @@ class AddonSource(
      * this reads what the probe already fetched.
      */
     suspend fun manifestName(): String? =
-        if (shutOut("its name")) null else client.manifest().getOrNull()?.displayName?.ifBlank { null }
+        if (keyedByVideoId || shutOut("its name")) null else client.manifest().getOrNull()?.displayName?.ifBlank { null }
 
     // ── Search ────────────────────────────────────────────────────────────
 
@@ -259,7 +286,7 @@ class AddonSource(
         target: TrackMatcher.Target?,
     ): List<Song> =
         withContext(Dispatchers.IO) {
-            if (query.isBlank()) return@withContext emptyList()
+            if (query.isBlank() || keyedByVideoId) return@withContext emptyList()
             if (!admitted("a search")) return@withContext emptyList()
             val tier = request?.tier ?: AddonClient.TIER_LOSSLESS
             val tracks = client.search(
@@ -331,9 +358,38 @@ class AddonSource(
                 // search row had, else null so [SourceResolver] moves on.
                 val failure = result.exceptionOrNull()
                 if (failure !is AddonNotFound) {
-                    TrackLog.w(TAG, "${config.displayName}: stream failed for $trackId — ${failure?.message}")
+                    val safeMsg = client.maskSecret(failure?.message.orEmpty())
+                    TrackLog.w(TAG, "${config.displayName}: stream failed for $trackId — $safeMsg")
+                    if (keyedByVideoId) {
+                        if (failure is AddonUnavailable && failure.statusCode == 429) {
+                            NerdStats.noteRateLimited(trackId, config.displayName)
+                        } else {
+                            NerdStats.noteSourceError(trackId, config.displayName, safeMsg)
+                        }
+                    }
                 }
-                return@withContext fromRow(trackId, tier)
+                return@withContext if (keyedByVideoId) null else fromRow(trackId, tier)
+            }
+
+            if (keyedByVideoId) {
+                val allUrls = (listOf(answer.url) + answer.urls).filter { it.isNotBlank() }.distinct()
+                if (allUrls.isEmpty()) {
+                    val safeErr = client.maskSecret(answer.error.orEmpty())
+                    TrackLog.w(
+                        TAG,
+                        "${config.displayName}: no stream for $trackId" +
+                            (safeErr.ifBlank { null }?.let { " — $it" } ?: ""),
+                    )
+                    return@withContext null
+                }
+                val httpsUrls = allUrls.filter { AddonClient.isAllowedHttpsUrl(it) }
+                if (httpsUrls.isEmpty()) {
+                    TrackLog.w(TAG, "${config.displayName}: rejected non-HTTPS stream URL(s) for $trackId")
+                    NerdStats.noteSourceError(trackId, config.displayName, "HTTPS stream required")
+                    return@withContext null
+                }
+                val opened = openable(httpsUrls.first(), answer, trackId, tier) ?: return@withContext null
+                return@withContext measured(opened, httpsUrls, trackId)
             }
 
             val url = answer.url.ifBlank { null } ?: run {
@@ -360,6 +416,35 @@ class AddonSource(
                 }
             }
         }
+
+    /**
+     * Measures a keyed addon's FLAC stream via a 42-byte `STREAMINFO` header probe,
+     * failing over across CDN [mirrors] until one answers with a valid FLAC header.
+     */
+    private suspend fun measured(stream: SourceStream, mirrors: List<String>, trackId: String): SourceStream? {
+        val hosts = (listOf(stream.url) + mirrors)
+            .filter { it.isNotBlank() && AddonClient.isAllowedHttpsUrl(it) }
+            .distinct()
+        if (hosts.isEmpty()) return null
+        val (served, info) = client.firstFlac(hosts, stream.headers) ?: run {
+            TrackLog.w(TAG, "${config.displayName}: none of ${hosts.size} host(s) answered with a FLAC header; passing")
+            NerdStats.noteSourceError(trackId, config.displayName, "FLAC header probe failed")
+            return null
+        }
+        val (seconds, bytes) = info
+        val kbps = bytes?.let { (it * 8 / seconds / 1000).toInt() }?.takeIf { it > 0 }
+        StreamMirrors.remember(served, hosts.drop(hosts.indexOf(served) + 1))
+        ProxyRouter.rememberStreamHost(config.id, served)
+        return stream.copy(
+            url = served,
+            durationSec = seconds,
+            format = stream.format.copy(
+                codec = stream.format.codec ?: "flac",
+                kbps = stream.format.kbps ?: kbps,
+                kbpsInferred = false,
+            ),
+        )
+    }
 
     /**
      * The stream the search row carried, when the `/stream` call had nothing.
@@ -438,8 +523,9 @@ class AddonSource(
             durationSec = rows[trackId]?.durationSec,
             // Served from the addon's own host, the stream is gated the same way
             // its API is — so with a User-Agent of its own it is asked for with
-            // that one. A CDN the addon hands off to keeps the player's own.
-            headers = if (config.userAgent.isNotBlank() && client.ownsHost(url)) {
+            // that one. Keyed addon CDNs also receive the addon's User-Agent,
+            // never its API key.
+            headers = if (keyedByVideoId || (config.userAgent.isNotBlank() && client.ownsHost(url))) {
                 mapOf("User-Agent" to client.userAgent)
             } else {
                 emptyMap()
@@ -554,5 +640,30 @@ class AddonSource(
             "flac", "alac", "wav", "aiff", "mp3", "aac", "he-aac", "m4a", "mp4",
             "ogg", "opus", "vorbis", "webm", "eac3-joc", "ec3-joc",
         )
+    }
+}
+
+/**
+ * Other HTTPS CDN mirrors serving the same bytes as a stream URL, for players to fail over
+ * to if the first mirror refuses at open time. Bounded and thread-safe.
+ */
+object StreamMirrors {
+    private const val MAX_ENTRIES = 200
+    private val byUrl = Collections.synchronizedMap(
+        object : LinkedHashMap<String, List<String>>(32, 0.75f, true) {
+            override fun removeEldestEntry(eldest: Map.Entry<String, List<String>>) = size > MAX_ENTRIES
+        },
+    )
+
+    fun remember(url: String, mirrors: List<String>) {
+        val allowed = mirrors.filter { it.isNotBlank() && AddonClient.isAllowedHttpsUrl(it) }.distinct()
+        if (allowed.isEmpty()) return
+        byUrl[url] = allowed
+    }
+
+    fun of(url: String): List<String> = byUrl[url].orEmpty()
+
+    internal fun clear() {
+        byUrl.clear()
     }
 }

@@ -47,6 +47,7 @@ import java.io.IOException
 import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Turns a videoId into a URL ExoPlayer can actually stream.
@@ -282,7 +283,7 @@ object StreamResolver {
      * outside the buffer, and each range the cache fills in.
      */
     suspend fun resolve(videoId: String): String {
-        init
+        if (resolveUncachedForTest == null) init
 
         recent[videoId]
             ?.takeIf { MonotonicClock.nowMs() - it.at < URL_TTL_MS }
@@ -299,7 +300,6 @@ object StreamResolver {
         // real figure is ever known.
         NerdStats.onStreamPicked(videoId, stream.kbps)
         stream.loudnessDb?.let { loudness[videoId] = it }
-        remember(videoId, stream.url)
         return stream.url
     }
 
@@ -387,7 +387,13 @@ object StreamResolver {
      * hearing now that there is a session to send.
      */
     fun onSessionChanged() {
+        sessionEpoch.incrementAndGet()
         InnerTubeXResolver.onSessionChanged()
+        val pending = synchronized(inFlightLock) {
+            inFlight.values.toList().also { inFlight.clear() }
+        }
+        pending.forEach { it.cancel() }
+        recent.clear()
         unplayable.clear()
         UploadedTracks.clear()
     }
@@ -417,38 +423,51 @@ object StreamResolver {
      * previously filed against whatever happened to be playing while the walk
      * ran, which for read-ahead is the track before this one.
      */    private suspend fun coalescedResolve(videoId: String): Stream {
-        inFlight[videoId]?.let { return it.await() }
+        val epoch = sessionEpoch.get()
         // Started lazily so that losing the race below costs nothing: the walk
         // that gets discarded has not run a line, so cancelling it fires no
         // requests and leaves no half-finished deferred behind.
         val walk = resolverScope.async(TrackLog.about(videoId), start = CoroutineStart.LAZY) {
-            resolveUncached(videoId)
+            val resolved = resolveUncachedForTest?.invoke(videoId) ?: resolveUncached(videoId)
+            if (sessionEpoch.get() == epoch) {
+                remember(videoId, resolved.url)
+            }
+            resolved
         }
-        val running = inFlight.putIfAbsent(videoId, walk)
+        val running = synchronized(inFlightLock) {
+            inFlight[videoId] ?: run {
+                inFlight[videoId] = walk
+                null
+            }
+        }
         if (running != null) {
             walk.cancel()
             return running.await()
         }
         // Unregistered by the walk's own completion rather than by the awaiter,
         // which is the difference between coalescing and only appearing to.
-        //
-        // This used to be `try { deferred.await() } finally { inFlight.remove }`,
-        // and the finally is the bug: the walk is parented to [resolverScope]
-        // precisely so a caller giving up does not kill it, so a caller that
-        // gives up — which is every read-ahead resolve the queue moves past, and
-        // every [PlaybackService] resolve that hits its own timeout — took the
-        // still-running walk out of the map on its way out. The next caller then
-        // found nothing in flight and started a second full walk against the
-        // same videoId, which is exactly what the logs show: two overlapping
-        // resolves for one track, 4472ms and 4620ms, 2.8s of them concurrent,
-        // each paying for the other's round trips. The doc comment above
-        // promised one walk per videoId and the finally guaranteed the opposite.
-        walk.invokeOnCompletion { inFlight.remove(videoId, walk) }
+        walk.invokeOnCompletion {
+            synchronized(inFlightLock) {
+                if (inFlight[videoId] === walk) inFlight.remove(videoId)
+            }
+        }
         walk.start()
         return walk.await()
     }
 
+    private val inFlightLock = Any()
     private val inFlight = ConcurrentHashMap<String, Deferred<Stream>>()
+    private val sessionEpoch = AtomicLong(0L)
+
+    /** Test seam for deterministic in-flight cancellation & cache tests. */
+    @Volatile
+    internal var resolveUncachedForTest: (suspend (String) -> Stream)? = null
+
+    internal fun inFlightCountForTest(): Int = synchronized(inFlightLock) { inFlight.size }
+
+    internal fun hasRecentForTest(videoId: String): Boolean = recent.containsKey(videoId)
+
+    internal fun putRecentForTest(videoId: String, url: String) = remember(videoId, url)
 
     private val resolverScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -643,7 +662,7 @@ object StreamResolver {
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            TrackLog.w(TAG, "InnerTubeX failed for $videoId: ${e.javaClass.simpleName}: ${e.message}")
+            TrackLog.w(TAG, "InnerTubeX failed for $videoId: ${e.javaClass.simpleName}: ${e.message}${whyRefused(e)}")
             return null
         } ?: return null
         // Interruptible, so a hedged ask that lost the race stops reading.
@@ -1510,5 +1529,18 @@ object StreamResolver {
             if (recent.size >= MAX_REMEMBERED) recent.clear()
         }
         recent[videoId] = Resolved(url, MonotonicClock.nowMs())
+    }
+
+    /**
+     * Diagnostic summary of per-client refusals when InnerTubeX exhausts its catalog.
+     * Excludes raw URLs or credentials; logs only reason, retry flag, and client outcomes.
+     */
+    internal fun whyRefused(e: Exception): String {
+        val refused = e as? com.metrolist.innertubex.extraction.StreamResolveException ?: return ""
+        val attempts = refused.diagnostics?.attempts.orEmpty()
+            .joinToString("; ") { "${it.clientName}/${it.profileId}: ${it.outcome}" }
+        return " [reason=${refused.reason}" +
+            (if (refused.diagnostics?.usedAuthenticatedWatchPage == true) ", signed-in retry" else "") +
+            (if (attempts.isEmpty()) "" else ", attempts: $attempts") + "]"
     }
 }

@@ -1196,7 +1196,18 @@ object Downloads {
             // being written. Corrected here rather than left to disagree with
             // the notification and with the Downloads page afterwards.
             DownloadSession.retitle(id, plan.track)
-            transfer(context, song, plan)
+            executeWithYouTubeFallback(
+                plan = plan,
+                canFallbackToYouTube = SourceRegistry.parseTrackKey(id) == null,
+                onSourceFailed = { sourceId ->
+                    SourceResolver.notePlaybackFailed(TrackMatcher.targetOf(plan.track), sourceId)
+                },
+                runTransfer = { activePlan -> transfer(context, song, activePlan) },
+                resolveYouTubeRoute = {
+                    Log.w(TAG, "source download failed for $id; falling back to YouTube")
+                    youtubeRoute(plan.track, AppSettings.downloadQuality.value)
+                },
+            )
         } catch (e: CancellationException) {
             clear(id)
             throw e
@@ -1478,8 +1489,37 @@ object Downloads {
         val downloadFormat: String? = null,
         val taggable: Boolean = true,
         val offlineHls: Manifest? = null,
+        /** True when served by a configured external/lossless source so YouTube remains as fallback. */
+        val fromSource: Boolean = false,
+        /** Config ID of the external/lossless source that produced this route, if known. */
+        val sourceConfigId: String? = null,
         val write: suspend (OutputStream, (written: Long, total: Long) -> Unit) -> Unit,
     )
+
+    /**
+     * Runs [runTransfer] for [plan]; if an external/lossless source download still fails
+     * after retries, records the broken source and automatically falls back to YouTube audio.
+     * [CancellationException] is always rethrown immediately without fallback.
+     */
+    internal suspend fun executeWithYouTubeFallback(
+        plan: Prepared,
+        canFallbackToYouTube: Boolean,
+        onSourceFailed: (String) -> Unit,
+        runTransfer: suspend (Prepared) -> Unit,
+        resolveYouTubeRoute: suspend () -> Route,
+    ) {
+        try {
+            runTransfer(plan)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            val failedRoute = plan.route
+            if (failedRoute?.fromSource != true || !canFallbackToYouTube) throw e
+            failedRoute.sourceConfigId?.let(onSourceFailed)
+            val youtube = resolveYouTubeRoute()
+            runTransfer(Prepared(plan.videoId, plan.track, youtube, alreadyAt = null))
+        }
+    }
 
     /**
      * A stream that arrived as an index rather than as audio, and which of the
@@ -1525,6 +1565,11 @@ object Downloads {
             val name = SourceRegistry.config(row.first)?.displayName ?: "its source"
             error("Couldn't download this song from $name — check that it's still connected")
         }
+        return youtubeRoute(track, quality)
+    }
+
+    /** YouTube's own audio route, used directly or as automatic fallback when a source fails. */
+    private suspend fun youtubeRoute(track: Song, quality: DownloadQuality): Route {
         // MediaStore.Audio refuses audio/webm on affected Android versions.
         // Keep Opus for app-private downloads, but pin exported downloads to
         // AAC-in-MP4 for both the initial resolve and any mid-transfer retry.
@@ -1560,6 +1605,8 @@ object Downloads {
                 mimeType = probe.container.mimeType,
                 describe = stream.format.summary,
                 downloadFormat = stream.format.downloadBadge(),
+                fromSource = true,
+                sourceConfigId = stream.sourceConfigId,
                 write = { sink, onProgress ->
                     Downloader.fetchDirect(stream.url, stream.headers, sink, onProgress)
                 },
@@ -1580,6 +1627,8 @@ object Downloads {
                         mimeType = assembled.mimeType,
                         describe = "${stream.format.summary} (assembled from ${if (dash) "DASH" else "HLS"})",
                         downloadFormat = stream.format.downloadBadge(),
+                        fromSource = true,
+                        sourceConfigId = stream.sourceConfigId,
                         write = { sink, onProgress ->
                             ManifestFile.write(
                                 context.cacheDir, stream.url, stream.headers, dash,
@@ -1602,6 +1651,8 @@ object Downloads {
                         describe = stream.format.summary,
                         downloadFormat = offlinePackageBadge(dash),
                         offlineHls = Manifest(stream.url, stream.headers, dash = dash),
+                        fromSource = true,
+                        sourceConfigId = stream.sourceConfigId,
                         write = { sink, onProgress ->
                             Downloader.fetchDirect(stream.url, stream.headers, sink, onProgress)
                         },

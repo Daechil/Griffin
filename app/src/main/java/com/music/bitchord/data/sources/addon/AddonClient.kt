@@ -6,6 +6,7 @@ import com.music.bitchord.data.runCatchingCancellable
 import com.music.bitchord.data.settings.AppSettings
 import com.music.bitchord.data.sources.DeviceCodecs
 import com.music.bitchord.data.sources.module.SharedCalls
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -13,9 +14,14 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
 import java.util.concurrent.TimeUnit
 
 /**
@@ -41,6 +47,7 @@ class AddonClient(
     rawBaseUrl: String,
     private val pickedQuality: String? = null,
     userAgent: String = "",
+    apiKey: String = "",
 ) {
 
     /** Where this addon lives, with `/manifest.json` and trailing slashes off. */
@@ -48,6 +55,18 @@ class AddonClient(
 
     /** What every request to this addon says it is — see [SourceConfig.userAgent]. */
     val userAgent: String = agentOrDefault(userAgent)
+
+    /** Personal API key for keyed addons (e.g. Muzo); never hardcoded or defaulted. */
+    val apiKey: String = apiKey.trim()
+
+    /** True when this client authenticates with a user-supplied personal API key. */
+    val isKeyed: Boolean get() = apiKey.isNotBlank()
+
+    /** Clock seam for deterministic cooldown unit tests. */
+    internal var clockMs: () -> Long = System::currentTimeMillis
+
+    /** Current cooldown deadline (epoch millis), exposed for diagnostics/tests. */
+    internal val cooldownUntilMs: Long get() = quietUntilMs
 
     /** Whether [url] is on this addon's own server rather than somewhere it hands off to. */
     fun ownsHost(url: String): Boolean {
@@ -149,6 +168,158 @@ class AddonClient(
         fetch<AddonSearchResponse>(endpoint(listOf("search"), mapOf("q" to PROBE_QUERY)))
             .map { it.tracks.size }
 
+    // ── Keyed (Muzo) ──────────────────────────────────────────────────────
+
+    /**
+     * Checks whether the personal API key is accepted using Muzo's quota-free account
+     * endpoint (`/api/v1/user/me`) so health checks never burn daily lookup quota.
+     * Enforces HTTPS and refuses redirects so the API key can never leak to another host.
+     */
+    suspend fun probeBase(): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatchingCancellable {
+            if (isKeyed && quietUntilMs > clockMs()) {
+                throw AddonUnavailable(QUOTA_SPENT, 429)
+            }
+            val base = baseUrl.toHttpUrlOrNull() ?: throw AddonException("That is not a usable address")
+            val portPart = if (base.port == defaultPort(base.scheme)) "" else ":${base.port}"
+            val probeUrl = "${base.scheme}://${base.host}$portPart$KEYED_ACCOUNT_PATH"
+            if (isKeyed && !isAllowedHttpsUrl(probeUrl)) {
+                throw AddonException("Keyed addon requires HTTPS")
+            }
+            val request = Request.Builder()
+                .url(probeUrl)
+                .header("Accept", "application/json")
+                .header("User-Agent", userAgent)
+                .apply {
+                    if (isKeyed) {
+                        header("X-API-Key", apiKey)
+                        header("Authorization", "Bearer $apiKey")
+                    }
+                }
+                .build()
+            client.newCall(request).execute().use { response ->
+                val bodyText = runCatching { response.body.string() }.getOrDefault("")
+                when {
+                    response.code in 300..399 ->
+                        throw AddonException("Keyed addon redirect is not allowed (HTTP ${response.code})")
+                    response.code == 401 || response.code == 403 ->
+                        throw AddonException(
+                            "The addon refused its key (HTTP ${response.code}${serverSaid(bodyText)})",
+                        )
+                    response.code == 404 ->
+                        throw AddonException("This server has no account endpoint to check the key against")
+                    response.code == 429 -> {
+                        quietUntilMs = quotaResetMs(response.header("Retry-After"))
+                        throw AddonUnavailable(QUOTA_SPENT, 429)
+                    }
+                    response.code >= 500 ->
+                        throw AddonUnavailable("HTTP ${response.code}", response.code)
+                    !response.isSuccessful ->
+                        throw AddonException("HTTP ${response.code}${serverSaid(bodyText)}")
+                }
+            }
+        }
+    }
+
+    /**
+     * Reads the 42-byte FLAC `STREAMINFO` header (`Range: bytes=0-41`) from [url] to determine
+     * the real track duration (seconds) and total file size (from `Content-Range`, or null).
+     * Enforces HTTPS and never forwards API keys or follows redirects.
+     */
+    suspend fun flacInfo(url: String, headers: Map<String, String> = emptyMap()): Pair<Int, Long?>? =
+        withContext(Dispatchers.IO) {
+            if (!isAllowedHttpsUrl(url)) return@withContext null
+            try {
+                val request = Request.Builder()
+                    .url(url)
+                    .apply {
+                        headers.forEach { (name, value) ->
+                            if (!name.equals("X-API-Key", ignoreCase = true) &&
+                                !name.equals("Authorization", ignoreCase = true)
+                            ) {
+                                header(name, value)
+                            }
+                        }
+                    }
+                    .header("Range", "bytes=0-41")
+                    .build()
+                probeClient.newCall(request).execute().use { response ->
+                    if (response.code !in 200..299) return@withContext null
+                    val source = response.body.source()
+                    source.request(FLAC_HEADER_BYTES.toLong())
+                    val head = source.buffer.readByteArray(
+                        minOf(source.buffer.size, FLAC_HEADER_BYTES.toLong()),
+                    )
+                    val seconds = parseFlacDurationSeconds(head) ?: return@withContext null
+                    val total = if (response.code == 206) {
+                        response.header("Content-Range")?.substringAfterLast('/')?.trim()?.toLongOrNull()
+                    } else {
+                        response.header("Content-Length")?.trim()?.toLongOrNull()
+                    }?.takeIf { it > 0 }
+                    seconds to total
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
+        }
+
+    /** Tries CDN [urls] in order and returns the first URL that serves a valid FLAC header. */
+    suspend fun firstFlac(
+        urls: List<String>,
+        headers: Map<String, String> = emptyMap(),
+    ): Pair<String, Pair<Int, Long?>>? {
+        for (url in urls) {
+            flacInfo(url, headers)?.let { return url to it }
+        }
+        return null
+    }
+
+    /** Masks [apiKey] and bearer tokens and strips control characters from any diagnostic text. */
+    internal fun maskSecret(raw: String): String {
+        var text = raw
+        if (apiKey.isNotBlank()) {
+            text = text.replace(apiKey, "***")
+        }
+        text = text.replace(BEARER_TOKEN_REGEX, "Bearer ***")
+        return text
+            .map { ch -> if (ch == '\r' || ch == '\n' || ch == '\t') ' ' else ch }
+            .filterNot { it.isISOControl() }
+            .joinToString("")
+            .replace(MULTI_SPACE_REGEX, " ")
+            .trim()
+    }
+
+    /** Extracts a masked, bounded `: <error>` suffix from a JSON refusal body. */
+    internal fun serverSaid(body: String): String {
+        val raw = runCatching {
+            val obj = json.parseToJsonElement(body).jsonObject
+            obj["error"]?.jsonPrimitive?.contentOrNull
+                ?: obj["message"]?.jsonPrimitive?.contentOrNull
+        }.getOrNull() ?: return ""
+        val sanitized = maskSecret(raw).take(SERVER_SAID_MAX_LEN)
+        return if (sanitized.isBlank()) "" else ": $sanitized"
+    }
+
+    /**
+     * Parses a keyed addon's HTTP 429 cooldown deadline: numeric `Retry-After` seconds,
+     * RFC-1123 HTTP-date `Retry-After`, or the next `00:00 UTC` daily quota reset.
+     */
+    internal fun quotaResetMs(header: String?): Long {
+        val now = clockMs()
+        val trimmed = header?.trim().orEmpty()
+        if (trimmed.isNotEmpty()) {
+            trimmed.toDoubleOrNull()?.takeIf { it > 0.0 }?.let { secs ->
+                return now + (secs * 1000.0).toLong()
+            }
+            runCatching {
+                ZonedDateTime.parse(trimmed, DateTimeFormatter.RFC_1123_DATE_TIME).toInstant().toEpochMilli()
+            }.getOrNull()?.takeIf { it > now }?.let { return it }
+        }
+        return (now / DAY_MS + 1) * DAY_MS
+    }
+
     // ── Search ────────────────────────────────────────────────────────────
 
     /**
@@ -203,6 +374,14 @@ class AddonClient(
      * Atmos sibling of the very row that was chosen over it.
      */
     suspend fun stream(trackId: String, tier: String, stereoOnly: Boolean = false): Result<AddonStream> {
+        if (isKeyed) {
+            return streams.get(
+                key = keyOf(trackId),
+                describe = { "▶ keyed(${redact(baseUrl)}) id=$trackId" },
+            ) {
+                fetch<AddonStream>(endpoint(emptyList(), mapOf("id" to trackId)))
+            }
+        }
         val params = settingsFor(tier, stereoOnly)
         return streams.get(
             key = keyOf(trackId, params.toString()),
@@ -363,7 +542,8 @@ class AddonClient(
                 // A miss is not worth a line. Everything else is: this is the
                 // only place that knows why an addon didn't answer.
                 if (failure !is AddonNotFound) {
-                    TrackLog.w(TAG, "  ✗ addon call failed ${redact(url)}: ${failure.message}")
+                    val safeMsg = maskSecret(failure.message.orEmpty()).take(200)
+                    TrackLog.w(TAG, "  ✗ addon call failed ${redact(url)}: $safeMsg")
                 }
             }
 
@@ -396,18 +576,33 @@ class AddonClient(
         var authAllowed = true
         var rejectedToken: String? = null
         while (true) {
-            (quietUntilMs - System.currentTimeMillis()).takeIf { it > 0 }?.let { delay(it) }
+            if (isKeyed && !isAllowedHttpsUrl(currentUrl)) {
+                throw AddonException("Keyed addon requires HTTPS")
+            }
+            (quietUntilMs - clockMs()).takeIf { it > 0 }?.let { waitMs ->
+                if (isKeyed) throw AddonUnavailable(QUOTA_SPENT, 429)
+                delay(waitMs)
+            }
 
-            val auth = if (authRequired && authAllowed) authHeaders(currentUrl, rejectedToken) else emptyMap()
+            val auth = if (!isKeyed && authRequired && authAllowed) authHeaders(currentUrl, rejectedToken) else emptyMap()
             val request = Request.Builder().url(currentUrl)
                 .header("Accept", "application/json")
                 .header("User-Agent", userAgent)
-                .apply { auth.forEach { (name, value) -> header(name, value) } }
+                .apply {
+                    if (isKeyed) {
+                        header("X-API-Key", apiKey)
+                        header("Authorization", "Bearer $apiKey")
+                    }
+                    auth.forEach { (name, value) -> header(name, value) }
+                }
                 .build()
 
             var redirect: String? = null
             val wait = client.newCall(request).execute().use { response ->
                 if (response.code in 300..399) {
+                    if (isKeyed) {
+                        throw AddonException("Keyed addon redirect is not allowed (HTTP ${response.code})")
+                    }
                     // Followed by hand because OkHttp strips only Authorization;
                     // the addon's token and proof are custom headers and would
                     // otherwise be replayed to whatever host a redirect names.
@@ -416,9 +611,13 @@ class AddonClient(
                         ?: throw AddonException("Addon redirect without a usable Location")
                     RETRY_NOW
                 } else {
-                    val authChallenge = response.takeIf { it.code == 401 }
-                        ?.header("WWW-Authenticate")
-                        ?.takeIf { it.trimStart().startsWith("BitChord", ignoreCase = true) }
+                    val authChallenge = if (!isKeyed) {
+                        response.takeIf { it.code == 401 }
+                            ?.header("WWW-Authenticate")
+                            ?.takeIf { it.trimStart().startsWith("BitChord", ignoreCase = true) }
+                    } else {
+                        null
+                    }
                     when {
                         response.isSuccessful ->
                             return@withContext response.body.string().takeIf { it.isNotBlank() }
@@ -438,9 +637,30 @@ class AddonClient(
                             RETRY_NOW
                         }
                         response.code == 404 -> throw AddonNotFound()
-                        response.code >= 500 -> throw AddonUnavailable("HTTP ${response.code}")
-                        response.code != 429 -> throw AddonException("HTTP ${response.code}")
-                        attempt >= MAX_RETRIES -> throw AddonUnavailable("This addon is rate limiting BitChord")
+                        response.code >= 500 -> throw AddonUnavailable("HTTP ${response.code}", response.code)
+                        isKeyed && (response.code == 401 || response.code == 403) -> {
+                            val bodyText = runCatching { response.body.string() }.getOrDefault("")
+                            throw AddonException(
+                                "The addon refused its key (HTTP ${response.code}${serverSaid(bodyText)})",
+                            )
+                        }
+                        response.code != 429 -> {
+                            val suffix = if (isKeyed) {
+                                serverSaid(runCatching { response.body.string() }.getOrDefault(""))
+                            } else {
+                                ""
+                            }
+                            throw AddonException("HTTP ${response.code}$suffix")
+                        }
+                        isKeyed -> {
+                            quietUntilMs = quotaResetMs(response.header("Retry-After"))
+                            TrackLog.w(
+                                TAG,
+                                "  ⏳ keyed addon's daily quota is spent; quiet for ${quietUntilMs - clockMs()}ms",
+                            )
+                            throw AddonUnavailable(QUOTA_SPENT, 429)
+                        }
+                        attempt >= MAX_RETRIES -> throw AddonUnavailable("This addon is rate limiting Griffin", 429)
                         else -> retryAfterMs(response.header("Retry-After"), attempt)
                     }
                 }
@@ -453,7 +673,7 @@ class AddonClient(
                 continue
             }
             if (wait == RETRY_NOW) continue
-            quietUntilMs = System.currentTimeMillis() + wait
+            quietUntilMs = clockMs() + wait
             attempt++
         }
         @Suppress("UNREACHABLE_CODE")
@@ -615,6 +835,51 @@ class AddonClient(
 
         private const val MAX_RETRIES = 2
         private const val MAX_REDIRECTS = 3
+        private const val KEYED_ACCOUNT_PATH = "/api/v1/user/me"
+        private const val FLAC_HEADER_BYTES = 42
+        private const val PROBE_TIMEOUT_MS = 5_000L
+        private const val DAY_MS = 86_400_000L
+        private const val SERVER_SAID_MAX_LEN = 120
+        internal const val QUOTA_SPENT = "Daily quota used up"
+        private val BEARER_TOKEN_REGEX = Regex("""(?i)\bBearer\s+\S+""")
+        private val MULTI_SPACE_REGEX = Regex("""\s+""")
+
+        /** Test-only toggle for MockWebServer on loopback. Production strictly requires HTTPS. */
+        @Volatile
+        internal var allowLoopbackHttpForTest: Boolean = false
+
+        internal fun isAllowedHttpsUrl(url: String): Boolean {
+            val parsed = url.toHttpUrlOrNull() ?: return false
+            if (parsed.isHttps) return true
+            if (!allowLoopbackHttpForTest) return false
+            return parsed.host == "127.0.0.1" || parsed.host == "localhost" || parsed.host == "::1"
+        }
+
+        private fun defaultPort(scheme: String): Int = if (scheme.equals("https", ignoreCase = true)) 443 else 80
+
+        /** Parses FLAC duration in seconds from the 42-byte `fLaC` + `STREAMINFO` prefix. */
+        internal fun parseFlacDurationSeconds(head: ByteArray): Int? {
+            if (head.size < FLAC_HEADER_BYTES) return null
+            if (head[0] != 'f'.code.toByte() || head[1] != 'L'.code.toByte() ||
+                head[2] != 'a'.code.toByte() || head[3] != 'C'.code.toByte()
+            ) {
+                return null
+            }
+            val blockType = head[4].toInt() and 0x7F
+            val blockLength = ((head[5].toInt() and 0xFF) shl 16) or
+                ((head[6].toInt() and 0xFF) shl 8) or
+                (head[7].toInt() and 0xFF)
+            if (blockType != 0 || blockLength != 34) return null
+            val b = { i: Int -> head[8 + i].toLong() and 0xFF }
+            val rate = (b(10) shl 12) or (b(11) shl 4) or (b(12) shr 4)
+            val samples = ((b(13) and 0xF) shl 32) or
+                (b(14) shl 24) or
+                (b(15) shl 16) or
+                (b(16) shl 8) or
+                b(17)
+            if (rate <= 0 || samples <= 0) return null
+            return (samples / rate).toInt().takeIf { it > 0 }
+        }
 
         /** [body]'s "send again now": an auth handshake, not back-pressure. */
         private const val RETRY_NOW = -1L
@@ -671,6 +936,16 @@ class AddonClient(
                 .callTimeout(45, TimeUnit.SECONDS)
                 .build()
         }
+
+        /** Short-timeout transport for 42-byte FLAC header probes; never follows redirects or sends WebDAV creds. */
+        internal val probeClient: OkHttpClient by lazy {
+            Http.transportClient.newBuilder()
+                .followRedirects(false)
+                .followSslRedirects(false)
+                .readTimeout(PROBE_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                .callTimeout(PROBE_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                .build()
+        }
     }
 }
 
@@ -702,7 +977,7 @@ class AddonException(message: String) : Exception(message)
  * the whole distinction
  * [SourceHealth][com.music.bitchord.data.sources.SourceHealth] draws.
  */
-class AddonUnavailable(message: String) : Exception(message)
+class AddonUnavailable(message: String, val statusCode: Int? = null) : Exception(message)
 
 /** The addon answered, and does not have what was asked for. A miss, not a fault. */
 class AddonNotFound : Exception("Not held by this addon")

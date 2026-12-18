@@ -917,4 +917,21 @@ Adding: %4$s
     <string name="cast_no_devices">No Cast devices found</string>
     <string name="cast_retry">Search again</string>
     <string name="cast_system_picker">Cast device picker</string>
+    <string name="addon_api_key">API key</string>
+    <string name="muzo_api_key_description">Enter your personal Muzo API key. It is stored encrypted on this device and sent only to data.kouzu.in over HTTPS.</string>
+    <string name="pipeline_upgrade">Upgrade</string>
+    <string name="pipeline_upgrade_not_used">Not used: %1$s</string>
+    <string name="lossless_miss_too_long">Skipped (&gt;15 min track)</string>
+    <string name="lossless_miss_rate_limited">%1$s rate limited (HTTP 429)</string>
+    <string name="lossless_miss_rate_limited_generic">Rate limited (HTTP 429)</string>
+    <string name="lossless_miss_duration_mismatch">%1$s copy is %2$s, track is %3$s (duration mismatch)</string>
+    <string name="lossless_miss_duration_mismatch_generic">Duration mismatch</string>
+    <string name="lossless_miss_not_found">No matching lossless copy found</string>
+    <string name="lossless_miss_source_error">%1$s source error</string>
+    <string name="lossless_miss_source_error_generic">Source error</string>
+    <string name="lossless_miss_source_skipped">%1$s skipped after playback failure</string>
+    <string name="lossless_miss_source_skipped_generic">Skipped after playback failure</string>
+    <string name="lossless_miss_stream_refused">%1$s stream refused</string>
+    <string name="lossless_miss_fake_lossless">%1$s fake lossless rejected</string>
+    <string name="lossless_miss_timeout">%1$s did not buffer in time</string>
 </resources>

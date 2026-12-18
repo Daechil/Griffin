@@ -25,6 +25,7 @@ import com.music.bitchord.playback.audio.LosslessOutput
 import kotlinx.coroutines.flow.MutableStateFlow
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.Transient
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonArray
@@ -89,6 +90,13 @@ data class SourceConfig(
      * the manifest is next read.
      */
     val bitchordAuth: Boolean? = null,
+    /**
+     * Personal API key for keyed addons (e.g. Muzo). Marked [Transient] so it is NEVER
+     * serialized into `bitchord_sources` (which has a plaintext fallback); persisted only
+     * in the encrypted-only store via [EncryptedPrefs.openSecure].
+     */
+    @Transient
+    val apiKey: String = "",
 ) {
     /** The entry of [qualityOptions] in force: the pick while the addon still lists it, else its first. */
     val activeQuality: AddonQualityOption?
@@ -125,7 +133,16 @@ data class SourceConfig(
 
     /** Whether this has enough filled in to be worth contacting at all. */
     val isComplete: Boolean
-        get() = !kind.needsServer || baseUrl.isNotBlank()
+        get() = when {
+            !kind.needsServer -> true
+            baseUrl.isBlank() -> false
+            kind == SourceKind.ADDON && SourceRegistry.isMuzo(baseUrl) -> apiKey.isNotBlank()
+            else -> true
+        }
+
+    override fun toString(): String =
+        "SourceConfig(id=$id, kind=$kind, label=$label, baseUrl=${AddonClient.redact(baseUrl)}, " +
+            "enabled=$enabled, apiKey=${if (apiKey.isBlank()) "" else "***"})"
 }
 
 /**
@@ -143,6 +160,13 @@ object SourceRegistry {
     private const val TAG = "BitChord"
 
     private lateinit var prefs: SharedPreferences
+
+    /**
+     * Encrypted-only store provider for addon API keys (no plaintext fallback).
+     * Initialized in [init] via [EncryptedPrefs.openSecure]; injectable in unit tests.
+     */
+    @Volatile
+    internal var secureKeyStoreProvider: (() -> SharedPreferences?)? = null
 
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
@@ -163,14 +187,24 @@ object SourceRegistry {
     private var instances: Map<String, MusicSource> = emptyMap()
 
     fun init(context: Context) {
+        val appContext = context.applicationContext
         // Same repair and degradation as AuthStore; see EncryptedPrefs.
-        val opened = EncryptedPrefs.open(context, "bitchord_sources", "bitchord_sources_plain")
+        val opened = EncryptedPrefs.open(appContext, "bitchord_sources", "bitchord_sources_plain")
+        val keyStoreProvider: () -> SharedPreferences? = {
+            EncryptedPrefs.openSecure(appContext, ADDON_KEYS_PREFS)
+        }
         val evicted = synchronized(lock) {
             prefs = opened
+            secureKeyStoreProvider = keyStoreProvider
+            val keyStore = keyStoreProvider()
             val stored = opened.getString(KEY_SOURCES, null)?.let(::decodeStored) ?: emptyList()
-            val after = sourcesForInit(stored)
+            val hydrated = stored.map { config ->
+                val storedKey = keyStore?.getString(apiKeyPrefKey(config.id), null)?.trim().orEmpty()
+                if (storedKey.isNotEmpty()) config.copy(apiKey = storedKey) else config
+            }
+            val after = sourcesForInit(hydrated)
             val dropped = publishLocked(after, persist = false)
-            if (after != stored) {
+            if (after != hydrated) {
                 opened.edit()
                     .putString(KEY_SOURCES, json.encodeToString(ListSerializer(SourceConfig.serializer()), after))
                     .apply()
@@ -398,19 +432,58 @@ object SourceRegistry {
 
     // ── Editing ─────────────────────────────────────────────────────────
 
+    /**
+     * Adds a configured source. A newly added keyed addon (e.g. Muzo) is placed at the top
+     * of the priority list; subsequent manual reorders or toggles are preserved.
+     * Fails closed with [AddonException] if [config.apiKey] is non-blank and encrypted
+     * key storage is unavailable.
+     */
     fun add(config: SourceConfig) {
         val tidied = config.tidied()
-        val evicted = synchronized(lock) { publishLocked(configs.value + tidied) }
+        val evicted = synchronized(lock) {
+            persistApiKeyLocked(tidied.id, tidied.apiKey)
+            val next = if (tidied.apiKey.isNotBlank() || isMuzo(tidied.baseUrl)) {
+                listOf(tidied) + configs.value
+            } else {
+                configs.value + tidied
+            }
+            publishLocked(next)
+        }
         evicted.forEach { it.release() }
     }
 
     fun update(config: SourceConfig) {
         val tidied = config.tidied()
         val evicted = synchronized(lock) {
+            persistApiKeyLocked(tidied.id, tidied.apiKey)
             publishLocked(configs.value.map { if (it.id == tidied.id) tidied else it })
         }
         evicted.forEach { it.release() }
+        SourceResolver.clearPlaybackFailuresFor(tidied.id)
     }
+
+    /**
+     * Stores or removes [apiKey] in the encrypted-only store (`EncryptedPrefs.openSecure`).
+     * Never falls back to plaintext SharedPreferences: if a non-blank key cannot be stored
+     * securely, fails closed by throwing [AddonException].
+     */
+    private fun persistApiKeyLocked(configId: String, apiKey: String) {
+        val provider = secureKeyStoreProvider ?: return
+        val store = provider()
+        if (apiKey.isBlank()) {
+            store?.edit()?.remove(apiKeyPrefKey(configId))?.commit()
+            return
+        }
+        if (store == null) {
+            throw AddonException(SECURE_STORAGE_UNAVAILABLE)
+        }
+        val committed = store.edit().putString(apiKeyPrefKey(configId), apiKey).commit()
+        if (!committed) {
+            throw AddonException(SECURE_STORAGE_UNAVAILABLE)
+        }
+    }
+
+    private fun apiKeyPrefKey(configId: String): String = "addon_api_key_$configId"
 
     /**
      * The config as it should be stored, rather than as it was typed.
@@ -425,8 +498,10 @@ object SourceRegistry {
      */
     private fun SourceConfig.tidied(): SourceConfig =
         if (kind == SourceKind.ADDON) {
+            val normalizedUrl = if (isMuzo(baseUrl)) MUZO_ENDPOINT else AddonClient.normalizeBase(baseUrl)
             copy(
-                baseUrl = AddonClient.normalizeBase(baseUrl),
+                baseUrl = normalizedUrl,
+                apiKey = apiKey.trim(),
                 proxy = proxy.normalized(),
             )
         } else {
@@ -438,9 +513,11 @@ object SourceRegistry {
             val current = configs.value
             val target = current.firstOrNull { it.id == configId } ?: return
             if (target.kind in BUILT_IN_KINDS) return
+            persistApiKeyLocked(configId, "")
             publishLocked(current.filterNot { it.id == configId })
         }
         evicted.forEach { it.release() }
+        SourceResolver.clearPlaybackFailuresFor(configId)
     }
 
     /**
@@ -556,7 +633,28 @@ object SourceRegistry {
         url: String,
         existing: SourceConfig? = null,
         userAgent: String = existing?.userAgent.orEmpty(),
+        apiKey: String = existing?.apiKey.orEmpty(),
     ): Result<SourceConfig> {
+        if (isMuzo(url)) {
+            val key = apiKey.trim()
+            if (key.isEmpty()) return Result.failure(AddonException("Muzo needs an API key"))
+            val wasMuzo = existing != null && isMuzo(existing.baseUrl)
+            val fresh = SourceConfig(kind = SourceKind.ADDON)
+            return Result.success(
+                (existing ?: fresh).copy(
+                    kind = SourceKind.ADDON,
+                    baseUrl = MUZO_ENDPOINT,
+                    label = existing?.label?.ifBlank { null }?.takeIf { wasMuzo } ?: MUZO_LABEL,
+                    allowDownloads = if (wasMuzo) existing.allowDownloads else fresh.allowDownloads,
+                    checkValidLossless = if (wasMuzo) existing.checkValidLossless else fresh.checkValidLossless,
+                    qualityOptions = emptyList(),
+                    pickedQuality = null,
+                    bitchordAuth = null,
+                    userAgent = userAgent.trim(),
+                    apiKey = key,
+                ),
+            )
+        }
         val detected = SourceFormats.identify(url, userAgent).getOrElse { return Result.failure(it) }
         return when (detected) {
             is DetectedFormat.Addon -> Result.success(
@@ -569,6 +667,7 @@ object SourceRegistry {
                     qualityOptions = detected.manifest.qualityOptions,
                     bitchordAuth = detected.manifest.requiresBitChordAuth,
                     userAgent = userAgent.trim(),
+                    apiKey = "",
                     // The address may now name a different addon, whose list
                     // this pick was never on.
                     pickedQuality = existing?.pickedQuality?.takeIf { picked ->
@@ -585,6 +684,7 @@ object SourceRegistry {
                     label = existing?.label.orEmpty(),
                     qualityOptions = emptyList(),
                     pickedQuality = null,
+                    apiKey = "",
                 ),
             )
             is DetectedFormat.Unsupported -> Result.failure(AddonException(detected.reason))
@@ -698,6 +798,28 @@ object SourceRegistry {
             .toString()
 
     private val BUILT_IN_KINDS = listOf(SourceKind.TIDAL, SourceKind.QOBUZ, SourceKind.YOUTUBE)
+
+    /**
+     * Whether [url] addresses Muzo (`data.kouzu.in`), accepting bare hostnames, `http://`,
+     * trailing slashes, or subpaths so the editor switches to personal API key input automatically.
+     */
+    fun isMuzo(url: String): Boolean {
+        val trimmed = AddonUrlCodec.resolve(url).trim()
+        if (trimmed.isEmpty()) return false
+        val candidate = if ("://" in trimmed) trimmed else "https://$trimmed"
+        val parsed = candidate.toHttpUrlOrNull() ?: return false
+        return parsed.host.equals(MUZO_HOST, ignoreCase = true)
+    }
+
+    /** Normalizes any Muzo URL form to the canonical HTTPS lossless stream endpoint. */
+    fun normalizeMuzoUrl(url: String): String? = if (isMuzo(url)) MUZO_ENDPOINT else null
+
+    internal const val MUZO_HOST = "data.kouzu.in"
+    internal const val MUZO_ENDPOINT = "https://$MUZO_HOST/api/v1/stream/lossless"
+    internal const val MUZO_LABEL = "Muzo"
+    internal const val ADDON_KEYS_PREFS = "bitchord_addon_keys_secure"
+    private const val SECURE_STORAGE_UNAVAILABLE =
+        "Encrypted storage is unavailable on this device; cannot save the API key"
 
     private const val KEY_SOURCES = "sources"
     private const val PREFIX = "src:"

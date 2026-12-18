@@ -64,7 +64,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.music.bitchord.R
+import com.music.bitchord.data.LosslessMissReason
 import com.music.bitchord.data.NerdStats
+import com.music.bitchord.data.UpgradeMiss
 import com.music.bitchord.data.settings.AppSettings
 import com.music.bitchord.playback.AudioOutputStatus
 import com.music.bitchord.playback.AudioRouting
@@ -182,6 +184,7 @@ fun AudioPipelineDialog(
     isPlaying: Boolean = false,
 ) {
     val nerdStats by NerdStats.current.collectAsStateWithLifecycle()
+    val upgradeMisses by NerdStats.upgradeMisses.collectAsStateWithLifecycle()
     val outputStatus by AudioOutputStatus.current.collectAsStateWithLifecycle()
     // Read from the lossless gate's own tracker, which follows every codec
     // update; the output status is only refreshed when playback reroutes.
@@ -326,6 +329,14 @@ fun AudioPipelineDialog(
                 PipelineRow(stringResource(R.string.pipeline_bitrate), bitrate)
                 PipelineRow(stringResource(R.string.pipeline_pcm_data_rate), pcmDataRate)
                 PipelineRow(stringResource(R.string.pipeline_channels), channels)
+                if (nerdStats?.isLossless != true) {
+                    nerdStats?.mediaId?.let { upgradeMisses[it] }?.let { miss ->
+                        PipelineRow(
+                            stringResource(R.string.pipeline_upgrade),
+                            stringResource(R.string.pipeline_upgrade_not_used, miss.localizedPipelineSummary()),
+                        )
+                    }
+                }
             }
 
             // 2. Decoder Stage
@@ -1024,6 +1035,46 @@ private fun PipelineNote(text: String) {
 /** 44100 -> "44.1 kHz", 2822400 -> "2.8224 MHz". */
 private fun rateText(hz: Int): String =
     NerdStats.megahertzLabel(hz) ?: "${"%.1f".format(Locale.ROOT, hz / 1000f).removeSuffix(".0")} kHz"
+
+@Composable
+private fun UpgradeMiss.localizedPipelineSummary(): String {
+    val src = sourceName
+    return when (reason) {
+        LosslessMissReason.DURATION_TOO_LONG -> stringResource(R.string.lossless_miss_too_long)
+        LosslessMissReason.RATE_LIMITED -> if (src != null) {
+            stringResource(R.string.lossless_miss_rate_limited, src)
+        } else {
+            stringResource(R.string.lossless_miss_rate_limited_generic)
+        }
+        LosslessMissReason.DURATION_MISMATCH -> if (copySec != null && trackSec != null) {
+            stringResource(
+                R.string.lossless_miss_duration_mismatch,
+                src ?: "Source",
+                NerdStats.clock(copySec!!),
+                NerdStats.clock(trackSec!!),
+            )
+        } else {
+            stringResource(R.string.lossless_miss_duration_mismatch_generic)
+        }
+        LosslessMissReason.NOT_FOUND -> stringResource(R.string.lossless_miss_not_found)
+        LosslessMissReason.SOURCE_ERROR -> if (src != null) {
+            stringResource(R.string.lossless_miss_source_error, src)
+        } else {
+            stringResource(R.string.lossless_miss_source_error_generic)
+        }
+        LosslessMissReason.SOURCE_SKIPPED -> if (src != null) {
+            stringResource(R.string.lossless_miss_source_skipped, src)
+        } else {
+            stringResource(R.string.lossless_miss_source_skipped_generic)
+        }
+        LosslessMissReason.STREAM_REFUSED ->
+            stringResource(R.string.lossless_miss_stream_refused, src ?: "Source")
+        LosslessMissReason.FAKE_LOSSLESS ->
+            stringResource(R.string.lossless_miss_fake_lossless, src ?: "Source")
+        LosslessMissReason.TIMEOUT ->
+            stringResource(R.string.lossless_miss_timeout, src ?: "Source")
+    }
+}
 
 internal fun formatUsbCapability(raw: String): String {
     var formatted = raw

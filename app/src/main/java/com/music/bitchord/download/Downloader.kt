@@ -7,6 +7,7 @@ import com.music.bitchord.data.innertube.PlayerClient
 import com.music.bitchord.data.innertube.StreamResolver
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -17,6 +18,8 @@ import okhttp3.Request
 import okhttp3.Response
 import java.io.IOException
 import java.io.OutputStream
+import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
 import kotlin.coroutines.coroutineContext
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -81,6 +84,7 @@ object Downloader {
 
         var position = 0L
         var reresolved = false
+        var transientRetries = 0
         val buffer = ByteArray(BUFFER_BYTES)
 
         while (position < total) {
@@ -116,8 +120,20 @@ object Downloader {
                 continue
             }
 
+            // Overloaded or briefly unavailable: retry the same range after a short backoff.
+            if (response.code in TRANSIENT_CODES && transientRetries < TRANSIENT_RETRIES) {
+                val code = response.code
+                val wait = retryDelayMs(response.header("Retry-After"), transientRetries + 1)
+                response.close()
+                transientRetries++
+                Log.w(TAG, "HTTP $code at $position for $videoId; retry $transientRetries in ${wait}ms")
+                delayMs(wait)
+                continue
+            }
+
             response.use {
                 if (it.code !in 200..299) error("Download failed (HTTP ${it.code})")
+                transientRetries = 0
                 val body = it.body
                 val source = body.byteStream()
                 var readForChunk = 0L
@@ -180,10 +196,32 @@ object Downloader {
             .apply { headers.forEach { (name, value) -> header(name, value) } }
             .build()
 
-        Http.transportClient.newCall(request).awaitResponse().use { response ->
-            if (response.code !in 200..299) error("Download failed (HTTP ${response.code})")
-            val body = response.body
-            val total = response.header("Content-Length")?.toLongOrNull()?.takeIf { it > 0 }
+        var response = Http.transportClient.newCall(request).awaitResponse()
+        var attempt = 0
+        try {
+            while (response.code in TRANSIENT_CODES && attempt < TRANSIENT_RETRIES) {
+                val code = response.code
+                val wait = retryDelayMs(response.header("Retry-After"), attempt + 1)
+                response.close()
+                attempt++
+                Log.w(TAG, "HTTP $code from source; retry $attempt in ${wait}ms")
+                coroutineContext.ensureActive()
+                delayMs(wait)
+                coroutineContext.ensureActive()
+                response = Http.transportClient.newCall(request).awaitResponse()
+            }
+        } catch (e: CancellationException) {
+            runCatching { response.close() }
+            throw e
+        } catch (e: Throwable) {
+            runCatching { response.close() }
+            throw e
+        }
+
+        response.use { res ->
+            if (res.code !in 200..299) error("Download failed (HTTP ${res.code})")
+            val body = res.body
+            val total = res.header("Content-Length")?.toLongOrNull()?.takeIf { it > 0 }
             val source = body.byteStream()
             val buffer = ByteArray(BUFFER_BYTES)
             var written = 0L
@@ -389,4 +427,33 @@ object Downloader {
     }
 
     private val REFUSAL_CODES = setOf(403, 404, 410)
+
+    /** Server busy or briefly down: worth retrying the same request after a short backoff. */
+    internal val TRANSIENT_CODES = setOf(429, 500, 502, 503, 504)
+    internal const val TRANSIENT_RETRIES = 2
+    internal const val TRANSIENT_BACKOFF_MS = 2_000L
+    internal const val MAX_RETRY_AFTER_MS = 10_000L
+
+    /** Delay & clock seams for fast deterministic unit tests. */
+    @Volatile
+    internal var delayMs: suspend (Long) -> Unit = { delay(it) }
+
+    @Volatile
+    internal var clockMs: () -> Long = System::currentTimeMillis
+
+    internal fun retryDelayMs(retryAfterHeader: String?, attempt: Int): Long {
+        val trimmed = retryAfterHeader?.trim().orEmpty()
+        if (trimmed.isNotEmpty()) {
+            trimmed.toDoubleOrNull()?.takeIf { it > 0.0 }?.let { secs ->
+                return (secs * 1000.0).toLong().coerceIn(500L, MAX_RETRY_AFTER_MS)
+            }
+            runCatching {
+                ZonedDateTime.parse(trimmed, DateTimeFormatter.RFC_1123_DATE_TIME).toInstant().toEpochMilli()
+            }.getOrNull()?.let { targetMs ->
+                val delta = targetMs - clockMs()
+                if (delta > 0L) return delta.coerceIn(500L, MAX_RETRY_AFTER_MS)
+            }
+        }
+        return (TRANSIENT_BACKOFF_MS * attempt).coerceAtMost(MAX_RETRY_AFTER_MS)
+    }
 }

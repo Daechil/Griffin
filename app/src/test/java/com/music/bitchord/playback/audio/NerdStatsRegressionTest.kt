@@ -10,8 +10,10 @@
 
 package com.music.bitchord.playback.audio
 
+import com.music.bitchord.data.LosslessMissReason
 import com.music.bitchord.data.NerdStats
 import com.music.bitchord.data.TelemetryProvenance
+import com.music.bitchord.data.UpgradeMiss
 import com.music.bitchord.data.sources.StreamFormat
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -173,5 +175,51 @@ class NerdStatsRegressionTest {
             assertTrue(s.isLossless)
             assertEquals("$rate Hz", rate > 48_000, s.isHiRes)
         }
+    }
+
+    // ── Lossless miss reasons & secret sanitization ──────────────────────────
+
+    @Test
+    fun upgradeMissReasons_areRecordedClearedAndSanitized() {
+        NerdStats.noteDurationTooLong("vid_long", 901)
+        assertEquals(LosslessMissReason.DURATION_TOO_LONG, NerdStats.upgradeMisses.value["vid_long"]?.reason)
+        assertEquals("Skipped (>15 min track)", NerdStats.upgradeMisses.value["vid_long"]?.formatEnglish())
+
+        NerdStats.noteRateLimited("vid_429", "Muzo")
+        assertEquals(LosslessMissReason.RATE_LIMITED, NerdStats.upgradeMisses.value["vid_429"]?.reason)
+        assertEquals("Muzo: rate limited (HTTP 429)", NerdStats.upgradeMisses.value["vid_429"]?.formatEnglish())
+
+        NerdStats.noteDurationMiss("vid_dur", "Muzo", 342, 207)
+        assertEquals(
+            "Muzo copy is 5:42, track is 3:27 (duration mismatch)",
+            NerdStats.upgradeMisses.value["vid_dur"]?.formatEnglish(),
+        )
+
+        NerdStats.noteNotFound("vid_none")
+        assertEquals(LosslessMissReason.NOT_FOUND, NerdStats.upgradeMisses.value["vid_none"]?.reason)
+
+        NerdStats.noteSourceSkipped("vid_skip", "Muzo")
+        assertEquals(LosslessMissReason.SOURCE_SKIPPED, NerdStats.upgradeMisses.value["vid_skip"]?.reason)
+
+        // Sensitive URLs, bearer tokens, API keys, and control chars must be sanitized before reaching UI.
+        NerdStats.noteUpgradeMiss(
+            "vid_sec",
+            UpgradeMiss(
+                reason = LosslessMissReason.SOURCE_ERROR,
+                sourceName = "Muzo",
+                detail = "failed https://secret.example/stream?sig=abc Bearer super_secret_token\r\nX-API-Key: k999",
+            ),
+        )
+        val detail = NerdStats.upgradeMisses.value["vid_sec"]?.detail.orEmpty()
+        assertFalse(detail.contains("secret.example"))
+        assertFalse(detail.contains("super_secret_token"))
+        assertFalse(detail.contains("k999"))
+        assertFalse('\r' in detail || '\n' in detail)
+
+        NerdStats.clearUpgradeMiss("vid_dur")
+        assertNull(NerdStats.upgradeMisses.value["vid_dur"])
+
+        NerdStats.forgetLastSession()
+        assertTrue(NerdStats.upgradeMisses.value.isEmpty())
     }
 }

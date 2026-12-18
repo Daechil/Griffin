@@ -4240,6 +4240,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     cacheCurrentListener()
                     clearListenerState()
                     BrowserSession.clearGoogleCookies()
+                    StreamResolver.onSessionChanged()
                 }
                 // Activate the target from its own stored state only.
                 val session = authStore.sessions.first { it.accountId == targetAccountId }

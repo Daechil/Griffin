@@ -18,6 +18,55 @@ enum class TelemetryProvenance {
 }
 
 /**
+ * Structured reason why an automatic lossless/higher-quality upgrade was not applied.
+ * Kept structured so UI surfaces can render localized messages without ever exposing
+ * raw URLs, credentials, or server headers.
+ */
+enum class LosslessMissReason {
+    DURATION_TOO_LONG,
+    RATE_LIMITED,
+    DURATION_MISMATCH,
+    NOT_FOUND,
+    SOURCE_ERROR,
+    SOURCE_SKIPPED,
+    STREAM_REFUSED,
+    FAKE_LOSSLESS,
+    TIMEOUT,
+}
+
+data class UpgradeMiss(
+    val reason: LosslessMissReason,
+    val sourceName: String? = null,
+    val copySec: Int? = null,
+    val trackSec: Int? = null,
+    val detail: String? = null,
+) {
+    /** Concise English summary for logs and tests. Never carries URLs or credentials. */
+    fun formatEnglish(): String = when (reason) {
+        LosslessMissReason.DURATION_TOO_LONG -> "Skipped (>15 min track)"
+        LosslessMissReason.RATE_LIMITED ->
+            listOfNotNull(sourceName, "rate limited (HTTP 429)").joinToString(": ")
+        LosslessMissReason.DURATION_MISMATCH ->
+            if (copySec != null && trackSec != null) {
+                "${sourceName ?: "Source"} copy is ${NerdStats.clock(copySec)}, track is ${NerdStats.clock(trackSec)} (duration mismatch)"
+            } else {
+                listOfNotNull(sourceName, "duration mismatch").joinToString(": ")
+            }
+        LosslessMissReason.NOT_FOUND -> "No matching lossless copy found"
+        LosslessMissReason.SOURCE_ERROR ->
+            listOfNotNull(sourceName, detail?.ifBlank { null } ?: "source error").joinToString(": ")
+        LosslessMissReason.SOURCE_SKIPPED ->
+            listOfNotNull(sourceName, "skipped after playback failure").joinToString(": ")
+        LosslessMissReason.STREAM_REFUSED ->
+            listOfNotNull(sourceName, detail?.ifBlank { null } ?: "stream refused").joinToString(": ")
+        LosslessMissReason.FAKE_LOSSLESS ->
+            listOfNotNull(sourceName, detail?.ifBlank { null } ?: "fake lossless rejected").joinToString(": ")
+        LosslessMissReason.TIMEOUT ->
+            listOfNotNull(sourceName, detail?.ifBlank { null } ?: "did not buffer in time").joinToString(": ")
+    }
+}
+
+/**
  * What the audio decoder is actually being fed, for "stats for nerds".
  *
  * Every figure here is measured rather than inferred, and every label derived
@@ -246,6 +295,66 @@ object NerdStats {
 
     val current = MutableStateFlow<Snapshot?>(null)
 
+    /** Why an automatic lossless/quality upgrade was not applied for a track, keyed by media/video id. */
+    val upgradeMisses = MutableStateFlow<Map<String, UpgradeMiss>>(emptyMap())
+
+    fun noteUpgradeMiss(mediaId: String?, miss: UpgradeMiss) {
+        if (mediaId.isNullOrBlank()) return
+        val safe = miss.copy(
+            sourceName = sanitizeLabel(miss.sourceName, maxLen = 40),
+            detail = sanitizeLabel(miss.detail, maxLen = 80),
+        )
+        upgradeMisses.update { (if (it.size >= MAX_REMEMBERED) emptyMap() else it) + (mediaId to safe) }
+    }
+
+    fun noteDurationTooLong(mediaId: String?, trackSec: Int? = null) =
+        noteUpgradeMiss(mediaId, UpgradeMiss(LosslessMissReason.DURATION_TOO_LONG, trackSec = trackSec))
+
+    fun noteRateLimited(mediaId: String?, sourceName: String? = null) =
+        noteUpgradeMiss(mediaId, UpgradeMiss(LosslessMissReason.RATE_LIMITED, sourceName = sourceName))
+
+    fun noteDurationMiss(mediaId: String?, source: String, copySec: Int, trackSec: Int) =
+        noteUpgradeMiss(
+            mediaId,
+            UpgradeMiss(
+                reason = LosslessMissReason.DURATION_MISMATCH,
+                sourceName = source,
+                copySec = copySec,
+                trackSec = trackSec,
+            ),
+        )
+
+    fun noteNotFound(mediaId: String?, sourceName: String? = null) =
+        noteUpgradeMiss(mediaId, UpgradeMiss(LosslessMissReason.NOT_FOUND, sourceName = sourceName))
+
+    fun noteSourceError(mediaId: String?, sourceName: String? = null, detail: String? = null) =
+        noteUpgradeMiss(mediaId, UpgradeMiss(LosslessMissReason.SOURCE_ERROR, sourceName = sourceName, detail = detail))
+
+    fun noteSourceSkipped(mediaId: String?, sourceName: String? = null) =
+        noteUpgradeMiss(mediaId, UpgradeMiss(LosslessMissReason.SOURCE_SKIPPED, sourceName = sourceName))
+
+    fun clearUpgradeMiss(mediaId: String?) {
+        if (!mediaId.isNullOrBlank()) upgradeMisses.update { it - mediaId }
+    }
+
+    fun clock(seconds: Int): String = "${seconds / 60}:${(seconds % 60).toString().padStart(2, '0')}"
+
+    /** Strips URLs, bearer/key tokens, and control characters before any diagnostic text reaches UI state. */
+    internal fun sanitizeLabel(raw: String?, maxLen: Int): String? {
+        if (raw.isNullOrBlank()) return null
+        val cleaned = raw
+            .replace(Regex("""https?://\S+""", RegexOption.IGNORE_CASE), "***")
+            .replace(Regex("""(?i)\b(bearer|x-api-key|authorization|api[_-]?key|token)\s*[:=]\s*\S+"""), "$1=***")
+            .replace(Regex("""(?i)\bbearer\s+\S+"""), "Bearer ***")
+            .map { ch -> if (ch == '\r' || ch == '\n' || ch == '\t') ' ' else ch }
+            .filterNot { it.isISOControl() }
+            .joinToString("")
+            .replace(Regex("""\s+"""), " ")
+            .trim()
+            .take(maxLen)
+        return cleaned.ifBlank { null }
+    }
+
     /**
      * Sets [current], unless the track [snapshot] describes has stopped being
      * the one playing.
@@ -463,6 +572,7 @@ object NerdStats {
         activeMediaId = null
         current.value = null
         racingLossless.value = emptySet()
+        upgradeMisses.value = emptyMap()
         picked.clear()
         declared.clear()
         sources.clear()

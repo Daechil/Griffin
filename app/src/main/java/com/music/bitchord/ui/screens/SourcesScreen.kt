@@ -1179,6 +1179,8 @@ internal fun SourceEditorAlert(
     val isNew = SourceRegistry.config(config.id) == null
     var baseUrl by remember { mutableStateOf(config.baseUrl) }
     var userAgent by remember { mutableStateOf(config.userAgent) }
+    var apiKey by remember { mutableStateOf(config.apiKey) }
+    val muzo = SourceRegistry.isMuzo(baseUrl)
     var busy by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf<String?>(null) }
     var statusIsGood by remember { mutableStateOf(false) }
@@ -1200,8 +1202,14 @@ internal fun SourceEditorAlert(
         status = null
         scope.launch {
             val identified = withContext(Dispatchers.IO) {
-                runCatching { SourceRegistry.identify(baseUrl.trim(), config.takeUnless { isNew }, userAgent) }
-                    .getOrElse { Result.failure(it) }
+                runCatching {
+                    SourceRegistry.identify(
+                        url = baseUrl.trim(),
+                        existing = config.takeUnless { isNew },
+                        userAgent = userAgent,
+                        apiKey = if (muzo) apiKey else "",
+                    )
+                }.getOrElse { Result.failure(it) }
             }
             val found = identified.getOrNull()
             if (found == null) {
@@ -1250,8 +1258,15 @@ internal fun SourceEditorAlert(
             // that was true before and is why Test was never mandatory — while
             // a URL nothing can be made of is not.
             if (thenSave) {
-                if (isNew) SourceRegistry.add(found) else SourceRegistry.update(found)
-                onSaved()
+                val saved = runCatching {
+                    if (isNew) SourceRegistry.add(found) else SourceRegistry.update(found)
+                }
+                if (saved.isSuccess) {
+                    onSaved()
+                } else {
+                    statusIsGood = false
+                    status = saved.exceptionOrNull()?.message ?: unreadable
+                }
             }
         }
     }
@@ -1263,7 +1278,9 @@ internal fun SourceEditorAlert(
         } else {
             config.displayName
         },
-        description = stringResource(R.string.addon_url_description),
+        description = stringResource(
+            if (muzo) R.string.muzo_api_key_description else R.string.addon_url_description,
+        ),
         urlValue = baseUrl,
         // A result describes the address it was run against, so the moment that
         // address is edited it stops being true and is cleared. Left up, it
@@ -1273,14 +1290,16 @@ internal fun SourceEditorAlert(
         status = status,
         statusIsGood = statusIsGood,
         testing = busy,
-        canSubmit = baseUrl.isNotBlank(),
+        canSubmit = baseUrl.isNotBlank() && (!muzo || apiKey.isNotBlank()),
         onTest = { run(thenSave = false) },
         onSave = { run(thenSave = true) },
         onRemove = if (isNew) null else onDelete,
         // An agent of its own, for an addon that gates on it (from GripS). A
         // test result was run with the old one, so it is cleared on an edit.
-        userAgentValue = userAgent,
+        userAgentValue = userAgent.takeUnless { muzo },
         onUserAgentChange = { userAgent = it; status = null },
+        apiKeyValue = apiKey.takeIf { muzo },
+        onApiKeyChange = { apiKey = it; status = null },
         onDismiss = onDismiss,
     )
 }
