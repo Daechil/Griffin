@@ -217,6 +217,15 @@ object AppSettings {
      */
     private lateinit var secrets: SharedPreferences
 
+    /**
+     * Fail-closed Keystore-backed store for AI API keys (`bitchord_ai_keys_secure`):
+     * never falls back to a plaintext prefs file when the Android Keystore is unavailable.
+     */
+    private var aiSecureSecrets: SharedPreferences? = null
+
+    /** False when [EncryptedPrefs.openSecure] failed and fail-closed Gemini key writes must be refused. */
+    val aiSecureStorageAvailable = MutableStateFlow(true)
+
     /** Home's layout is a list of rows, so it is stored as JSON rather than prefs of its own. */
     private val homeLayoutJson = Json { ignoreUnknownKeys = true }
 
@@ -724,6 +733,29 @@ object AppSettings {
     /** The user's own Claude API key from the Anthropic Console. Stays on this device. */
     val claudeApiKey = MutableStateFlow("")
 
+    /** Selected AI provider (single-choice: Claude or Gemini). Defaults to Claude. */
+    val aiProvider = MutableStateFlow(com.music.bitchord.data.lyrics.AiProviderId.CLAUDE)
+
+    /** The user's own Gemini API key from Google AI Studio. Stored only in fail-closed [aiSecureSecrets]. */
+    val geminiApiKey = MutableStateFlow("")
+
+    /** Selected Gemini model from [GeminiClient.ALLOWED_MODELS]. */
+    val geminiModel = MutableStateFlow(com.music.bitchord.data.lyrics.GeminiClient.GEMINI_FLASH)
+
+    /** When true (default), Gemini usage displays $0 (free tier) + daily request count instead of paid USD. */
+    val geminiFreeTier = MutableStateFlow(true)
+
+    /** This month's Gemini token/search tallies, independent of Claude usage. */
+    val geminiUsage = MutableStateFlow(ClaudeUsage())
+
+    /** Today's Gemini request count (RPD indicator). */
+    val geminiTodayRequests = MutableStateFlow(DayRequestCount())
+
+    /** Today's estimated paid Gemini spending (when [geminiFreeTier] is off). */
+    val geminiTodayUsd = MutableStateFlow(DayUsage())
+
+    data class DayRequestCount(val day: String = currentDay(), val count: Int = 0)
+
     /** Which Claude model answers — see [LyricsTranslation.claudeModel]. */
     val claudeModel = MutableStateFlow(com.music.bitchord.data.lyrics.LyricsTranslation.CLAUDE_HAIKU)
 
@@ -885,6 +917,8 @@ object AppSettings {
 
     /** The usage tallies' name for web searches: counted one "token" per search, priced per search. */
     const val WEB_SEARCH_MODEL = "web_search"
+    const val GEMINI_SEARCH_MODEL = "gemini_search"
+    const val AI_KEYS_SECURE_PREFS = "bitchord_ai_keys_secure"
 
     const val MAX_INSTRUCTIONS_CHARS = 500
 
@@ -1061,6 +1095,57 @@ object AppSettings {
             WEB_SEARCH_MODEL -> 10_000.0 to 0.0
             else -> 0.10 to 0.50
         }
+    }
+
+    /** Dollars per million input and output tokens for Gemini paid tier, or $14/1,000 grounding searches. */
+    fun geminiPricePerMillion(model: String): Pair<Double, Double> {
+        val read = com.music.bitchord.data.lyrics.LyricsTranslation.CACHE_READ_SUFFIX
+        if (model.endsWith(read)) {
+            val base = model.removeSuffix(read)
+            return geminiPricePerMillion(base).first * 0.25 to 0.0
+        }
+        return when (model) {
+            GEMINI_SEARCH_MODEL -> 14_000.0 to 0.0
+            com.music.bitchord.data.lyrics.GeminiClient.GEMINI_FLASH_LITE -> 0.10 to 0.40
+            else -> 0.30 to 2.50
+        }
+    }
+
+    /** Today's Gemini request count; resets to 0 once the day turns. */
+    fun geminiRequestsToday(): Int {
+        val today = geminiTodayRequests.value
+        return if (today.day == currentDay()) today.count else 0
+    }
+
+    /** Today's estimated paid Gemini spending in USD (always 0.0 on free tier). */
+    fun geminiSpentTodayUsd(): Double {
+        if (geminiFreeTier.value) return 0.0
+        val today = geminiTodayUsd.value
+        return if (today.day == currentDay()) today.usd else 0.0
+    }
+
+    /** This month's estimated Gemini spending in USD (always 0.0 on free tier). */
+    fun geminiEstimatedUsdThisMonth(): Double {
+        if (geminiFreeTier.value) return 0.0
+        val usage = geminiUsage.value
+        if (usage.month != currentMonth()) return 0.0
+        return usage.inputByModel.keys.union(usage.outputByModel.keys).sumOf { model ->
+            val (inPrice, outPrice) = geminiPricePerMillion(model)
+            (usage.inputByModel[model] ?: 0L) * inPrice / 1_000_000.0 +
+                (usage.outputByModel[model] ?: 0L) * outPrice / 1_000_000.0
+        }
+    }
+
+    private fun geminiOverBudget(): Boolean {
+        if (geminiFreeTier.value) return false
+        val cap = claudeMonthlyCap.value
+        return cap > 0.0 && geminiEstimatedUsdThisMonth() >= cap
+    }
+
+    private fun geminiOverDailyBudget(): Boolean {
+        if (geminiFreeTier.value) return false
+        val cap = claudeDailyCap.value
+        return cap > 0.0 && geminiSpentTodayUsd() >= cap
     }
 
     private fun currentMonth(): String = java.time.YearMonth.now().toString()
@@ -1540,6 +1625,8 @@ object AppSettings {
     fun init(context: Context, authStore: AuthStore) {
         prefs = context.getSharedPreferences("bitchord_settings", Context.MODE_PRIVATE)
         secrets = com.music.bitchord.auth.EncryptedPrefs.open(context, "bitchord_secrets", "bitchord_secrets_plain")
+        aiSecureSecrets = com.music.bitchord.auth.EncryptedPrefs.openSecure(context, AI_KEYS_SECURE_PREFS)
+        aiSecureStorageAvailable.value = aiSecureSecrets != null
         moveSecrets()
         this.authStore = authStore
         moveSecretsOutOfSettings()
@@ -1612,7 +1699,7 @@ object AppSettings {
      * already in the encrypted store wins: it is the one written since.
      */
     private fun moveSecretsOutOfSettings() {
-        val stale = SECRETS.filter { prefs.contains(it) }
+        val stale = SECRETS.filter { it != KEY_GEMINI_API_KEY && prefs.contains(it) }
         if (stale.isEmpty()) return
         stale.forEach { key ->
             val value = prefs.getString(key, null)
@@ -1768,8 +1855,30 @@ object AppSettings {
         lyricsOffsetMs.value = prefs.getInt(KEY_LYRICS_OFFSET_MS, 0)
             .coerceIn(MIN_LYRICS_OFFSET_MS, MAX_LYRICS_OFFSET_MS)
         translationLanguage.value = prefs.getString(KEY_TRANSLATION_LANGUAGE, "").orEmpty()
-        claudeApiKey.value = secrets.getString(KEY_CLAUDE_API_KEY, "").orEmpty()
+        claudeApiKey.value = aiSecureSecrets?.getString(KEY_CLAUDE_API_KEY, null)?.takeIf { it.isNotEmpty() }
+            ?: secrets.getString(KEY_CLAUDE_API_KEY, "").orEmpty()
         claudeTranslation.value = prefs.getBoolean(KEY_CLAUDE_TRANSLATION, false)
+        aiProvider.value = com.music.bitchord.data.lyrics.AiProviderId.fromWireName(
+            prefs.getString(KEY_AI_PROVIDER, null),
+        )
+        geminiApiKey.value = aiSecureSecrets?.getString(KEY_GEMINI_API_KEY, "").orEmpty()
+        geminiModel.value = com.music.bitchord.data.lyrics.GeminiClient.sanitizeModel(
+            prefs.getString(KEY_GEMINI_MODEL, null),
+        )
+        geminiFreeTier.value = prefs.getBoolean(KEY_GEMINI_FREE_TIER, true)
+        geminiUsage.value = readClaudeUsageFrom(KEY_GEMINI_USAGE)
+        geminiTodayRequests.value = prefs.getString(KEY_GEMINI_TODAY_REQUESTS, null)?.let { raw ->
+            runCatching {
+                val (day, count) = raw.split('|', limit = 2)
+                DayRequestCount(day, count.toInt())
+            }.getOrNull()
+        } ?: DayRequestCount()
+        geminiTodayUsd.value = prefs.getString(KEY_GEMINI_TODAY_USD, null)?.let { raw ->
+            runCatching {
+                val (day, usd) = raw.split('|', limit = 2)
+                DayUsage(day, usd.toDouble())
+            }.getOrNull()
+        } ?: DayUsage()
         // The old on/off switch was Claude-only, so "on" carries over as Claude only.
         autoTranslation.value = prefs.getInt(
             KEY_AUTO_TRANSLATION,
@@ -1777,8 +1886,15 @@ object AppSettings {
         ).coerceIn(AUTO_TRANSLATE_OFF, AUTO_TRANSLATE_ANY)
         welcomeGuideState.value = prefs.getInt(KEY_WELCOME_GUIDE_STATE, 0)
         dismissedGuideTips.value = parseGuideTips(prefs.getString(KEY_DISMISSED_GUIDE_TIPS, null))
+        com.music.bitchord.data.lyrics.LyricsTranslation.activeProvider = aiProvider.value
         com.music.bitchord.data.lyrics.LyricsTranslation.claudeApiKey = claudeApiKey.value
         com.music.bitchord.data.lyrics.LyricsTranslation.claudeEnabled = claudeTranslation.value
+        com.music.bitchord.data.lyrics.LyricsTranslation.geminiModel = geminiModel.value
+        com.music.bitchord.data.lyrics.LyricsTranslation.geminiFreeTier = geminiFreeTier.value
+        com.music.bitchord.data.lyrics.GeminiClient.apiKey = geminiApiKey.value
+        com.music.bitchord.data.lyrics.GeminiClient.usageSink = ::recordGeminiUsage
+        com.music.bitchord.data.lyrics.GeminiClient.overBudget = ::geminiOverBudget
+        com.music.bitchord.data.lyrics.GeminiClient.overDailyBudget = ::geminiOverDailyBudget
         claudeModel.value = prefs.getString(KEY_CLAUDE_MODEL, null)
             ?: com.music.bitchord.data.lyrics.LyricsTranslation.CLAUDE_HAIKU
         claudeSpeech.value = prefs.getString(KEY_CLAUDE_SPEECH, null)
@@ -2599,7 +2715,139 @@ object AppSettings {
         val normalized = value.trim()
         claudeApiKey.value = normalized
         secrets.edit().putString(KEY_CLAUDE_API_KEY, normalized).apply()
+        aiSecureSecrets?.edit()?.apply {
+            if (normalized.isEmpty()) remove(KEY_CLAUDE_API_KEY) else putString(KEY_CLAUDE_API_KEY, normalized)
+        }?.apply()
         com.music.bitchord.data.lyrics.LyricsTranslation.claudeApiKey = normalized
+    }
+
+    /** Switches the single-choice AI provider without deleting either provider's saved API key. */
+    fun setAiProvider(provider: com.music.bitchord.data.lyrics.AiProviderId) {
+        aiProvider.value = provider
+        if (this::prefs.isInitialized) {
+            prefs.edit().putString(KEY_AI_PROVIDER, provider.wireName).apply()
+        }
+        com.music.bitchord.data.lyrics.LyricsTranslation.activeProvider = provider
+    }
+
+    /**
+     * Stores [value] in fail-closed [aiSecureSecrets] (`bitchord_ai_keys_secure`).
+     * Returns false without persisting anywhere if the Android Keystore is unavailable.
+     */
+    fun setGeminiApiKey(value: String): Boolean {
+        val normalized = value.trim()
+        if (normalized.isEmpty()) {
+            geminiApiKey.value = ""
+            aiSecureSecrets?.edit()?.remove(KEY_GEMINI_API_KEY)?.apply()
+            com.music.bitchord.data.lyrics.GeminiClient.apiKey = ""
+            return true
+        }
+        val secure = aiSecureSecrets ?: return false
+        secure.edit().putString(KEY_GEMINI_API_KEY, normalized).apply()
+        geminiApiKey.value = normalized
+        com.music.bitchord.data.lyrics.GeminiClient.apiKey = normalized
+        return true
+    }
+
+    fun setGeminiModel(value: String) {
+        val safe = com.music.bitchord.data.lyrics.GeminiClient.sanitizeModel(value)
+        geminiModel.value = safe
+        if (this::prefs.isInitialized) {
+            prefs.edit().putString(KEY_GEMINI_MODEL, safe).apply()
+        }
+        com.music.bitchord.data.lyrics.LyricsTranslation.geminiModel = safe
+    }
+
+    fun setGeminiFreeTier(value: Boolean) {
+        geminiFreeTier.value = value
+        if (this::prefs.isInitialized) {
+            prefs.edit().putBoolean(KEY_GEMINI_FREE_TIER, value).apply()
+        }
+        com.music.bitchord.data.lyrics.LyricsTranslation.geminiFreeTier = value
+    }
+
+    /** Records one completed Gemini request (RPD counter + tokens + optional paid USD estimate). */
+    @Synchronized
+    internal fun recordGeminiUsage(
+        model: String,
+        inputTokens: Long,
+        outputTokens: Long,
+        thoughtsTokens: Long,
+        cachedTokens: Long,
+        searches: Int,
+    ) {
+        val month = currentMonth()
+        var usage = geminiUsage.value
+        if (usage.month != month) {
+            usage = ClaudeUsage(month = month)
+        }
+        val billedOutput = outputTokens + thoughtsTokens
+        val inputs = usage.inputByModel.toMutableMap()
+        val outputs = usage.outputByModel.toMutableMap()
+        if (inputTokens > 0 || billedOutput > 0) {
+            inputs[model] = (inputs[model] ?: 0L) + inputTokens
+            outputs[model] = (outputs[model] ?: 0L) + billedOutput
+        }
+        if (cachedTokens > 0) {
+            val cacheKey = com.music.bitchord.data.lyrics.LyricsTranslation.cacheModel(
+                model,
+                com.music.bitchord.data.lyrics.LyricsTranslation.CACHE_READ_SUFFIX,
+            )
+            inputs[cacheKey] = (inputs[cacheKey] ?: 0L) + cachedTokens
+        }
+        if (searches > 0) {
+            inputs[GEMINI_SEARCH_MODEL] = (inputs[GEMINI_SEARCH_MODEL] ?: 0L) + searches.toLong()
+        }
+        usage = usage.copy(inputByModel = inputs, outputByModel = outputs)
+        geminiUsage.value = usage
+
+        val day = currentDay()
+        val prevCount = geminiTodayRequests.value.takeIf { it.day == day }?.count ?: 0
+        val nextCount = DayRequestCount(day, prevCount + 1)
+        geminiTodayRequests.value = nextCount
+
+        var nextTodayUsd = geminiTodayUsd.value.takeIf { it.day == day } ?: DayUsage(day, 0.0)
+        if (!geminiFreeTier.value) {
+            val (inPrice, outPrice) = geminiPricePerMillion(model)
+            var cost = inputTokens * inPrice / 1_000_000.0 + billedOutput * outPrice / 1_000_000.0
+            if (cachedTokens > 0) {
+                val cachePrice = geminiPricePerMillion(
+                    com.music.bitchord.data.lyrics.LyricsTranslation.cacheModel(
+                        model,
+                        com.music.bitchord.data.lyrics.LyricsTranslation.CACHE_READ_SUFFIX,
+                    ),
+                ).first
+                cost += cachedTokens * cachePrice / 1_000_000.0
+            }
+            if (searches > 0) {
+                cost += searches * geminiPricePerMillion(GEMINI_SEARCH_MODEL).first / 1_000_000.0
+            }
+            nextTodayUsd = DayUsage(day, nextTodayUsd.usd + cost)
+            geminiTodayUsd.value = nextTodayUsd
+        }
+
+        if (this::prefs.isInitialized) {
+            prefs.edit()
+                .putString(KEY_GEMINI_USAGE, writeClaudeUsage(usage))
+                .putString(KEY_GEMINI_TODAY_REQUESTS, "${nextCount.day}|${nextCount.count}")
+                .putString(KEY_GEMINI_TODAY_USD, "${nextTodayUsd.day}|${nextTodayUsd.usd}")
+                .apply()
+        }
+    }
+
+    @Synchronized
+    fun resetGeminiUsage() {
+        val usage = ClaudeUsage()
+        geminiUsage.value = usage
+        geminiTodayRequests.value = DayRequestCount()
+        geminiTodayUsd.value = DayUsage()
+        if (this::prefs.isInitialized) {
+            prefs.edit()
+                .putString(KEY_GEMINI_USAGE, writeClaudeUsage(usage))
+                .remove(KEY_GEMINI_TODAY_REQUESTS)
+                .remove(KEY_GEMINI_TODAY_USD)
+                .apply()
+        }
     }
 
     fun setClaudeModel(value: String) {
@@ -3032,8 +3280,10 @@ object AppSettings {
         )
     }
 
-    private fun readClaudeUsage(): ClaudeUsage {
-        val raw = prefs.getString(KEY_CLAUDE_USAGE, null) ?: return ClaudeUsage()
+    private fun readClaudeUsage(): ClaudeUsage = readClaudeUsageFrom(KEY_CLAUDE_USAGE)
+
+    private fun readClaudeUsageFrom(prefKey: String): ClaudeUsage {
+        val raw = prefs.getString(prefKey, null) ?: return ClaudeUsage()
         return runCatching {
             val (month, previous, models) = raw.split('|', limit = 3)
             val inputs = mutableMapOf<String, Long>()
@@ -3749,8 +3999,13 @@ object AppSettings {
      */
     fun exportPrefs(): Map<String, Any?> {
         if (!this::prefs.isInitialized) return emptyMap()
-        return prefs.all.filterKeys { it !in SECRETS && it !in DEVICE_LOCAL }
+        return filterExportablePrefs(prefs.all)
     }
+
+    internal fun filterExportablePrefs(all: Map<String, Any?>): Map<String, Any?> =
+        all.filterKeys { it !in SECRETS && it !in DEVICE_LOCAL }
+
+    internal fun isSecretPrefKey(key: String): Boolean = key in SECRETS
 
     /**
      * Replaces the preference file with [values] and re-reads it.
@@ -3788,15 +4043,26 @@ object AppSettings {
      * copy reads back, so a failure part-way leaves them where they were.
      */
     private fun moveSecrets() {
-        val stale = SECRETS.filter { prefs.contains(it) }
-        if (stale.isEmpty()) return
-        val edit = secrets.edit()
-        stale.forEach { key ->
-            if (!secrets.contains(key)) edit.putString(key, prefs.getString(key, null))
+        val stale = SECRETS.filter { it != KEY_GEMINI_API_KEY && prefs.contains(it) }
+        if (stale.isNotEmpty()) {
+            val edit = secrets.edit()
+            stale.forEach { key ->
+                if (!secrets.contains(key)) edit.putString(key, prefs.getString(key, null))
+            }
+            if (edit.commit()) {
+                val moved = stale.filter { secrets.contains(it) }
+                prefs.edit().apply { moved.forEach { remove(it) } }.commit()
+            }
         }
-        if (!edit.commit()) return
-        val moved = stale.filter { secrets.contains(it) }
-        prefs.edit().apply { moved.forEach { remove(it) } }.commit()
+        // Fail-closed: never move KEY_GEMINI_API_KEY into plaintext-fallback secrets.
+        if (prefs.contains(KEY_GEMINI_API_KEY)) {
+            val raw = prefs.getString(KEY_GEMINI_API_KEY, null)
+            val secure = aiSecureSecrets
+            if (secure != null && !raw.isNullOrEmpty() && !secure.contains(KEY_GEMINI_API_KEY)) {
+                secure.edit().putString(KEY_GEMINI_API_KEY, raw).commit()
+            }
+            prefs.edit().remove(KEY_GEMINI_API_KEY).commit()
+        }
     }
 
     /**
@@ -3811,6 +4077,7 @@ object AppSettings {
         KEY_RESONANCE_API_KEY,
         KEY_SPOTIFY_SPDC_TOKEN,
         KEY_CLAUDE_API_KEY,
+        KEY_GEMINI_API_KEY,
         KEY_EXIM_API_KEY,
         KEY_PROXY_PASSWORD,
     )
@@ -3846,6 +4113,9 @@ object AppSettings {
         KEY_CLAUDE_USAGE,
         KEY_CLAUDE_USAGE_HISTORY,
         KEY_CLAUDE_TODAY,
+        KEY_GEMINI_USAGE,
+        KEY_GEMINI_TODAY_REQUESTS,
+        KEY_GEMINI_TODAY_USD,
         KEY_FETCHED_RATE,
     )
 
@@ -3964,7 +4234,14 @@ object AppSettings {
     private const val KEY_LYRICS_BLUR = "lyrics_blur"
     private const val KEY_LYRICS_OFFSET_MS = "lyrics_offset_ms"
     private const val KEY_TRANSLATION_LANGUAGE = "translation_language"
-    private const val KEY_CLAUDE_API_KEY = "claude_api_key"
+    internal const val KEY_CLAUDE_API_KEY = "claude_api_key"
+    internal const val KEY_GEMINI_API_KEY = "gemini_api_key"
+    private const val KEY_AI_PROVIDER = "ko_ai_provider"
+    private const val KEY_GEMINI_MODEL = "ko_gemini_model"
+    private const val KEY_GEMINI_FREE_TIER = "ko_gemini_free_tier"
+    private const val KEY_GEMINI_USAGE = "ko_gemini_usage"
+    private const val KEY_GEMINI_TODAY_REQUESTS = "ko_gemini_today_requests"
+    private const val KEY_GEMINI_TODAY_USD = "ko_gemini_today_usd"
     private const val KEY_CLAUDE_TRANSLATION = "claude_translation"
     private const val KEY_AUTO_CLAUDE_TRANSLATION = "ko_auto_claude_translation"
     private const val KEY_AUTO_TRANSLATION = "ko_auto_translation"

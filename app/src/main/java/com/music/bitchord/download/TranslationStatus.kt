@@ -98,7 +98,7 @@ object TranslationStatus {
     /** Whether [answer] is a Claude translation the player would use with the settings it has now. */
     fun inCurrentStyle(answer: StoredAnswer, target: String): Boolean =
         answer.kind == LyricsTranslation.KIND_TRANSLATION &&
-            answer.byClaude &&
+            answer.byAi &&
             sameTarget(answer.target, target) &&
             // Empty: noted without its style, which can only have been the style it was found in.
             (answer.speech.isNullOrEmpty() || answer.speech == LyricsTranslation.translationSpeech) &&
@@ -107,8 +107,8 @@ object TranslationStatus {
     fun statusOf(videoId: String, answers: List<StoredAnswer>, target: String): SongStatus {
         val translations = answers.filter { it.kind == LyricsTranslation.KIND_TRANSLATION }
         val current = translations.filter { inCurrentStyle(it, target) }.maxByOrNull { it.at }
-        val google = translations.filter { !it.byClaude && sameTarget(it.target, target) }.maxByOrNull { it.at }
-        val other = translations.filter { it.byClaude }.maxByOrNull { it.at }
+        val google = translations.filter { !it.byAi && sameTarget(it.target, target) }.maxByOrNull { it.at }
+        val other = translations.filter { it.byAi }.maxByOrNull { it.at }
         val sameLanguage = (current ?: google)?.sameLanguage == true
         val state = when {
             sameLanguage -> State.SAME_LANGUAGE

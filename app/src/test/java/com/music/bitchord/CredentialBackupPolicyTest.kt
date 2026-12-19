@@ -11,6 +11,7 @@ class CredentialBackupPolicyTest {
 
     /** Every credential or Keystore-bound store, and the party identity. */
     private val excluded = listOf(
+        "bitchord_ai_keys_secure.xml",
         "bitchord_tester.xml",
         "bitchord_tester_secure.xml",
         "bitchord_addon_auth.xml",

@@ -32,7 +32,7 @@ class BackupRulesTest {
     @Test
     fun secretsAndHeavyFilesAreLeftOut() {
         val excluded = BackupBudget.EXCLUDED.toSet()
-        listOf("bitchord_secrets.xml", "bitchord_secrets_plain.xml", "bitchord_auth.xml").forEach {
+        listOf("bitchord_secrets.xml", "bitchord_secrets_plain.xml", "bitchord_ai_keys_secure.xml", "bitchord_auth.xml").forEach {
             assertTrue(it, ("sharedpref" to it) in excluded)
         }
         listOf("downloads", "beat_this_final0_q8.onnx", "vocals_umxhq_int8.onnx", "smart_analysis").forEach {

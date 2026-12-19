@@ -66,7 +66,10 @@ private class StatusWords(
     /** Who wrote [answer] and where it is kept: "Claude Haiku · 보관함". */
     fun engine(answer: StoredAnswer): String = listOf(
         when {
-            !answer.byClaude -> google
+            !answer.byAi -> google
+            answer.byGemini && answer.model == com.music.bitchord.data.lyrics.GeminiClient.GEMINI_FLASH_LITE -> "Gemini 2.5 Flash-Lite"
+            answer.byGemini && answer.model == com.music.bitchord.data.lyrics.GeminiClient.GEMINI_FLASH -> "Gemini 2.5 Flash"
+            answer.byGemini -> "Gemini"
             answer.model == LyricsTranslation.CLAUDE_SONNET -> sonnet
             answer.model == LyricsTranslation.CLAUDE_HAIKU -> haiku
             else -> "Claude"
@@ -743,7 +746,11 @@ private fun StorageWindow(hazeState: HazeState, onDismiss: () -> Unit) {
                 .sortedBy { it.kind }
                 .joinToString(" · ") { answer ->
                     (words.kinds[answer.kind] ?: answer.kind) + " " +
-                        (if (answer.byClaude) "Claude" else words.google) + " " +
+                        (when {
+                            answer.byGemini -> "Gemini"
+                            answer.byClaude -> "Claude"
+                            else -> words.google
+                        }) + " " +
                         (if (answer.kept) words.kept else words.cache)
                 }
             WindowLine(

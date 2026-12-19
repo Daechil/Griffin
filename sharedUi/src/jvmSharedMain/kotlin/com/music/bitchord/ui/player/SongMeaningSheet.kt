@@ -275,7 +275,9 @@ private fun MeaningBody(meaning: LyricsTranslation.SongMeaning) {
             }
         }
         Text(
-            text = stringResource(Res.string.song_meaning_footer),
+            text = stringResource(
+                if (meaning.provider == "gemini") Res.string.song_meaning_footer_gemini else Res.string.song_meaning_footer,
+            ),
             style = MaterialTheme.typography.labelSmall,
             color = Color.White.copy(alpha = 0.4f),
             modifier = Modifier.padding(top = 4.dp),

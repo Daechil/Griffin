@@ -63,7 +63,7 @@ object SpotifyMatchMemory {
             // KO: the first search result, taken with no Claude key: looked for again once
             // Claude can check it, so adding a key later is not undone by a month-old guess.
             if (o.optBoolean("g", false) && com.music.bitchord.data.settings.AppSettings.spotifyClaudeMatch.value &&
-                com.music.bitchord.data.lyrics.LyricsTranslation.claudeKeyUsable) return null
+                com.music.bitchord.data.lyrics.LyricsTranslation.aiKeyUsable) return null
             Remembered(
                 Song(
                     videoId = o.getString("v"),

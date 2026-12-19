@@ -530,10 +530,16 @@ internal sealed interface LyricsTranslationUiState {
         val lines: List<LyricLine>,
         /** Written by Claude rather than Google Translate. */
         val byClaude: Boolean = false,
-        /** Claude was asked and failed; Google Translate stepped in. */
+        /** Which engine produced this translation or reading. */
+        val engine: com.music.bitchord.data.lyrics.LyricsTranslation.Engine =
+            if (byClaude) com.music.bitchord.data.lyrics.LyricsTranslation.Engine.CLAUDE
+            else com.music.bitchord.data.lyrics.LyricsTranslation.Engine.GOOGLE,
+        /** AI was asked and failed; Google Translate stepped in. */
         val claudeFellBack: Boolean = false,
-        /** Why Claude failed, for the status line. */
+        /** Why AI failed, for the status line. */
         val claudeFailure: com.music.bitchord.data.lyrics.ClaudeFailure? = null,
+        /** Which AI provider failed when [claudeFellBack] is true. */
+        val failedProvider: com.music.bitchord.data.lyrics.AiProviderId? = null,
         /** Sonnet's translation, asked because Haiku declined. */
         val sonnetStandIn: Boolean = false,
         /** Read from storage rather than translated just now. */
@@ -3668,7 +3674,7 @@ internal fun rememberLyricsTranslation(
                 )
             ) {
                 is LyricsRomanizationResult.Romanized -> {
-                    romanizationState = LyricsTranslationUiState.Ready(result.lines, byClaude = result.byClaude)
+                    romanizationState = LyricsTranslationUiState.Ready(result.lines, byClaude = result.byClaude, engine = result.engine)
                     wantReading = true
                     LyricsViewMemory.reading.value = true
                     translationTransition++
@@ -3746,7 +3752,7 @@ internal fun rememberLyricsTranslation(
                 }
                 return@launch
             }
-            if (!LyricsViewMemory.autoShowAccepts(result.byClaude, result.claudeFellBack, result.aheadPending)) return@launch
+            if (!LyricsViewMemory.autoShowAccepts(result.byAi, result.claudeFellBack, result.aheadPending)) return@launch
             if (translationState != LyricsTranslationUiState.Idle) return@launch
             translationState = result.toUiState()
             wantTranslation = true
@@ -3766,7 +3772,7 @@ internal fun rememberLyricsTranslation(
                 cacheOnly = true,
             ) as? LyricsRomanizationResult.Romanized ?: return@launch
             if (romanizationState != LyricsTranslationUiState.Idle) return@launch
-            romanizationState = LyricsTranslationUiState.Ready(result.lines, byClaude = result.byClaude)
+            romanizationState = LyricsTranslationUiState.Ready(result.lines, byClaude = result.byClaude, engine = result.engine)
             wantReading = true
         }
     }
@@ -3904,21 +3910,30 @@ internal fun rememberLyricsTranslation(
             status = stringResource(Res.string.lyrics_translation_ahead_waiting)
             statusSuffix = null
         }
-        // Named only when Claude wrote it: Google Translate is the default the
-        // line has always meant, and naming it too would be noise.
+        // Named only when Claude or Gemini wrote it: Google Translate is the default
+        // the line has always meant, and naming it too would be noise.
         showingTranslation && readyTranslation?.sonnetStandIn == true -> {
             status = stringResource(Res.string.lyrics_translated_claude_sonnet, translationLanguageName)
+            statusSuffix = storedSuffix
+        }
+        showingTranslation && readyTranslation?.engine == com.music.bitchord.data.lyrics.LyricsTranslation.Engine.GEMINI -> {
+            status = stringResource(Res.string.lyrics_translated_gemini, translationLanguageName)
             statusSuffix = storedSuffix
         }
         showingTranslation && readyTranslation?.byClaude == true -> {
             status = stringResource(Res.string.lyrics_translated_claude, translationLanguageName)
             statusSuffix = storedSuffix
         }
-        // Claude was on and did not answer: say so, so a flat translation is
-        // understood as Google's stand-in rather than Claude's work.
+        // AI was on and did not answer: say so, so a flat translation is
+        // understood as Google's stand-in rather than AI's work.
         showingTranslation && readyTranslation?.claudeFellBack == true -> {
+            val fallbackRes = if (readyTranslation.failedProvider == com.music.bitchord.data.lyrics.AiProviderId.GEMINI) {
+                Res.string.lyrics_translated_google_fallback_gemini
+            } else {
+                Res.string.lyrics_translated_google_fallback
+            }
             status = stringResource(
-                Res.string.lyrics_translated_google_fallback,
+                fallbackRes,
                 translationLanguageName,
                 claudeFailureLabel(readyTranslation.claudeFailure),
             )
@@ -3927,6 +3942,10 @@ internal fun rememberLyricsTranslation(
         showingTranslation -> {
             status = stringResource(Res.string.lyrics_translated_to, translationLanguageName)
             statusSuffix = storedSuffix
+        }
+        showingRomanization && (romanizationState as? LyricsTranslationUiState.Ready)?.engine == com.music.bitchord.data.lyrics.LyricsTranslation.Engine.GEMINI -> {
+            status = stringResource(Res.string.lyrics_reading_gemini)
+            statusSuffix = null
         }
         showingRomanization && (romanizationState as? LyricsTranslationUiState.Ready)?.byClaude == true -> {
             status = stringResource(Res.string.lyrics_reading_claude)
@@ -3994,8 +4013,10 @@ private fun LyricsTranslationResult.Translated.toUiState(): LyricsTranslationUiS
     LyricsTranslationUiState.Ready(
         lines = lines,
         byClaude = byClaude,
+        engine = engine,
         claudeFellBack = claudeFellBack,
         claudeFailure = claudeFailure,
+        failedProvider = failedProvider,
         sonnetStandIn = sonnetStandIn,
         fromCache = fromCache,
         kept = kept,

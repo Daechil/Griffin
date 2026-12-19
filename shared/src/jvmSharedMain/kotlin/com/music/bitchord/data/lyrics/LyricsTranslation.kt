@@ -53,7 +53,7 @@ import java.io.IOException
  */
 object LyricsTranslation {
     /** Which service wrote a translation, so the player can name it. */
-    enum class Engine { CLAUDE, GOOGLE }
+    enum class Engine { CLAUDE, GEMINI, GOOGLE }
 
     sealed interface Result {
         data class Translated(
@@ -61,10 +61,12 @@ object LyricsTranslation {
             val sourceLanguage: String,
             val fromCache: Boolean,
             val engine: Engine = Engine.GOOGLE,
-            /** Claude was asked first and gave nothing usable, so this is Google's answer instead. */
+            /** AI was asked first and gave nothing usable, so this is Google's answer instead. */
             val claudeFellBack: Boolean = false,
-            /** Why Claude gave nothing usable, when [claudeFellBack]. */
+            /** Why AI gave nothing usable, when [claudeFellBack]. */
             val claudeFailure: ClaudeFailure? = null,
+            /** Which AI provider failed when [claudeFellBack] is true. */
+            val failedProvider: AiProviderId? = null,
             /** Haiku declined the song and Sonnet translated it instead. */
             val sonnetStandIn: Boolean = false,
             /** From the kept store, which nothing clears, rather than the cache; only means anything [fromCache]. */
@@ -80,6 +82,7 @@ object LyricsTranslation {
             val lines: List<LyricLine>,
             val sourceLanguage: String,
             val fromCache: Boolean,
+            val engine: Engine = Engine.GOOGLE,
         ) : RomanizationResult
 
         data object AlreadyRomanized : RomanizationResult
@@ -103,6 +106,7 @@ object LyricsTranslation {
     // paid request (and a few seconds) the next play of that song does not spend.
     private const val MAX_CACHE_BYTES = 30L * 1024L * 1024L
     private const val ENGINE_CLAUDE = "claude"
+    private const val ENGINE_GEMINI = "gemini"
     private const val ENGINE_GOOGLE = "google"
     private const val MAX_BATCH_CHARS = 3_500
     private const val MAX_PARALLEL_REQUESTS = 2
@@ -192,7 +196,7 @@ object LyricsTranslation {
         val sourceLanguage: String,
         val targetLanguage: String,
         val texts: List<String>,
-        /** [ENGINE_CLAUDE] or [ENGINE_GOOGLE]; entries from before this existed are Google's. */
+        /** [ENGINE_CLAUDE], [ENGINE_GEMINI] or [ENGINE_GOOGLE]; entries from before this existed are Google's. */
         val engine: String = ENGINE_GOOGLE,
         /** Sonnet's answer, asked because Haiku declined the song. */
         val sonnetStandIn: Boolean = false,
@@ -248,26 +252,35 @@ object LyricsTranslation {
         val slots = flatten(lines)
         if (slots.isEmpty()) return Result.Unavailable
 
-        // Claude where it is set up and answers in full; whatever goes wrong
-        // there, the lyric sheet must not, so anything short of a complete
-        // answer falls through to Google Translate below — with the reason
-        // kept, for the status line and the diagnostics log.
-        val claudeTried = !googleOnly && claudeEnabled && cleanClaudeKey().isNotEmpty()
+        // Active AI provider (Claude or Gemini, single-choice) where set up;
+        // whatever goes wrong there, fall through to Google Translate below
+        // with the failure reason kept for the status line and diagnostics log.
+        val provider = activeProvider
+        val aiTried = !googleOnly && claudeEnabled && when (provider) {
+            AiProviderId.CLAUDE -> cleanClaudeKey().isNotEmpty()
+            AiProviderId.GEMINI -> GeminiClient.cleanKey().isNotEmpty()
+        }
         var claudeFailure: ClaudeFailure? = null
-        if (claudeTried) {
+        if (aiTried) {
             val attempt = try {
-                claudeEntry(trackId, slots, target, fresh, cacheOnly, via)
+                when (provider) {
+                    AiProviderId.CLAUDE -> claudeEntry(trackId, slots, target, fresh, cacheOnly, via)
+                    AiProviderId.GEMINI -> geminiEntry(trackId, slots, target, fresh, cacheOnly, via)
+                }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
+                val activeModel = if (provider == AiProviderId.GEMINI) GeminiClient.sanitizeModel(geminiModel) else claudeModel
+                val safeDetail = if (provider == AiProviderId.GEMINI) GeminiClient.redactKey(error.toString(), "") else error.toString()
                 ClaudeDiagnostics.record(
                     ClaudeDiagnostics.Entry(
                         at = System.currentTimeMillis(),
                         purpose = ClaudeDiagnostics.PURPOSE_TRANSLATE,
-                        model = claudeModel,
+                        model = activeModel,
+                        provider = provider.wireName,
                         failure = ClaudeFailure.ERROR.name,
                         linesAsked = slots.size,
-                        detail = error.toString(),
+                        detail = safeDetail,
                     ),
                 )
                 ClaudeAttempt(null, fromCache = false, failure = ClaudeFailure.ERROR)
@@ -276,6 +289,7 @@ object LyricsTranslation {
             val entry = attempt.entry
             if (entry != null) {
                 val fromCache = attempt.fromCache
+                val engine = if (provider == AiProviderId.GEMINI) Engine.GEMINI else Engine.CLAUDE
                 return if (sameLanguage(entry.sourceLanguage, target)) {
                     Result.SameLanguage(entry.sourceLanguage)
                 } else {
@@ -283,7 +297,7 @@ object LyricsTranslation {
                         lines = rebuild(lines, slots, keepOwnLines(slots, entry.texts, target)),
                         sourceLanguage = entry.sourceLanguage,
                         fromCache = fromCache,
-                        engine = Engine.CLAUDE,
+                        engine = engine,
                         sonnetStandIn = entry.sonnetStandIn,
                         kept = attempt.kept,
                     )
@@ -307,8 +321,9 @@ object LyricsTranslation {
                     lines = rebuild(lines, slots, keepOwnLines(slots, cached.texts, target)),
                     sourceLanguage = cached.sourceLanguage,
                     fromCache = true,
-                    claudeFellBack = claudeTried,
+                    claudeFellBack = aiTried,
                     claudeFailure = claudeFailure,
+                    failedProvider = if (aiTried) provider else null,
                     kept = keptNow,
                 )
             }
@@ -376,8 +391,9 @@ object LyricsTranslation {
                 lines = rebuild(lines, slots, keepOwnLines(slots, translated, target)),
                 sourceLanguage = source,
                 fromCache = false,
-                claudeFellBack = claudeTried,
+                claudeFellBack = aiTried,
                 claudeFailure = claudeFailure,
+                failedProvider = if (aiTried) provider else null,
             )
         }
     }
@@ -459,6 +475,18 @@ object LyricsTranslation {
      */
     @Volatile
     var claudeEnabled: Boolean = false
+
+    /** Active single-choice AI provider (CLAUDE by default, or GEMINI). */
+    @Volatile
+    var activeProvider: AiProviderId = AiProviderId.CLAUDE
+
+    /** Selected Gemini model from [GeminiClient.ALLOWED_MODELS]. */
+    @Volatile
+    var geminiModel: String = GeminiClient.GEMINI_FLASH
+
+    /** Whether Gemini is used on the free tier ($0, no USD cap gating). */
+    @Volatile
+    var geminiFreeTier: Boolean = true
 
     /** The Claude API key from the Anthropic Console, set by the app's settings. Never committed. */
     @Volatile
@@ -616,6 +644,101 @@ object LyricsTranslation {
             val key = cleanClaudeKey()
             return key.isNotEmpty() && key != rejectedClaudeKey
         }
+
+    /** True while the currently selected AI provider ([activeProvider]) has a usable key. */
+    val aiKeyUsable: Boolean
+        get() = when (activeProvider) {
+            AiProviderId.CLAUDE -> claudeKeyUsable
+            AiProviderId.GEMINI -> GeminiClient.keyUsable
+        }
+
+    /** True when the currently selected AI provider has reached its spending limit. */
+    fun activeOverBudget(): Boolean = when (activeProvider) {
+        AiProviderId.CLAUDE -> claudeOverBudget()
+        AiProviderId.GEMINI -> if (geminiFreeTier) false else GeminiClient.overBudget()
+    }
+
+    internal fun claudeTranslationCachePrefix(trackId: String): String =
+        "claude\u0000$translationSpeech\u0000$translationMode\u0000$trackId"
+
+    internal fun geminiTranslationCachePrefix(trackId: String, model: String = geminiModel): String =
+        "gemini\u0000${GeminiClient.sanitizeModel(model)}\u0000$translationSpeech\u0000$translationMode\u0000$trackId"
+
+    internal fun geminiReadingCachePrefix(trackId: String, model: String = geminiModel): String =
+        "gemini_reading\u0000${GeminiClient.sanitizeModel(model)}\u0000$trackId"
+
+    internal fun geminiFuriganaCachePrefix(trackId: String, model: String = geminiModel): String =
+        "gemini_furigana\u0000${GeminiClient.sanitizeModel(model)}\u0000$trackId"
+
+    internal fun geminiMeaningCachePrefix(trackId: String, model: String = geminiModel): String =
+        "gemini_meaning\u0000${GeminiClient.sanitizeModel(model)}\u0000$trackId"
+
+    private suspend fun geminiEntry(
+        trackId: String,
+        slots: List<TextSlot>,
+        target: String,
+        fresh: Boolean,
+        cacheOnly: Boolean = false,
+        via: String = VIA_PLAYER,
+    ): ClaudeAttempt {
+        val model = GeminiClient.sanitizeModel(geminiModel)
+        val prefix = geminiTranslationCachePrefix(trackId, model)
+        val cacheKey = cacheKey(prefix, target, slots)
+        val cached = if (fresh) null else memory.get(cacheKey) ?: readCache(cacheKey)?.also { memory.put(cacheKey, it) }
+        if (cached != null && cached.version == CACHE_VERSION && cached.texts.size == slots.size &&
+            repeatedAcrossLines(cached.texts, slots.map { it.text }) == null
+        ) {
+            if (keepClaude(trackId) && !isKept(cacheKey)) writeCache(cacheKey, cached, keep = true)
+            val keptNow = isKept(cacheKey)
+            noteStored(cacheKey, trackId, KIND_TRANSLATION, cached.copy(engine = ENGINE_GEMINI), target, model = model, kept = keptNow, via = null, styled = true)
+            writeLineMap(prefix, target, slots, cached.copy(engine = ENGINE_GEMINI), keptNow, onlyOnce = true)
+            return ClaudeAttempt(cached.copy(engine = ENGINE_GEMINI), fromCache = true, failure = null, kept = keptNow)
+        }
+        if (cacheOnly) return ClaudeAttempt(null, fromCache = false, failure = null)
+        val reply = requestGeminiTranslation(slots, target, model, trackId = trackId)
+        val answer = reply.value ?: return ClaudeAttempt(null, fromCache = false, failure = reply.failure ?: ClaudeFailure.ERROR)
+        val entry = CachedTranslation(
+            sourceLanguage = answer.sourceLanguage,
+            targetLanguage = target,
+            texts = answer.translations.mapIndexed { index, text -> text.ifBlank { slots[index].text } },
+            engine = ENGINE_GEMINI,
+        )
+        memory.put(cacheKey, entry)
+        val keep = keepClaude(trackId) || isKept(cacheKey)
+        writeCache(cacheKey, entry, keep = keep)
+        noteStored(cacheKey, trackId, KIND_TRANSLATION, entry, target, model = model, kept = keep && keepDir != null, via = via, styled = true)
+        writeLineMap(prefix, target, slots, entry, keep)
+        return ClaudeAttempt(entry, fromCache = false, failure = null)
+    }
+
+    private suspend fun requestGeminiTranslation(
+        slots: List<TextSlot>,
+        target: String,
+        model: String,
+        reading: Boolean = false,
+        trackId: String? = null,
+        furigana: Furigana.Script? = null,
+    ): ClaudeResult<BatchAnswer> {
+        val shape = AnswerShape.INDEXED
+        val input = translationInput(slots, target, trackId)
+        val res = GeminiClient.ask(
+            purpose = when {
+                furigana != null -> ClaudeDiagnostics.PURPOSE_FURIGANA
+                reading -> ClaudeDiagnostics.PURPOSE_READING
+                else -> ClaudeDiagnostics.PURPOSE_TRANSLATE
+            },
+            model = model,
+            system = when {
+                furigana != null -> furiganaInstruction(furigana, shape)
+                reading -> readingInstruction(target, slots.size, shape)
+                else -> translationInstruction(target, slots.size, shape)
+            },
+            input = input,
+            schema = schemaFor(shape, slots.size),
+            linesAsked = slots.size,
+        ) { text, _ -> parseTranslation(text, slots.map { it.text }, shape) }
+        return ClaudeResult(res.value, res.failure)
+    }
 
     /**
      * Claude's answer for the whole song, cached separately from Google's so
@@ -867,6 +990,7 @@ object LyricsTranslation {
             effort = if (furigana != null) furiganaEffort else "medium",
             linesAsked = slots.size,
             cache = true,
+            forceProvider = AiProviderId.CLAUDE,
         ) { text -> parseTranslation(text, slots.map { it.text }, shape) }
         // The numbered array, as a batch asks: the per-line schema was refused
         // for a song of ordinary length, and a schema that changes with the
@@ -1020,8 +1144,24 @@ object LyricsTranslation {
         tools: kotlinx.serialization.json.JsonArray? = null,
         /** The instruction marked for the prompt cache; see [claudeBody]. */
         cache: Boolean = false,
+        /** Explicit provider override; null follows [activeProvider] (single-choice). */
+        forceProvider: AiProviderId? = null,
         parse: (String) -> Parsed<T>,
     ): ClaudeResult<T> {
+        val resolvedProvider = forceProvider ?: activeProvider
+        if (resolvedProvider == AiProviderId.GEMINI) {
+            val result = GeminiClient.ask(
+                purpose = purpose,
+                system = system,
+                model = GeminiClient.sanitizeModel(geminiModel),
+                input = input,
+                schema = schema,
+                maxTokens = maxTokens,
+                linesAsked = linesAsked,
+                useGoogleSearch = false,
+            ) { text, _ -> parse(text) }
+            return ClaudeResult(result.value, result.failure)
+        }
         val key = cleanClaudeKey()
         val started = System.nanoTime()
         // The answer's usage, once there is one: the cache figures go in the log whatever else does.
@@ -1848,18 +1988,49 @@ object LyricsTranslation {
         trackId: String,
         lines: List<LyricLine>,
         targetLanguageTag: String,
-        /** Asked for this one song even though Settings reads with the free reading: "ask Claude instead". */
+        /** Asked for this one song even though Settings reads with the free reading: "ask AI instead". */
         force: Boolean = false,
         /** Only a reading already stored or translated ahead, which costs nothing: never a request. */
         storedOnly: Boolean = false,
         /** Looked up on the player's own, not for a tap: lyrics that differ from the batch's are not reported. */
         quiet: Boolean = false,
     ): RomanizationResult? {
-        if (!storedOnly && (!claudeEnabled || (!claudeReadingEnabled && !force) || cleanClaudeKey().isEmpty())) return null
+        val provider = activeProvider
+        val hasKey = when (provider) {
+            AiProviderId.CLAUDE -> cleanClaudeKey().isNotEmpty()
+            AiProviderId.GEMINI -> GeminiClient.cleanKey().isNotEmpty()
+        }
+        if (!storedOnly && (!claudeEnabled || (!claudeReadingEnabled && !force) || !hasKey)) return null
         val target = targetLanguageTag.trim()
         if (target.isBlank() || lines.isEmpty()) return null
         val slots = flatten(lines)
         if (slots.isEmpty() || alreadyInScriptOf(target, slots)) return null
+        if (provider == AiProviderId.GEMINI) {
+            val gModel = GeminiClient.sanitizeModel(geminiModel)
+            val cacheKey = cacheKey(geminiReadingCachePrefix(trackId, gModel), target, slots)
+            val cached = memory.get(cacheKey) ?: readCache(cacheKey)?.also { memory.put(cacheKey, it) }
+            if (cached != null && cached.version == CACHE_VERSION && cached.texts.size == slots.size &&
+                repeatedAcrossLines(cached.texts, slots.map { it.text }) == null
+            ) {
+                if (keepClaude(trackId) && !isKept(cacheKey)) writeCache(cacheKey, cached, keep = true)
+                noteStored(cacheKey, trackId, KIND_READING, cached.copy(engine = ENGINE_GEMINI), target, model = gModel, kept = isKept(cacheKey), via = null)
+                return RomanizationResult.Romanized(rebuild(lines, slots, cached.texts), cached.sourceLanguage, fromCache = true, engine = Engine.GEMINI)
+            }
+            if (storedOnly) return null
+            val reply = requestGeminiTranslation(slots, target, gModel, reading = true, trackId = trackId)
+            val answer = reply.value ?: return null
+            val entry = CachedTranslation(
+                sourceLanguage = answer.sourceLanguage,
+                targetLanguage = target,
+                texts = answer.translations.mapIndexed { index, text -> text.ifBlank { slots[index].text } },
+                engine = ENGINE_GEMINI,
+            )
+            memory.put(cacheKey, entry)
+            val keepReading = keepClaude(trackId) || isKept(cacheKey)
+            writeCache(cacheKey, entry, keep = keepReading)
+            noteStored(cacheKey, trackId, KIND_READING, entry, target, model = gModel, kept = keepReading && keepDir != null, via = VIA_PLAYER)
+            return RomanizationResult.Romanized(rebuild(lines, slots, entry.texts), entry.sourceLanguage, fromCache = false, engine = Engine.GEMINI)
+        }
         val cacheKey = cacheKey("reading\u0000$trackId", target, slots)
         val cached = memory.get(cacheKey) ?: readCache(cacheKey)?.also { memory.put(cacheKey, it) }
         if (cached != null && cached.version == CACHE_VERSION && cached.texts.size == slots.size &&
@@ -1867,13 +2038,13 @@ object LyricsTranslation {
         ) {
             if (keepClaude(trackId) && !isKept(cacheKey)) writeCache(cacheKey, cached, keep = true)
             noteStored(cacheKey, trackId, KIND_READING, cached, target, model = null, kept = isKept(cacheKey), via = null)
-            return RomanizationResult.Romanized(rebuild(lines, slots, cached.texts), cached.sourceLanguage, fromCache = true)
+            return RomanizationResult.Romanized(rebuild(lines, slots, cached.texts), cached.sourceLanguage, fromCache = true, engine = Engine.CLAUDE)
         }
         fromAhead(trackId, "reading\u0000$trackId", target, slots, report = !quiet)?.let { ahead ->
             memory.put(cacheKey, ahead)
             writeCache(cacheKey, ahead, keep = true)
             noteStored(cacheKey, trackId, KIND_READING, ahead, target, model = null, kept = keepDir != null, via = VIA_AHEAD)
-            return RomanizationResult.Romanized(rebuild(lines, slots, ahead.texts), ahead.sourceLanguage, fromCache = true)
+            return RomanizationResult.Romanized(rebuild(lines, slots, ahead.texts), ahead.sourceLanguage, fromCache = true, engine = Engine.CLAUDE)
         }
         if (storedOnly) return null
         val model = claudeModel
@@ -1894,13 +2065,13 @@ object LyricsTranslation {
         val keepReading = keepClaude(trackId) || isKept(cacheKey)
         writeCache(cacheKey, entry, keep = keepReading)
         noteStored(cacheKey, trackId, KIND_READING, entry, target, model = readingModel, kept = keepReading && keepDir != null, via = VIA_PLAYER)
-        return RomanizationResult.Romanized(rebuild(lines, slots, entry.texts), entry.sourceLanguage, fromCache = false)
+        return RomanizationResult.Romanized(rebuild(lines, slots, entry.texts), entry.sourceLanguage, fromCache = false, engine = Engine.CLAUDE)
     }
 
     /**
      * KO: furigana for [lines] — each kanji word's reading in [script] — from
-     * Claude, for the lyric panel's ふ button; kept per song and script like a
-     * reading. Null when Claude is off or not set up, the song is not Japanese
+     * the active AI provider, for the lyric panel's ふ button; kept per song and script like a
+     * reading. Null when AI is off or not set up, the song is not Japanese
      * with kanji ([Furigana.wanted]), or the request failed; [storedOnly] never
      * asks. Every line is held to its original by [Furigana.checked].
      */
@@ -1910,14 +2081,48 @@ object LyricsTranslation {
         script: Furigana.Script,
         storedOnly: Boolean = false,
     ): FuriganaLines? {
-        if (!storedOnly && (!claudeEnabled || cleanClaudeKey().isEmpty())) return null
+        val provider = activeProvider
+        val hasKey = when (provider) {
+            AiProviderId.CLAUDE -> cleanClaudeKey().isNotEmpty()
+            AiProviderId.GEMINI -> GeminiClient.cleanKey().isNotEmpty()
+        }
+        if (!storedOnly && (!claudeEnabled || !hasKey)) return null
         if (lines.isEmpty()) return null
         val slots = flatten(lines)
         if (slots.isEmpty() || !Furigana.wanted(slots.map { it.text })) return null
         val target = script.tag
+        fun shown(texts: List<String>, fromCache: Boolean) = FuriganaLines(furiganaByLine(lines, slots, texts, script), fromCache)
+        if (provider == AiProviderId.GEMINI) {
+            val gModel = GeminiClient.sanitizeModel(geminiModel)
+            val prefix = geminiFuriganaCachePrefix(trackId, gModel)
+            val cacheKey = cacheKey(prefix, target, slots)
+            val cached = memory.get(cacheKey) ?: readCache(cacheKey)?.also { memory.put(cacheKey, it) }
+            if (cached != null && cached.version == CACHE_VERSION && cached.texts.size == slots.size) {
+                if (keepClaude(trackId) && !isKept(cacheKey)) writeCache(cacheKey, cached, keep = true)
+                noteStored(cacheKey, trackId, KIND_FURIGANA, cached.copy(engine = ENGINE_GEMINI), target, model = gModel, kept = isKept(cacheKey), via = null)
+                return shown(cached.texts, fromCache = true)
+            }
+            if (storedOnly) return null
+            val asked = furiganaLinesOf(slots)
+            if (asked.isEmpty()) return null
+            val askedSlots = asked.map { slots[it] }
+            val reply = requestGeminiTranslation(askedSlots, target, gModel, trackId = trackId, furigana = script)
+            val answer = reply.value ?: return null
+            val entry = CachedTranslation(
+                sourceLanguage = answer.sourceLanguage,
+                targetLanguage = target,
+                texts = expandFurigana(slots.map { it.text }, asked, answer.translations, script),
+                engine = ENGINE_GEMINI,
+            )
+            memory.put(cacheKey, entry)
+            val keep = keepClaude(trackId) || isKept(cacheKey)
+            writeCache(cacheKey, entry, keep = keep)
+            noteStored(cacheKey, trackId, KIND_FURIGANA, entry, target, model = gModel, kept = keep && keepDir != null, via = VIA_PLAYER)
+            translationsChanged.update { it + 1 }
+            return shown(entry.texts, fromCache = false)
+        }
         val prefix = "furigana\u0000$trackId"
         val cacheKey = cacheKey(prefix, target, slots)
-        fun shown(texts: List<String>, fromCache: Boolean) = FuriganaLines(furiganaByLine(lines, slots, texts, script), fromCache)
         val cached = memory.get(cacheKey) ?: readCache(cacheKey)?.also { memory.put(cacheKey, it) }
         if (cached != null && cached.version == CACHE_VERSION && cached.texts.size == slots.size) {
             if (keepClaude(trackId) && !isKept(cacheKey)) writeCache(cacheKey, cached, keep = true)
@@ -2251,9 +2456,13 @@ object LyricsTranslation {
         val target = targetLanguageTag.trim()
         if (target.isBlank()) return null
         val order = if (claudeEnabled) {
-            listOf(claudePrefix(trackId), googlePrefix(trackId))
+            if (activeProvider == AiProviderId.GEMINI) {
+                listOf(geminiTranslationCachePrefix(trackId), claudePrefix(trackId), googlePrefix(trackId))
+            } else {
+                listOf(claudePrefix(trackId), geminiTranslationCachePrefix(trackId), googlePrefix(trackId))
+            }
         } else {
-            listOf(googlePrefix(trackId), claudePrefix(trackId))
+            listOf(googlePrefix(trackId), claudePrefix(trackId), geminiTranslationCachePrefix(trackId))
         }
         for (prefix in order) {
             val map = readCache(aheadKey(prefix, target)) ?: continue
@@ -2672,6 +2881,8 @@ object LyricsTranslation {
         val artist: String? = null,
     ) {
         val byClaude: Boolean get() = engine == ENGINE_CLAUDE
+        val byGemini: Boolean get() = engine == ENGINE_GEMINI
+        val byAi: Boolean get() = engine == ENGINE_CLAUDE || engine == ENGINE_GEMINI
     }
 
     /** Names a song by its id, for answers noted where only the id is known. Set by the app. */
@@ -2758,7 +2969,16 @@ object LyricsTranslation {
         }
     }
 
-    private suspend fun noteMeaning(key: String, trackId: String, target: String, title: String, artist: String, model: String?, via: String?) {
+    private suspend fun noteMeaning(
+        key: String,
+        trackId: String,
+        target: String,
+        title: String,
+        artist: String,
+        model: String?,
+        via: String?,
+        engine: String = ENGINE_CLAUDE,
+    ) {
         runCatching {
             withIndex { map ->
                 val old = map[key]
@@ -2766,7 +2986,7 @@ object LyricsTranslation {
                     key = key,
                     trackId = trackId,
                     kind = KIND_MEANING,
-                    engine = ENGINE_CLAUDE,
+                    engine = engine,
                     model = model ?: old?.model,
                     target = target,
                     kept = true,
@@ -2837,7 +3057,7 @@ object LyricsTranslation {
         val keys = ArrayList<String>()
         for (file in files) {
             val value = readTranslationFile(file) ?: continue
-            if (value.engine != ENGINE_CLAUDE) continue
+            if (value.engine != ENGINE_CLAUDE && value.engine != ENGINE_GEMINI) continue
             val key = file.name.removeSuffix(".json.gz")
             diskMutex.withLock {
                 runCatching {
@@ -2962,6 +3182,12 @@ object LyricsTranslation {
             for (speech in listOf(SPEECH_AUTO, SPEECH_CASUAL, SPEECH_POLITE)) {
                 for (mode in listOf(MODE_NATURAL, MODE_LITERAL)) add("claude\u0000$speech\u0000$mode\u0000$trackId")
             }
+            for (gModel in GeminiClient.ALLOWED_MODELS) {
+                add("gemini_reading\u0000$gModel\u0000$trackId")
+                for (speech in listOf(SPEECH_AUTO, SPEECH_CASUAL, SPEECH_POLITE)) {
+                    for (mode in listOf(MODE_NATURAL, MODE_LITERAL)) add("gemini\u0000$gModel\u0000$speech\u0000$mode\u0000$trackId")
+                }
+            }
         }
         val lineMapKeys = wantedTargets.flatMap { target -> prefixes.map { aheadKey(it, target) } }
         val cleared = withContext(Dispatchers.IO) {
@@ -3034,8 +3260,8 @@ object LyricsTranslation {
                 songs = of.map { it.trackId }.toSet().size,
                 bytes = of.sumOf { sizes[if (meaning) "m:" + it.key else it.key] ?: 0L },
             )
-            val claude = answers.filter { it.kind == KIND_TRANSLATION && it.byClaude }
-            val google = answers.filter { it.kind == KIND_TRANSLATION && !it.byClaude }
+            val claude = answers.filter { it.kind == KIND_TRANSLATION && it.byAi }
+            val google = answers.filter { it.kind == KIND_TRANSLATION && !it.byAi }
             val reading = answers.filter { it.kind == KIND_READING || it.kind == KIND_FURIGANA }
             val meaning = answers.filter { it.kind == KIND_MEANING }
             val placed = answers.map { if (it.kind == KIND_MEANING) "m:" + it.key else it.key }.toSet()
@@ -3135,7 +3361,8 @@ object LyricsTranslation {
                     ?.listFiles { file -> file.name.endsWith(".json.gz") }
                     .orEmpty()
                     .forEach { file ->
-                        if (file.name !in keptNames && readTranslationFile(file)?.engine == ENGINE_CLAUDE) add("cache", file)
+                        val engine = readTranslationFile(file)?.engine
+                        if (file.name !in keptNames && (engine == ENGINE_CLAUDE || engine == ENGINE_GEMINI)) add("cache", file)
                     }
                 (keepDir ?: cacheDir)?.let { File(it, MEANING_DIRECTORY) }
                     ?.listFiles { file -> file.name.endsWith(".json") }
@@ -3268,6 +3495,8 @@ object LyricsTranslation {
         /** The song's background from a web search, shown apart and marked as such; empty for none. */
         val background: String = "",
         val backgroundSources: List<String> = emptyList(),
+        /** Provider wire name ("claude" or "gemini"); defaults to "claude" for legacy stored meanings. */
+        val provider: String = ENGINE_CLAUDE,
     )
 
     /** One line of the song quoted, and what it says. */
@@ -3310,22 +3539,30 @@ object LyricsTranslation {
         targetLanguageTag: String,
     ): MeaningResult {
         val target = targetLanguageTag.trim().ifBlank { "en" }
-        val key = cacheKey("meaning\u0000$trackId", target, emptyList())
+        val provider = activeProvider
+        val gModel = GeminiClient.sanitizeModel(geminiModel)
+        val key = if (provider == AiProviderId.GEMINI) {
+            cacheKey(geminiMeaningCachePrefix(trackId, gModel), target, emptyList())
+        } else {
+            cacheKey("meaning\u0000$trackId", target, emptyList())
+        }
+        val providerEngine = provider.wireName
         // A background looked up since the explanation was written is shown with it too.
         fun withBackground(value: SongMeaning): SongMeaning {
             if (value.background.isNotBlank()) return value
-            val found = SongBackgrounds.stored(title, artist)?.takeIf { it.found } ?: return value
+            val found = SongBackgrounds.stored(title, artist, provider = provider)?.takeIf { it.found } ?: return value
             return value.copy(background = found.background, backgroundSources = found.sources)
         }
         meanings.get(key)?.let { return MeaningResult.Ready(withBackground(it)) }
         readStored(MEANING_DIRECTORY, key)
             ?.let { text -> runCatching { json.decodeFromString<SongMeaning>(text) }.getOrNull() }
             ?.let {
-                meanings.put(key, it)
-                noteMeaning(key, trackId, target, title, artist, model = null, via = null)
-                return MeaningResult.Ready(withBackground(it))
+                val tagged = if (provider == AiProviderId.GEMINI) it.copy(provider = ENGINE_GEMINI) else it
+                meanings.put(key, tagged)
+                noteMeaning(key, trackId, target, title, artist, model = if (provider == AiProviderId.GEMINI) gModel else null, via = null, engine = providerEngine)
+                return MeaningResult.Ready(withBackground(tagged))
             }
-        if (!claudeKeyUsable) return MeaningResult.NoKey
+        if (!aiKeyUsable) return MeaningResult.NoKey
 
         val lyricText = lines
             .map { it.text.trim() }
@@ -3357,8 +3594,9 @@ object LyricsTranslation {
                 input = input.toString(),
                 schema = MEANING_SCHEMA,
                 effort = "medium",
+                forceProvider = provider,
             ) { text ->
-                parseMeaning(text)?.let { Parsed<SongMeaning>(it) }
+                parseMeaning(text)?.let { Parsed<SongMeaning>(it.copy(provider = providerEngine)) }
                     ?: Parsed<SongMeaning>(null, ClaudeFailure.BAD_ANSWER, detail = "summary or meaning missing")
             }.value
         } catch (cancelled: CancellationException) {
@@ -3367,11 +3605,12 @@ object LyricsTranslation {
             null
         }
         if (answer == null) {
-            return if (claudeKeyUsable) MeaningResult.Unavailable else MeaningResult.NoKey
+            return if (aiKeyUsable) MeaningResult.Unavailable else MeaningResult.NoKey
         }
         meanings.put(key, answer)
         writeStored(MEANING_DIRECTORY, key, json.encodeToString(answer), MAX_MEANING_BYTES)
-        noteMeaning(key, trackId, target, title, artist, model = claudeModel, via = VIA_PLAYER)
+        val usedModel = if (provider == AiProviderId.GEMINI) gModel else claudeModel
+        noteMeaning(key, trackId, target, title, artist, model = usedModel, via = VIA_PLAYER, engine = providerEngine)
         return MeaningResult.Ready(withBackground(answer))
     }
 
@@ -3472,8 +3711,8 @@ object LyricsTranslation {
      * finds nothing in them.
      */
     suspend fun nativeName(title: String, artist: String): NativeNameResult {
-        // Claude switched off means no Claude requests, this one included.
-        if (!claudeEnabled || !claudeKeyUsable) return NativeNameResult.Unavailable()
+        // AI switched off means no AI requests, this one included.
+        if (!claudeEnabled || !aiKeyUsable) return NativeNameResult.Unavailable()
         val input = buildJsonObject {
             put("title", title)
             put("artist", artist)

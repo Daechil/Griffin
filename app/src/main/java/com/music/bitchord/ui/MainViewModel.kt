@@ -3640,7 +3640,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private suspend fun matchSpotify(track: SpotifyTrack, fresh: Boolean = false): SpotifyAnswer {
         if (!fresh) com.music.bitchord.data.spotify.SpotifyMatchMemory.get(track.id)?.let { return SpotifyAnswer(it.song, true, it.miss) }
         val useClaude = com.music.bitchord.data.settings.AppSettings.spotifyClaudeMatch.value &&
-            com.music.bitchord.data.lyrics.LyricsTranslation.claudeKeyUsable
+            com.music.bitchord.data.lyrics.LyricsTranslation.aiKeyUsable
         val outcome = com.music.bitchord.data.spotify.SpotifyClaudeMatch.match(track, useClaude = useClaude)
         // A settled answer is kept — a version found by the rules too, so reopening the
         // playlist does not search YouTube Music again; "none" only when Claude said so.

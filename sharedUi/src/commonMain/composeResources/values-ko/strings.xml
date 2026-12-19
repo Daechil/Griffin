@@ -97,15 +97,18 @@
     <string name="lyrics_share_pick_limit">카드가 꽉 찼어요</string>
     <string name="lyrics_translated_to">%1$s 번역 완료</string>
     <string name="lyrics_translated_claude">%1$s 번역 · Claude</string>
+    <string name="lyrics_translated_gemini">%1$s 번역 · Gemini</string>
     <string name="lyrics_translated_claude_sonnet">%1$s 번역 · Claude Sonnet (Haiku 거절)</string>
     <string name="lyrics_translation_fresh">방금 번역</string>
     <string name="lyrics_translation_kept">보관함에서</string>
     <string name="lyrics_translation_cached">캐시에서</string>
     <string name="lyrics_translation_ahead_waiting">Claude 미리 번역 대기 중 · 도착하면 바뀌어요</string>
     <string name="lyrics_reading_claude">발음 · Claude</string>
+    <string name="lyrics_reading_gemini">발음 · Gemini</string>
     <string name="claude_fail_budget">월 한도 도달</string>
     <string name="claude_fail_daily_budget">오늘 한도 도달</string>
     <string name="lyrics_translated_google_fallback">%1$s 번역 · Google 번역 (Claude: %2$s)</string>
+    <string name="lyrics_translated_google_fallback_gemini">%1$s 번역 · Google 번역 (Gemini: %2$s)</string>
     <string name="claude_fail_cooldown">요청 한도로 잠시 쉬는 중</string>
     <string name="claude_fail_key_rejected">키 거부</string>
     <string name="claude_fail_no_credit">크레딧 부족</string>
@@ -132,6 +135,7 @@
     <string name="song_background_source">출처 %1$s · 웹 검색 요약이라 틀릴 수 있어요</string>
     <string name="song_meaning_retry">다시 시도</string>
     <string name="song_meaning_footer">Claude가 가사를 바탕으로 작성한 해석이에요. 틀릴 수 있어요.</string>
+    <string name="song_meaning_footer_gemini">Gemini가 가사를 바탕으로 작성한 해석이에요. 틀릴 수 있어요.</string>
     <string name="lyrics_translation_unavailable">지금은 번역을 사용할 수 없어요</string>
     <string name="medium_quality">중간 음질</string>
     <string name="mono">모노</string>

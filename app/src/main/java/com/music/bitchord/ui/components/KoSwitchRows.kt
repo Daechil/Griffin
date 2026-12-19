@@ -113,6 +113,86 @@ fun ClaudeKeyRecheckRow(title: String) {
     )
 }
 
+/** Clears Gemini's independent rejection flag without touching Claude's key state. */
+@androidx.compose.runtime.Composable
+fun GeminiKeyRecheckRow(title: String) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    com.music.bitchord.ui.screens.SettingsRow(
+        icon = com.music.bitchord.ui.icons.SfIcons.AutoAwesome,
+        title = title,
+        subtitle = androidx.compose.ui.res.stringResource(com.music.bitchord.R.string.gemini_key_recheck_subtitle),
+        onClick = {
+            com.music.bitchord.data.lyrics.GeminiClient.clearKeyRejection()
+            ClaudeKeyCheck.forgetGemini(context)
+            android.widget.Toast.makeText(
+                context,
+                context.getString(com.music.bitchord.R.string.gemini_key_recheck_done),
+                android.widget.Toast.LENGTH_SHORT,
+            ).show()
+        },
+    )
+}
+
+/** Single-choice AI provider picker (Claude / Gemini); switching keeps both saved API keys intact. */
+@androidx.compose.runtime.Composable
+fun AiProviderSelectorRow(title: String) {
+    val provider by com.music.bitchord.data.settings.AppSettings.aiProvider.collectAsStateWithLifecycle()
+    val providers = listOf(
+        com.music.bitchord.data.lyrics.AiProviderId.CLAUDE,
+        com.music.bitchord.data.lyrics.AiProviderId.GEMINI,
+    )
+    com.music.bitchord.ui.screens.SettingsRow(
+        icon = com.music.bitchord.ui.icons.SfIcons.AutoAwesome,
+        title = title,
+        subtitle = androidx.compose.ui.res.stringResource(com.music.bitchord.R.string.ai_provider_subtitle),
+    )
+    com.music.bitchord.ui.screens.SegmentedControl(
+        options = providers.map { it.displayName },
+        selectedIndex = providers.indexOf(provider).coerceAtLeast(0),
+        onSelect = { idx -> com.music.bitchord.data.settings.AppSettings.setAiProvider(providers[idx]) },
+        modifier = androidx.compose.ui.Modifier.padding(
+            start = com.music.bitchord.ui.screens.TEXT_INSET,
+            end = com.music.bitchord.ui.screens.ROW_INSET,
+            bottom = 14.dp,
+        ),
+    )
+}
+
+/** Gemini free-tier switch: ON shows $0 + today's requests, OFF shows paid USD estimate + today's requests. */
+@androidx.compose.runtime.Composable
+fun GeminiFreeTierRow(title: String) {
+    val freeTier by com.music.bitchord.data.settings.AppSettings.geminiFreeTier.collectAsStateWithLifecycle()
+    val todayReqs by com.music.bitchord.data.settings.AppSettings.geminiTodayRequests.collectAsStateWithLifecycle()
+    val usage by com.music.bitchord.data.settings.AppSettings.geminiUsage.collectAsStateWithLifecycle()
+    val countToday = if (todayReqs.day == java.time.LocalDate.now().toString()) todayReqs.count else 0
+    val format = koFormat()
+    val subtitle = if (freeTier) {
+        androidx.compose.ui.res.stringResource(com.music.bitchord.R.string.gemini_free_tier_subtitle_on, countToday)
+    } else {
+        // Trigger recomposition when usage changes.
+        val usd = androidx.compose.runtime.remember(usage, freeTier) {
+            com.music.bitchord.data.settings.AppSettings.geminiEstimatedUsdThisMonth()
+        }
+        androidx.compose.ui.res.stringResource(
+            com.music.bitchord.R.string.gemini_free_tier_subtitle_off,
+            format.money(usd),
+            countToday,
+        )
+    }
+    com.music.bitchord.ui.screens.SettingsRow(
+        icon = com.music.bitchord.ui.icons.SfIcons.Tune,
+        title = title,
+        subtitle = subtitle,
+        trailing = {
+            IosSwitch(
+                checked = freeTier,
+                onCheckedChange = com.music.bitchord.data.settings.AppSettings::setGeminiFreeTier,
+            )
+        },
+        onClick = { com.music.bitchord.data.settings.AppSettings.setGeminiFreeTier(!freeTier) },
+    )
+}
+
 /** The size of the translation and pronunciation lines under each lyric: small, normal, large. */
 @androidx.compose.runtime.Composable
 fun LyricsSubSizeRow(title: String) {
@@ -171,6 +251,8 @@ fun AutoBackupSizeRow(title: String) {
  */
 @androidx.compose.runtime.Composable
 fun SongBackgroundRows(title: String) {
+    val provider by com.music.bitchord.data.settings.AppSettings.aiProvider.collectAsStateWithLifecycle()
+    val geminiFreeTier by com.music.bitchord.data.settings.AppSettings.geminiFreeTier.collectAsStateWithLifecycle()
     val on by com.music.bitchord.data.settings.AppSettings.songBackground.collectAsStateWithLifecycle()
     val widen by com.music.bitchord.data.settings.AppSettings.songBackgroundWiden.collectAsStateWithLifecycle()
     val sonnet by com.music.bitchord.data.settings.AppSettings.songBackgroundSonnet.collectAsStateWithLifecycle()
@@ -179,11 +261,19 @@ fun SongBackgroundRows(title: String) {
             com.music.bitchord.data.lyrics.SongBackgrounds.storedCount().first
         }
     }.value
-    val cost = androidx.compose.ui.res.stringResource(
-        com.music.bitchord.R.string.song_background_cost,
-        androidx.compose.ui.res.stringResource(if (sonnet) com.music.bitchord.R.string.song_background_cost_sonnet else com.music.bitchord.R.string.song_background_cost_haiku),
-        if (sonnet) "Sonnet" else "Haiku",
-    )
+    val isGemini = provider == com.music.bitchord.data.lyrics.AiProviderId.GEMINI
+    val cost = if (isGemini) {
+        androidx.compose.ui.res.stringResource(
+            if (geminiFreeTier) com.music.bitchord.R.string.song_background_cost_gemini_free
+            else com.music.bitchord.R.string.song_background_cost_gemini_paid,
+        )
+    } else {
+        androidx.compose.ui.res.stringResource(
+            com.music.bitchord.R.string.song_background_cost,
+            androidx.compose.ui.res.stringResource(if (sonnet) com.music.bitchord.R.string.song_background_cost_sonnet else com.music.bitchord.R.string.song_background_cost_haiku),
+            if (sonnet) "Sonnet" else "Haiku",
+        )
+    }
     com.music.bitchord.ui.screens.SettingsRow(
         icon = com.music.bitchord.ui.icons.SfIcons.Language,
         title = title,
@@ -194,7 +284,7 @@ fun SongBackgroundRows(title: String) {
         },
         onClick = { com.music.bitchord.data.settings.AppSettings.setSongBackground(!on) },
     )
-    if (on) {
+    if (on && !isGemini) {
         com.music.bitchord.ui.screens.SettingsSubRow(
             title = androidx.compose.ui.res.stringResource(com.music.bitchord.R.string.song_background_widen),
             subtitle = androidx.compose.ui.res.stringResource(com.music.bitchord.R.string.song_background_widen_subtitle),

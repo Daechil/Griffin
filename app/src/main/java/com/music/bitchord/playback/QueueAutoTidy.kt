@@ -39,7 +39,7 @@ internal class QueueAutoTidy(private val scope: CoroutineScope, private val play
 
     fun onQueueChanged() {
         if (!AppSettings.queueTidyAuto.value) return
-        if (!LyricsTranslation.claudeEnabled || !LyricsTranslation.claudeKeyUsable) return
+        if (!LyricsTranslation.claudeEnabled || !LyricsTranslation.aiKeyUsable) return
         // A shared queue is the room's, not this phone's to edit.
         if (ListenTogether.state.value.inParty) return
         if (asking) {

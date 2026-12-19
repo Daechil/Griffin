@@ -330,7 +330,13 @@ fun SettingsScreen(
     val lyricsSources by AppSettings.lyricsSources.collectAsStateWithLifecycle()
     val translationLanguage by AppSettings.translationLanguage.collectAsStateWithLifecycle()
     val claudeTranslation by AppSettings.claudeTranslation.collectAsStateWithLifecycle()
+    val aiProvider by AppSettings.aiProvider.collectAsStateWithLifecycle()
     val claudeApiKey by AppSettings.claudeApiKey.collectAsStateWithLifecycle()
+    val geminiApiKey by AppSettings.geminiApiKey.collectAsStateWithLifecycle()
+    val geminiModel by AppSettings.geminiModel.collectAsStateWithLifecycle()
+    val geminiFreeTier by AppSettings.geminiFreeTier.collectAsStateWithLifecycle()
+    val geminiUsage by AppSettings.geminiUsage.collectAsStateWithLifecycle()
+    val geminiTodayRequests by AppSettings.geminiTodayRequests.collectAsStateWithLifecycle()
     val claudeModel by AppSettings.claudeModel.collectAsStateWithLifecycle()
     val claudeSpeech by AppSettings.claudeSpeech.collectAsStateWithLifecycle()
     val claudeMode by AppSettings.claudeMode.collectAsStateWithLifecycle()
@@ -351,6 +357,8 @@ fun SettingsScreen(
         if (!storageOpen) storageUse = com.music.bitchord.data.lyrics.LyricsTranslation.storageUse()
     }
     val claudeKeyRejected by com.music.bitchord.data.lyrics.LyricsTranslation.claudeKeyRejected
+        .collectAsStateWithLifecycle()
+    val geminiKeyRejected by com.music.bitchord.data.lyrics.GeminiClient.keyRejected
         .collectAsStateWithLifecycle()
     val theme by AppSettings.themeMode.collectAsStateWithLifecycle()
     val appFont by AppSettings.appFont.collectAsStateWithLifecycle()
@@ -1521,7 +1529,9 @@ fun SettingsScreen(
             }
         }
 
-        // The Claude page: everything that needs the user's Claude key.
+        // The AI lyrics page: single-choice provider (Claude or Gemini), keeping both API keys independently.
+        val isGeminiProvider = aiProvider == com.music.bitchord.data.lyrics.AiProviderId.GEMINI
+        val activeApiKey = if (isGeminiProvider) geminiApiKey else claudeApiKey
         if (shows(SettingsCategory.KO_FEATURES)) SearchableSettingsGroup(
             search,
             header = stringResource(R.string.ko_features_claude),
@@ -1529,50 +1539,105 @@ fun SettingsScreen(
             headerInPage = true,
         ) {
             griffin {
+                val aiProviderTitle = stringResource(R.string.ai_provider)
+                row(aiProviderTitle, "ai", "provider", "claude", "gemini", "제공자", "번역") {
+                    com.music.bitchord.ui.components.AiProviderSelectorRow(aiProviderTitle)
+                }
 
-                val claudeTranslationTitle = stringResource(R.string.claude_translation)
-                row(claudeTranslationTitle, "lyrics", "translate", "claude", "anthropic", "ai", focus = SettingsFocus.CLAUDE_TRANSLATION) {
-                    SettingsRow(
-                        icon = SfIcons.AutoAwesome,
-                        title = claudeTranslationTitle,
-                        subtitle = stringResource(
-                            when {
-                                claudeApiKey.isBlank() -> R.string.claude_translation_subtitle_missing
-                                claudeKeyRejected -> R.string.claude_translation_subtitle_rejected
-                                else -> R.string.claude_translation_subtitle_ready
-                            },
-                        ) + if (claudeApiKey.length >= 8) " (••••${claudeApiKey.takeLast(4)})" else "",
-                        trailing = {
-                            IosSwitch(
-                                checked = claudeTranslation && claudeApiKey.isNotBlank(),
-                                onCheckedChange = { on ->
-                                    if (on && claudeApiKey.isBlank()) onClaudeKey()
-                                    else AppSettings.setClaudeTranslation(on)
-                                },
-                            )
-                        },
-                        onClick = onClaudeKey,
-                    )
-                }
-                if (claudeKeyRejected && claudeApiKey.isNotBlank()) {
-                    val recheckTitle = stringResource(R.string.claude_key_recheck)
-                    row(recheckTitle, "claude", "key", "credit", "다시", "확인", "크레딧", "충전") {
-                        com.music.bitchord.ui.components.ClaudeKeyRecheckRow(recheckTitle)
-                    }
-                }
-                if (claudeApiKey.isNotBlank()) {
-                    val claudeModelTitle = stringResource(R.string.claude_model)
-                    row(claudeModelTitle, "claude", "model", "haiku", "sonnet", "ai") {
+                if (isGeminiProvider) {
+                    val geminiTranslationTitle = stringResource(R.string.gemini_translation)
+                    row(geminiTranslationTitle, "lyrics", "translate", "gemini", "google", "ai", focus = SettingsFocus.CLAUDE_TRANSLATION) {
                         SettingsRow(
                             icon = SfIcons.AutoAwesome,
-                            title = claudeModelTitle,
-                            subtitle = stringResource(claudeModelLabelRes(claudeModel)),
-                            trailing = { Chevron() },
-                            onClick = onClaudeModel,
+                            title = geminiTranslationTitle,
+                            subtitle = stringResource(
+                                when {
+                                    geminiApiKey.isBlank() -> R.string.gemini_translation_subtitle_missing
+                                    geminiKeyRejected -> R.string.gemini_translation_subtitle_rejected
+                                    else -> R.string.gemini_translation_subtitle_ready
+                                },
+                            ) + if (geminiApiKey.length >= 8) " (••••${geminiApiKey.takeLast(4)})" else "",
+                            trailing = {
+                                IosSwitch(
+                                    checked = claudeTranslation && geminiApiKey.isNotBlank(),
+                                    onCheckedChange = { on ->
+                                        if (on && geminiApiKey.isBlank()) com.music.bitchord.ui.components.KoAlerts.geminiKey.value = true
+                                        else AppSettings.setClaudeTranslation(on)
+                                    },
+                                )
+                            },
+                            onClick = { com.music.bitchord.ui.components.KoAlerts.geminiKey.value = true },
                         )
                     }
+                    if (geminiKeyRejected && geminiApiKey.isNotBlank()) {
+                        val recheckTitle = stringResource(R.string.gemini_key_recheck)
+                        row(recheckTitle, "gemini", "key", "다시", "확인") {
+                            com.music.bitchord.ui.components.GeminiKeyRecheckRow(recheckTitle)
+                        }
+                    }
+                    if (geminiApiKey.isNotBlank()) {
+                        val geminiModelTitle = stringResource(R.string.gemini_model)
+                        row(geminiModelTitle, "gemini", "model", "flash", "lite", "ai") {
+                            SettingsRow(
+                                icon = SfIcons.AutoAwesome,
+                                title = geminiModelTitle,
+                                subtitle = stringResource(geminiModelLabelRes(geminiModel)),
+                                trailing = { Chevron() },
+                                onClick = { com.music.bitchord.ui.components.KoAlerts.geminiModel.value = true },
+                            )
+                        }
+                        val geminiFreeTierTitle = stringResource(R.string.gemini_free_tier)
+                        row(geminiFreeTierTitle, "gemini", "free", "tier", "무료", "요청", "한도") {
+                            com.music.bitchord.ui.components.GeminiFreeTierRow(geminiFreeTierTitle)
+                        }
+                    }
+                } else {
+                    val claudeTranslationTitle = stringResource(R.string.claude_translation)
+                    row(claudeTranslationTitle, "lyrics", "translate", "claude", "anthropic", "ai", focus = SettingsFocus.CLAUDE_TRANSLATION) {
+                        SettingsRow(
+                            icon = SfIcons.AutoAwesome,
+                            title = claudeTranslationTitle,
+                            subtitle = stringResource(
+                                when {
+                                    claudeApiKey.isBlank() -> R.string.claude_translation_subtitle_missing
+                                    claudeKeyRejected -> R.string.claude_translation_subtitle_rejected
+                                    else -> R.string.claude_translation_subtitle_ready
+                                },
+                            ) + if (claudeApiKey.length >= 8) " (••••${claudeApiKey.takeLast(4)})" else "",
+                            trailing = {
+                                IosSwitch(
+                                    checked = claudeTranslation && claudeApiKey.isNotBlank(),
+                                    onCheckedChange = { on ->
+                                        if (on && claudeApiKey.isBlank()) onClaudeKey()
+                                        else AppSettings.setClaudeTranslation(on)
+                                    },
+                                )
+                            },
+                            onClick = onClaudeKey,
+                        )
+                    }
+                    if (claudeKeyRejected && claudeApiKey.isNotBlank()) {
+                        val recheckTitle = stringResource(R.string.claude_key_recheck)
+                        row(recheckTitle, "claude", "key", "credit", "다시", "확인", "크레딧", "충전") {
+                            com.music.bitchord.ui.components.ClaudeKeyRecheckRow(recheckTitle)
+                        }
+                    }
+                    if (claudeApiKey.isNotBlank()) {
+                        val claudeModelTitle = stringResource(R.string.claude_model)
+                        row(claudeModelTitle, "claude", "model", "haiku", "sonnet", "ai") {
+                            SettingsRow(
+                                icon = SfIcons.AutoAwesome,
+                                title = claudeModelTitle,
+                                subtitle = stringResource(claudeModelLabelRes(claudeModel)),
+                                trailing = { Chevron() },
+                                onClick = onClaudeModel,
+                            )
+                        }
+                    }
+                }
+                if (activeApiKey.isNotBlank()) {
                     val claudeSpeechTitle = stringResource(R.string.claude_speech)
-                    row(claudeSpeechTitle, "claude", "translate", "style", "반말", "존댓말", "말투") {
+                    row(claudeSpeechTitle, "claude", "gemini", "translate", "style", "반말", "존댓말", "말투") {
                         SettingsRow(
                             icon = SfIcons.Translate,
                             title = claudeSpeechTitle,
@@ -1582,7 +1647,7 @@ fun SettingsScreen(
                         )
                     }
                     val claudeModeTitle = stringResource(R.string.claude_mode)
-                    row(claudeModeTitle, "claude", "translate", "style", "literal", "직역", "의역") {
+                    row(claudeModeTitle, "claude", "gemini", "translate", "style", "literal", "직역", "의역") {
                         SettingsRow(
                             icon = SfIcons.Pencil,
                             title = claudeModeTitle,
@@ -1593,7 +1658,7 @@ fun SettingsScreen(
                     }
                     val lyricsAdvancedTitle = stringResource(R.string.lyrics_advanced)
                     row(
-                        lyricsAdvancedTitle, "claude", "pronunciation", "romanize", "reading", "instructions", "prompt",
+                        lyricsAdvancedTitle, "claude", "gemini", "pronunciation", "romanize", "reading", "instructions", "prompt",
                         "발음", "독음", "로마자", "지시문", "프롬프트", "번역 규칙",
                     ) {
                         SettingsRow(
@@ -1604,26 +1669,28 @@ fun SettingsScreen(
                             onClick = { com.music.bitchord.ui.components.KoAlerts.lyricsAdvanced.value = true },
                         )
                     }
-                    val claudeSonnetStandInTitle = stringResource(R.string.claude_sonnet_stand_in)
-                    row(claudeSonnetStandInTitle, "claude", "sonnet", "haiku", "refusal", "거절", "재시도") {
-                        SettingsRow(
-                            icon = SfIcons.AutoAwesome,
-                            title = claudeSonnetStandInTitle,
-                            subtitle = stringResource(R.string.claude_sonnet_stand_in_subtitle),
-                            trailing = {
-                                IosSwitch(
-                                    checked = claudeSonnetStandIn,
-                                    onCheckedChange = AppSettings::setClaudeSonnetStandIn,
-                                )
-                            },
-                            onClick = { AppSettings.setClaudeSonnetStandIn(!claudeSonnetStandIn) },
-                        )
+                    if (!isGeminiProvider) {
+                        val claudeSonnetStandInTitle = stringResource(R.string.claude_sonnet_stand_in)
+                        row(claudeSonnetStandInTitle, "claude", "sonnet", "haiku", "refusal", "거절", "재시도") {
+                            SettingsRow(
+                                icon = SfIcons.AutoAwesome,
+                                title = claudeSonnetStandInTitle,
+                                subtitle = stringResource(R.string.claude_sonnet_stand_in_subtitle),
+                                trailing = {
+                                    IosSwitch(
+                                        checked = claudeSonnetStandIn,
+                                        onCheckedChange = AppSettings::setClaudeSonnetStandIn,
+                                    )
+                                },
+                                onClick = { AppSettings.setClaudeSonnetStandIn(!claudeSonnetStandIn) },
+                            )
+                        }
                     }
                 }
             }
         }
 
-        if (shows(SettingsCategory.KO_FEATURES) && claudeApiKey.isNotBlank()) SearchableSettingsGroup(
+        if (shows(SettingsCategory.KO_FEATURES) && activeApiKey.isNotBlank()) SearchableSettingsGroup(
             search,
             header = stringResource(R.string.ko_group_background),
             headerInPage = true,
@@ -1631,13 +1698,13 @@ fun SettingsScreen(
             griffin {
 
                 val songBackgroundTitle = stringResource(R.string.song_background)
-                row(songBackgroundTitle, "claude", "background", "web", "search", "배경", "검색", "나무위키") {
+                row(songBackgroundTitle, "claude", "gemini", "background", "web", "search", "배경", "검색", "나무위키") {
                     com.music.bitchord.ui.components.SongBackgroundRows(songBackgroundTitle)
                 }
             }
         }
 
-        if (shows(SettingsCategory.KO_FEATURES) && claudeApiKey.isNotBlank()) SearchableSettingsGroup(
+        if (shows(SettingsCategory.KO_FEATURES) && !isGeminiProvider && claudeApiKey.isNotBlank()) SearchableSettingsGroup(
             search,
             header = stringResource(R.string.ko_group_ahead),
             headerInPage = true,
@@ -1716,60 +1783,86 @@ fun SettingsScreen(
             }
         }
 
-        if (shows(SettingsCategory.KO_FEATURES) && claudeApiKey.isNotBlank()) SearchableSettingsGroup(
+        if (shows(SettingsCategory.KO_FEATURES) && activeApiKey.isNotBlank()) SearchableSettingsGroup(
             search,
             header = stringResource(R.string.ko_group_cost),
             headerInPage = true,
         ) {
             griffin {
-
-                val claudeUsageTitle = stringResource(R.string.claude_usage)
-                row(claudeUsageTitle, "claude", "usage", "tokens", "cost", "사용량", "비용") {
-                    SettingsRow(
-                        icon = SfIcons.BarChart,
-                        title = claudeUsageTitle,
-                        subtitle = if (claudeUsage.isEmpty) {
-                            stringResource(R.string.claude_usage_none)
-                        } else {
-                            stringResource(
-                                R.string.claude_usage_subtitle,
-                                compactTokens(claudeUsage.inputTokens),
-                                compactTokens(claudeUsage.outputTokens),
-                                com.music.bitchord.ui.components.koFormat().money(claudeUsage.estimatedUsd()),
-                            )
-                        },
-                        trailing = { Chevron() },
-                        onClick = onClaudeUsage,
-                    )
+                if (isGeminiProvider) {
+                    val geminiUsageTitle = stringResource(R.string.gemini_usage)
+                    val todayCount = if (geminiTodayRequests.day == java.time.LocalDate.now().toString()) geminiTodayRequests.count else 0
+                    val geminiUsd = remember(geminiUsage, geminiFreeTier) { AppSettings.geminiEstimatedUsdThisMonth() }
+                    row(geminiUsageTitle, "gemini", "usage", "tokens", "cost", "사용량", "비용", "무료") {
+                        SettingsRow(
+                            icon = SfIcons.BarChart,
+                            title = geminiUsageTitle,
+                            subtitle = if (geminiFreeTier) {
+                                stringResource(R.string.gemini_usage_free_subtitle, todayCount)
+                            } else {
+                                stringResource(
+                                    R.string.gemini_usage_paid_subtitle,
+                                    compactTokens(geminiUsage.inputTokens),
+                                    compactTokens(geminiUsage.outputTokens),
+                                    com.music.bitchord.ui.components.koFormat().money(geminiUsd),
+                                    todayCount,
+                                )
+                            },
+                            trailing = { Chevron() },
+                            onClick = { com.music.bitchord.ui.components.KoAlerts.geminiUsage.value = true },
+                        )
+                    }
+                } else {
+                    val claudeUsageTitle = stringResource(R.string.claude_usage)
+                    row(claudeUsageTitle, "claude", "usage", "tokens", "cost", "사용량", "비용") {
+                        SettingsRow(
+                            icon = SfIcons.BarChart,
+                            title = claudeUsageTitle,
+                            subtitle = if (claudeUsage.isEmpty) {
+                                stringResource(R.string.claude_usage_none)
+                            } else {
+                                stringResource(
+                                    R.string.claude_usage_subtitle,
+                                    compactTokens(claudeUsage.inputTokens),
+                                    compactTokens(claudeUsage.outputTokens),
+                                    com.music.bitchord.ui.components.koFormat().money(claudeUsage.estimatedUsd()),
+                                )
+                            },
+                            trailing = { Chevron() },
+                            onClick = onClaudeUsage,
+                        )
+                    }
                 }
             }
-            griffin {
-                val claudeMonthlyCapTitle = stringResource(R.string.claude_monthly_cap)
-                row(claudeMonthlyCapTitle, "claude", "limit", "budget", "cost", "한도", "요금", "비용") {
-                    SettingsRow(
-                        icon = SfIcons.Warning,
-                        title = claudeMonthlyCapTitle,
-                        subtitleContent = { com.music.bitchord.ui.components.MonthlyCapSubtitle(claudeMonthlyCap, claudeUsage) },
-                        trailing = { Chevron() },
-                        onClick = { com.music.bitchord.ui.components.KoAlerts.monthlyCap.value = true },
-                    )
+            if (!isGeminiProvider) {
+                griffin {
+                    val claudeMonthlyCapTitle = stringResource(R.string.claude_monthly_cap)
+                    row(claudeMonthlyCapTitle, "claude", "limit", "budget", "cost", "한도", "요금", "비용") {
+                        SettingsRow(
+                            icon = SfIcons.Warning,
+                            title = claudeMonthlyCapTitle,
+                            subtitleContent = { com.music.bitchord.ui.components.MonthlyCapSubtitle(claudeMonthlyCap, claudeUsage) },
+                            trailing = { Chevron() },
+                            onClick = { com.music.bitchord.ui.components.KoAlerts.monthlyCap.value = true },
+                        )
+                    }
                 }
-            }
-            griffin {
-                val costSettingsTitle = stringResource(R.string.claude_cost_settings)
-                row(costSettingsTitle, "claude", "won", "krw", "exchange", "limit", "daily", "warning", "원화", "환율", "한도", "하루", "경고", "금액") {
-                    SettingsRow(
-                        icon = SfIcons.Tune,
-                        title = costSettingsTitle,
-                        subtitleContent = { com.music.bitchord.ui.components.CostSettingsSubtitle() },
-                        trailing = { Chevron() },
-                        onClick = { com.music.bitchord.ui.components.KoAlerts.costSettings.value = true },
-                    )
+                griffin {
+                    val costSettingsTitle = stringResource(R.string.claude_cost_settings)
+                    row(costSettingsTitle, "claude", "won", "krw", "exchange", "limit", "daily", "warning", "원화", "환율", "한도", "하루", "경고", "금액") {
+                        SettingsRow(
+                            icon = SfIcons.Tune,
+                            title = costSettingsTitle,
+                            subtitleContent = { com.music.bitchord.ui.components.CostSettingsSubtitle() },
+                            trailing = { Chevron() },
+                            onClick = { com.music.bitchord.ui.components.KoAlerts.costSettings.value = true },
+                        )
+                    }
                 }
             }
             griffin {
                 val claudeLogTitle = stringResource(R.string.claude_log)
-                row(claudeLogTitle, "claude", "log", "debug", "diagnostics", "error", "로그", "진단", "오류") {
+                row(claudeLogTitle, "claude", "gemini", "log", "debug", "diagnostics", "error", "로그", "진단", "오류") {
                     SettingsRow(
                         icon = SfIcons.Bug,
                         title = claudeLogTitle,
@@ -1789,7 +1882,7 @@ fun SettingsScreen(
             }
         }
 
-        if (shows(SettingsCategory.KO_FEATURES) && claudeApiKey.isNotBlank()) SearchableSettingsGroup(
+        if (shows(SettingsCategory.KO_FEATURES) && activeApiKey.isNotBlank()) SearchableSettingsGroup(
             search,
             header = stringResource(R.string.ko_group_storage),
             headerInPage = true,
@@ -4469,6 +4562,16 @@ internal fun claudeModelLabelRes(model: String): Int = when (model) {
 internal fun claudeModelDetailRes(model: String): Int = when (model) {
     com.music.bitchord.data.lyrics.LyricsTranslation.CLAUDE_SONNET -> R.string.claude_model_sonnet_detail
     else -> R.string.claude_model_haiku_detail
+}
+
+internal fun geminiModelLabelRes(model: String): Int = when (model) {
+    com.music.bitchord.data.lyrics.GeminiClient.GEMINI_FLASH_LITE -> R.string.gemini_model_flash_lite
+    else -> R.string.gemini_model_flash
+}
+
+internal fun geminiModelDetailRes(model: String): Int = when (model) {
+    com.music.bitchord.data.lyrics.GeminiClient.GEMINI_FLASH_LITE -> R.string.gemini_model_flash_lite_detail
+    else -> R.string.gemini_model_flash_detail
 }
 
 internal fun claudeSpeechLabelRes(speech: String): Int = when (speech) {

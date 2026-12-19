@@ -336,7 +336,10 @@ object TranslateAhead {
     }
 
     /** Whether [songs] can be asked for at all: Claude set up, and something in the list to ask about. */
-    fun available(): Boolean = AppSettings.claudeTranslation.value && LyricsTranslation.claudeKeyUsable
+    fun available(): Boolean =
+        AppSettings.aiProvider.value == com.music.bitchord.data.lyrics.AiProviderId.CLAUDE &&
+            AppSettings.claudeTranslation.value &&
+            LyricsTranslation.claudeKeyUsable
 
     /** A job asked for again within this long — a second tap, say — is the same job. */
     private const val SAME_JOB_WINDOW_MS = 30_000L

@@ -13,6 +13,7 @@
     <exclude domain="sharedpref" path="bitchord_auth_plain.xml" />
     <exclude domain="sharedpref" path="bitchord_secrets.xml" />
     <exclude domain="sharedpref" path="bitchord_secrets_plain.xml" />
+    <exclude domain="sharedpref" path="bitchord_ai_keys_secure.xml" />
     <exclude domain="sharedpref" path="bitchord_sources.xml" />
     <exclude domain="sharedpref" path="bitchord_sources_plain.xml" />
     <!-- Addon token and tester code: credentials for this phone's owner

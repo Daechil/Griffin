@@ -103,15 +103,18 @@
     <string name="lyrics_share_pick_limit">Card is full</string>
     <string name="lyrics_translated_to">Translated to %1$s</string>
     <string name="lyrics_translated_claude">Translated to %1$s · Claude</string>
+    <string name="lyrics_translated_gemini">Translated to %1$s · Gemini</string>
     <string name="lyrics_translated_claude_sonnet">Translated to %1$s · Claude Sonnet (Haiku declined)</string>
     <string name="lyrics_translation_fresh">just translated</string>
     <string name="lyrics_translation_kept">from saved</string>
     <string name="lyrics_translation_cached">from cache</string>
     <string name="lyrics_translation_ahead_waiting">Waiting for Claude\'s translation ahead · switches when it arrives</string>
     <string name="lyrics_reading_claude">Pronunciation · Claude</string>
+    <string name="lyrics_reading_gemini">Pronunciation · Gemini</string>
     <string name="claude_fail_budget">monthly limit reached</string>
     <string name="claude_fail_daily_budget">daily limit reached</string>
     <string name="lyrics_translated_google_fallback">Translated to %1$s · Google Translate (Claude: %2$s)</string>
+    <string name="lyrics_translated_google_fallback_gemini">Translated to %1$s · Google Translate (Gemini: %2$s)</string>
     <string name="claude_fail_cooldown">resting after a rate limit</string>
     <string name="claude_fail_key_rejected">key refused</string>
     <string name="claude_fail_no_credit">out of credit</string>
@@ -138,6 +141,7 @@
     <string name="song_background_source">From %1$s · a web search summary, may be wrong</string>
     <string name="song_meaning_retry">Try again</string>
     <string name="song_meaning_footer">Written by Claude from the lyrics. It can be wrong.</string>
+    <string name="song_meaning_footer_gemini">Written by Gemini from the lyrics. It can be wrong.</string>
     <string name="lyrics_translation_unavailable">Translation is unavailable right now</string>
     <string name="medium_quality">Medium Quality</string>
     <string name="mono">Mono</string>

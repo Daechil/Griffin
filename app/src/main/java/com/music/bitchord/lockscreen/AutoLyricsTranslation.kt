@@ -43,7 +43,7 @@ object AutoLyricsTranslation {
                 delay(SETTLE_MS)
                 val target = DownloadTranslations.targetLanguage(app)
                 val claudeLive = AppSettings.claudeTranslation.value &&
-                    LyricsTranslation.claudeKeyUsable && !LyricsTranslation.claudeOverBudget()
+                    LyricsTranslation.aiKeyUsable && !LyricsTranslation.activeOverBudget()
                 if (!wanted(AppSettings.autoTranslation.value, claudeLive)) return@collectLatest
                 if (LyricsScript.looksAlreadyIn(entry.lines.map { it.text }, target)) return@collectLatest
                 if (!firstTime("${entry.videoId}|$target")) return@collectLatest

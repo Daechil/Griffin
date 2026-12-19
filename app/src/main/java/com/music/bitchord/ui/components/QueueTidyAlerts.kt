@@ -56,7 +56,7 @@ private fun QueueTidyWindow(ask: QueueTidyAsk, onDismiss: () -> Unit) {
     val app = LocalContext.current.applicationContext
     // The one playing first, then what is still to come: positions here are [ask.currentIndex] on.
     val songs = remember(ask) { ask.queue.drop(ask.currentIndex.coerceAtLeast(0)).take(QueueDuplicates.MAX_SONGS) }
-    val claude = LyricsTranslation.claudeEnabled && LyricsTranslation.claudeKeyUsable
+    val claude = LyricsTranslation.claudeEnabled && LyricsTranslation.aiKeyUsable
     var groups by remember(ask) { mutableStateOf<List<QueueDuplicates.Group>?>(null) }
     var failed by remember(ask) { mutableStateOf(false) }
     LaunchedEffect(ask) {

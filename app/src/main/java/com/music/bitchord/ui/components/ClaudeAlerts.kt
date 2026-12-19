@@ -104,6 +104,15 @@ object KoAlerts {
 
     /** The window of the romanize button's reading and the listener's own instructions for Claude. */
     val lyricsAdvanced = MutableStateFlow(false)
+
+    /** Gemini API key dialog (hosted in ClaudeAlerts to keep MainActivity bytecode untouched). */
+    val geminiKey = MutableStateFlow(false)
+
+    /** Gemini model selector alert (Gemini 2.5 Flash / Gemini 2.5 Flash-Lite). */
+    val geminiModel = MutableStateFlow(false)
+
+    /** Gemini monthly usage and today's request count window. */
+    val geminiUsage = MutableStateFlow(false)
 }
 
 /** The batch sizes offered, in songs. */
@@ -242,6 +251,7 @@ fun ClaudeAlerts(
         var keyInput by remember { mutableStateOf(savedKey) }
         var keyError by remember { mutableStateOf<String?>(null) }
         val notClaudeKey = stringResource(R.string.claude_key_not_claude)
+        val wrongGeminiKey = stringResource(R.string.claude_key_wrong_gemini)
         ApiKeyAlert(
             hazeState = hazeState,
             titleRes = R.string.claude_api_key,
@@ -254,17 +264,23 @@ fun ClaudeAlerts(
                 val key = keyInput.trim()
                 // Checked here, nothing sent: another service's key or stray text would only be
                 // refused later, with the translation quietly falling back to Google meanwhile.
-                if (key.isNotEmpty() && !ClaudeKeyCheck.looksLikeClaudeKey(key)) {
-                    keyError = notClaudeKey
-                } else if (key.isNotEmpty()) {
-                    AppSettings.setClaudeApiKey(key)
-                    AppSettings.setClaudeTranslation(true)
-                    onDismissKey()
+                if (key.isNotEmpty()) {
+                    when (ClaudeKeyCheck.validate(com.music.bitchord.data.lyrics.AiProviderId.CLAUDE, key)) {
+                        ClaudeKeyCheck.Validation.VALID -> {
+                            AppSettings.setClaudeApiKey(key)
+                            AppSettings.setClaudeTranslation(true)
+                            onDismissKey()
+                        }
+                        ClaudeKeyCheck.Validation.WRONG_PROVIDER_GEMINI -> keyError = wrongGeminiKey
+                        else -> keyError = notClaudeKey
+                    }
                 }
             },
             onRemove = {
                 AppSettings.setClaudeApiKey("")
-                AppSettings.setClaudeTranslation(false)
+                if (AppSettings.aiProvider.value == com.music.bitchord.data.lyrics.AiProviderId.CLAUDE) {
+                    AppSettings.setClaudeTranslation(false)
+                }
                 onDismissKey()
             },
             onDismiss = { onDismissKey() },
@@ -274,6 +290,88 @@ fun ClaudeAlerts(
         if (showKeyGuide) {
             ClaudeKeyGuideWindow(onDismiss = { showKeyGuide = false })
         }
+    }
+
+    val showGeminiKey by KoAlerts.geminiKey.collectAsStateWithLifecycle()
+    if (showGeminiKey) {
+        var showGeminiGuide by remember { mutableStateOf(false) }
+        BackHandler(enabled = !showGeminiGuide) { KoAlerts.geminiKey.value = false }
+        val savedGeminiKey by AppSettings.geminiApiKey.collectAsStateWithLifecycle()
+        var geminiInput by remember { mutableStateOf(savedGeminiKey) }
+        var geminiError by remember { mutableStateOf<String?>(null) }
+        val notGeminiKey = stringResource(R.string.gemini_key_not_gemini)
+        val wrongClaudeKey = stringResource(R.string.gemini_key_wrong_claude)
+        val storageUnavailable = stringResource(R.string.gemini_key_storage_unavailable)
+        ApiKeyAlert(
+            hazeState = hazeState,
+            titleRes = R.string.gemini_api_key,
+            descriptionRes = R.string.gemini_api_key_description,
+            value = geminiInput,
+            onValueChange = { geminiInput = it; geminiError = null },
+            hasSavedKey = savedGeminiKey.isNotBlank(),
+            error = geminiError,
+            onSave = {
+                val key = geminiInput.trim()
+                if (key.isNotEmpty()) {
+                    when (ClaudeKeyCheck.validate(com.music.bitchord.data.lyrics.AiProviderId.GEMINI, key)) {
+                        ClaudeKeyCheck.Validation.VALID -> {
+                            if (AppSettings.setGeminiApiKey(key)) {
+                                AppSettings.setClaudeTranslation(true)
+                                KoAlerts.geminiKey.value = false
+                            } else {
+                                geminiError = storageUnavailable
+                            }
+                        }
+                        ClaudeKeyCheck.Validation.WRONG_PROVIDER_CLAUDE -> geminiError = wrongClaudeKey
+                        else -> geminiError = notGeminiKey
+                    }
+                }
+            },
+            onRemove = {
+                AppSettings.setGeminiApiKey("")
+                if (AppSettings.aiProvider.value == com.music.bitchord.data.lyrics.AiProviderId.GEMINI) {
+                    AppSettings.setClaudeTranslation(false)
+                }
+                KoAlerts.geminiKey.value = false
+            },
+            onDismiss = { KoAlerts.geminiKey.value = false },
+            onGuide = { showGeminiGuide = true },
+            guideLabelRes = R.string.gemini_key_guide_open,
+        )
+        if (showGeminiGuide) {
+            GeminiKeyGuideWindow(onDismiss = { showGeminiGuide = false })
+        }
+    }
+
+    val showGeminiModel by KoAlerts.geminiModel.collectAsStateWithLifecycle()
+    if (showGeminiModel) {
+        BackHandler { KoAlerts.geminiModel.value = false }
+        val selected by AppSettings.geminiModel.collectAsStateWithLifecycle()
+        val options = listOf(
+            com.music.bitchord.data.lyrics.GeminiClient.GEMINI_FLASH,
+            com.music.bitchord.data.lyrics.GeminiClient.GEMINI_FLASH_LITE,
+        )
+        val labels = options.associateWith { stringResource(com.music.bitchord.ui.screens.geminiModelLabelRes(it)) }
+        val details = options.associateWith { stringResource(com.music.bitchord.ui.screens.geminiModelDetailRes(it)) }
+        ChoiceAlert(
+            hazeState = hazeState,
+            title = stringResource(R.string.gemini_model),
+            message = stringResource(R.string.gemini_model_description),
+            options = options,
+            selected = selected,
+            label = { labels[it].orEmpty() },
+            detail = { details[it] },
+            onSelect = {
+                AppSettings.setGeminiModel(it)
+                KoAlerts.geminiModel.value = false
+            },
+            onDismiss = { KoAlerts.geminiModel.value = false },
+        )
+    }
+
+    val showGeminiUsage by KoAlerts.geminiUsage.collectAsStateWithLifecycle()
+    if (showGeminiUsage) {
+        GeminiUsageWindow(onDismiss = { KoAlerts.geminiUsage.value = false })
     }
 
     if (showModel) {
@@ -455,6 +553,8 @@ private fun ClaudeUsageWindow(hazeState: HazeState, onDismiss: () -> Unit) {
     }
     val haikuLabel = stringResource(R.string.claude_model_haiku)
     val sonnetLabel = stringResource(R.string.claude_model_sonnet)
+    val geminiFlashLabel = stringResource(R.string.gemini_model_flash)
+    val geminiFlashLiteLabel = stringResource(R.string.gemini_model_flash_lite)
     val webSearchLabel = stringResource(R.string.song_background_usage_label)
     val webSearchCount = stringResource(R.string.song_background_usage_count)
     val cacheReadCount = stringResource(R.string.claude_usage_cache_read)
@@ -554,6 +654,8 @@ private fun ClaudeLogWindow(onDismiss: () -> Unit) {
     val purposeRecommend = stringResource(R.string.claude_purpose_recommend)
     val haikuLabel = stringResource(R.string.claude_model_haiku)
     val sonnetLabel = stringResource(R.string.claude_model_sonnet)
+    val geminiFlashLabel = stringResource(R.string.gemini_model_flash)
+    val geminiFlashLiteLabel = stringResource(R.string.gemini_model_flash_lite)
     // Every label the lines can need, resolved up front: the loop below is not
     // where composable calls belong, and a failure kind is one of a few.
     val failureLabels = com.music.bitchord.data.lyrics.ClaudeFailure.entries.associateWith { claudeFailureLabel(it) }
@@ -618,6 +720,8 @@ private fun ClaudeLogWindow(onDismiss: () -> Unit) {
         val model = when (entry.model) {
             com.music.bitchord.data.lyrics.LyricsTranslation.CLAUDE_SONNET -> sonnetLabel
             com.music.bitchord.data.lyrics.LyricsTranslation.CLAUDE_HAIKU -> haikuLabel
+            com.music.bitchord.data.lyrics.GeminiClient.GEMINI_FLASH -> geminiFlashLabel
+            com.music.bitchord.data.lyrics.GeminiClient.GEMINI_FLASH_LITE -> geminiFlashLiteLabel
             else -> entry.model
         }
         val outcome = entry.failureKind?.let { "✗ ${failureLabels[it].orEmpty()}" } ?: "✓ $okText"
@@ -983,5 +1087,60 @@ private fun ClaudeCostWindow(onDismiss: () -> Unit) {
                 checked = cap == (DAILY_CAPS.minByOrNull { kotlin.math.abs(it - dailyCap) } ?: 0.0),
             ) { AppSettings.setClaudeDailyCap(cap) }
         }
+    }
+}
+
+/** Gemini monthly usage and daily request count window (free tier $0 vs paid estimate). */
+@Composable
+private fun GeminiUsageWindow(onDismiss: () -> Unit) {
+    val usage by AppSettings.geminiUsage.collectAsStateWithLifecycle()
+    val freeTier by AppSettings.geminiFreeTier.collectAsStateWithLifecycle()
+    val todayReqs by AppSettings.geminiTodayRequests.collectAsStateWithLifecycle()
+    val format = koFormat()
+    val countToday = if (todayReqs.day == java.time.LocalDate.now().toString()) todayReqs.count else 0
+    val estimatedUsd = remember(usage, freeTier) { AppSettings.geminiEstimatedUsdThisMonth() }
+    val summary = if (freeTier) {
+        stringResource(R.string.gemini_usage_free_subtitle, countToday)
+    } else {
+        stringResource(
+            R.string.gemini_usage_paid_subtitle,
+            format.tokens(usage.inputTokens),
+            format.tokens(usage.outputTokens),
+            format.money(estimatedUsd),
+            countToday,
+        )
+    }
+    val todayLine = stringResource(R.string.gemini_usage_today_requests, countToday)
+    val noteLine = stringResource(if (freeTier) R.string.gemini_usage_note_free else R.string.gemini_usage_note_paid)
+    val byModelTitle = stringResource(R.string.ko_window_by_model)
+    val flashLabel = stringResource(R.string.gemini_model_flash)
+    val flashLiteLabel = stringResource(R.string.gemini_model_flash_lite)
+    val webSearchLabel = stringResource(R.string.song_background_usage_label)
+    val webSearchCount = stringResource(R.string.song_background_usage_count)
+    val cacheReadCount = stringResource(R.string.claude_usage_cache_read)
+    val resetLabel = stringResource(R.string.gemini_usage_reset)
+    val models = usage.inputByModel.keys.union(usage.outputByModel.keys).sorted().map { model ->
+        if (model == AppSettings.GEMINI_SEARCH_MODEL) {
+            return@map webSearchLabel to webSearchCount.format(usage.inputByModel[model] ?: 0L)
+        }
+        val base = com.music.bitchord.data.lyrics.LyricsTranslation.baseModel(model)
+        val label = if (base == com.music.bitchord.data.lyrics.GeminiClient.GEMINI_FLASH_LITE) flashLiteLabel else flashLabel
+        if (model.endsWith(com.music.bitchord.data.lyrics.LyricsTranslation.CACHE_READ_SUFFIX)) {
+            return@map label to cacheReadCount.format(format.tokens(usage.inputByModel[model] ?: 0L))
+        }
+        label to format.inOut(usage.inputByModel[model] ?: 0L, usage.outputByModel[model] ?: 0L)
+    }
+    KoWindow(title = stringResource(R.string.gemini_usage), onBack = onDismiss) {
+        windowText(summary + "\n" + todayLine)
+        if (models.isNotEmpty()) {
+            windowCard(rows = models, header = byModelTitle, footer = noteLine) { (label, tokens) ->
+                WindowLine(title = label, detail = tokens)
+            }
+        } else {
+            windowText(noteLine)
+        }
+        windowActions(
+            listOf(WindowButton(label = resetLabel, destructive = true) { AppSettings.resetGeminiUsage() }),
+        )
     }
 }

@@ -18,6 +18,7 @@ object BackupBudget {
         "sharedpref" to "bitchord_auth_plain.xml",
         "sharedpref" to "bitchord_secrets.xml",
         "sharedpref" to "bitchord_secrets_plain.xml",
+        "sharedpref" to "bitchord_ai_keys_secure.xml",
         "sharedpref" to "bitchord_sources.xml",
         "sharedpref" to "bitchord_sources_plain.xml",
         "sharedpref" to "bitchord_tester.xml",

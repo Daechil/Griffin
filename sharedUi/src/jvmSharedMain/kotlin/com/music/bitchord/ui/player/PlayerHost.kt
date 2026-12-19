@@ -511,10 +511,14 @@ sealed interface LyricsTranslationResult {
         val lines: List<LyricLine>,
         /** Claude wrote it, rather than Google Translate; the status line says so. */
         val byClaude: Boolean = false,
-        /** Claude was asked and failed, so this is Google's; the status line says that too. */
+        /** Which translation engine wrote this result (CLAUDE, GEMINI, or GOOGLE). */
+        val engine: LyricsTranslation.Engine = if (byClaude) LyricsTranslation.Engine.CLAUDE else LyricsTranslation.Engine.GOOGLE,
+        /** AI was asked and failed, so this is Google's; the status line says that too. */
         val claudeFellBack: Boolean = false,
-        /** Why Claude failed, named on the status line. */
+        /** Why AI failed, named on the status line. */
         val claudeFailure: com.music.bitchord.data.lyrics.ClaudeFailure? = null,
+        /** Which AI provider failed when [claudeFellBack] is true. */
+        val failedProvider: com.music.bitchord.data.lyrics.AiProviderId? = null,
         /** Haiku declined and Sonnet translated it; the status line names Sonnet. */
         val sonnetStandIn: Boolean = false,
         /** A stored translation rather than one asked for just now; the status line says which. */
@@ -523,7 +527,9 @@ sealed interface LyricsTranslationResult {
         val kept: Boolean = false,
         /** Google's stand-in while Claude's answer is in a batch still out; it is swapped in when it arrives. */
         val aheadPending: Boolean = false,
-    ) : LyricsTranslationResult
+    ) : LyricsTranslationResult {
+        val byAi: Boolean get() = engine == LyricsTranslation.Engine.CLAUDE || engine == LyricsTranslation.Engine.GEMINI
+    }
     data class SameLanguage(val language: String) : LyricsTranslationResult
     data object Unavailable : LyricsTranslationResult
 }
@@ -533,6 +539,8 @@ sealed interface LyricsRomanizationResult {
         val lines: List<LyricLine>,
         /** Claude's reading in the reader's own script, not Google's romanisation. */
         val byClaude: Boolean = false,
+        /** Which engine produced this reading (CLAUDE, GEMINI, or GOOGLE). */
+        val engine: LyricsTranslation.Engine = if (byClaude) LyricsTranslation.Engine.CLAUDE else LyricsTranslation.Engine.GOOGLE,
     ) : LyricsRomanizationResult
     data object AlreadyRomanized : LyricsRomanizationResult
     data object Unavailable : LyricsRomanizationResult

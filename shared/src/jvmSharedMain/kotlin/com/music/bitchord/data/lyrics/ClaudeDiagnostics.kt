@@ -81,6 +81,8 @@ object ClaudeDiagnostics {
         /** [PURPOSE_TRANSLATE], [PURPOSE_MEANING] or [PURPOSE_ORIGINAL_NAME]. */
         val purpose: String,
         val model: String,
+        /** Provider wire name ("claude" or "gemini"); defaults to "claude" for legacy entries. */
+        val provider: String = AiProviderId.CLAUDE.wireName,
         /** A [ClaudeFailure] name, or null when the answer was used. */
         val failure: String? = null,
         val httpCode: Int? = null,

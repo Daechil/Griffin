@@ -79,7 +79,7 @@ class AndroidPlayerHost(context: Context) : PlayerHost {
 
 
     override fun claudeTranslationLive(): Boolean =
-        AppSettings.claudeTranslation.value && LyricsTranslation.claudeKeyUsable && !LyricsTranslation.claudeOverBudget()
+        AppSettings.claudeTranslation.value && LyricsTranslation.aiKeyUsable && !LyricsTranslation.activeOverBudget()
 
     override val settings: PlayerSettingsSource = object : PlayerSettingsSource {
         override val animatedCanvas get() = AppSettings.animatedCanvas
@@ -267,9 +267,10 @@ class AndroidPlayerHost(context: Context) : PlayerHost {
         fresh: Boolean,
         cacheOnly: Boolean,
     ): LyricsTranslationResult {
-        // Claude would be asked now: on in Settings, a key it has not refused, under the monthly limit.
-        val claudeLive = AppSettings.claudeTranslation.value &&
-            LyricsTranslation.claudeKeyUsable && !LyricsTranslation.claudeOverBudget()
+        // Active AI provider would be asked now: on in Settings, usable key, under limit.
+        val aiLive = AppSettings.claudeTranslation.value &&
+            LyricsTranslation.aiKeyUsable && !LyricsTranslation.activeOverBudget()
+        val claudeLive = AppSettings.aiProvider.value == com.music.bitchord.data.lyrics.AiProviderId.CLAUDE && aiLive
         // Claude's answer is already paid for in a batch still out. A long
         // press asks anyway; a tap shows Google's meanwhile and swaps.
         val awaiting = !fresh && claudeLive && run {
@@ -279,16 +280,19 @@ class AndroidPlayerHost(context: Context) : PlayerHost {
         fun mapped(result: LyricsTranslation.Result, standIn: Boolean): LyricsTranslationResult = when (result) {
             is LyricsTranslation.Result.Translated -> {
                 val byClaude = result.engine == LyricsTranslation.Engine.CLAUDE
+                val byAi = result.engine == LyricsTranslation.Engine.CLAUDE || result.engine == LyricsTranslation.Engine.GEMINI
                 LyricsTranslationResult.Translated(
                     lines = result.lines,
                     byClaude = byClaude,
-                    // A Google answer read from storage only "fell back" when Claude would have been asked.
-                    claudeFellBack = result.claudeFellBack && !standIn && (!cacheOnly || claudeLive),
+                    engine = result.engine,
+                    // A Google answer read from storage only "fell back" when AI would have been asked.
+                    claudeFellBack = result.claudeFellBack && !standIn && (!cacheOnly || aiLive),
                     claudeFailure = result.claudeFailure.takeIf { !standIn },
+                    failedProvider = result.failedProvider.takeIf { !standIn },
                     sonnetStandIn = result.sonnetStandIn,
                     fromCache = result.fromCache,
                     kept = result.kept,
-                    aheadPending = standIn && !byClaude,
+                    aheadPending = standIn && !byAi,
                 )
             }
             is LyricsTranslation.Result.SameLanguage -> LyricsTranslationResult.SameLanguage(result.language)
@@ -300,7 +304,7 @@ class AndroidPlayerHost(context: Context) : PlayerHost {
         // A long press asks again: with Settings' "song background" on, the
         // song is looked up first (once per song), so the new translation
         // reads it knowing what it is about.
-        if (fresh && claudeLive) {
+        if (fresh && aiLive) {
             com.music.bitchord.data.lyrics.SongBackgrounds.nameOf(trackId)?.let { name ->
                 runCatching {
                     com.music.bitchord.data.lyrics.SongBackgrounds.ensure(name, targetLanguageTag, lines.map { it.text })
@@ -352,19 +356,19 @@ class AndroidPlayerHost(context: Context) : PlayerHost {
             // Settings reads with Claude — showing Google's there would turn
             // the next tap into "off" rather than the reading asked for.
             (LyricsTranslation.claudeReading(trackId, lines, targetLanguageTag, storedOnly = true, quiet = true) as? LyricsTranslation.RomanizationResult.Romanized)
-                ?.let { return LyricsRomanizationResult.Romanized(it.lines, byClaude = true) }
+                ?.let { return LyricsRomanizationResult.Romanized(it.lines, byClaude = it.engine == LyricsTranslation.Engine.CLAUDE, engine = it.engine) }
             if (mode == AppSettings.PRONOUNCE_CLAUDE) return LyricsRomanizationResult.Unavailable
         }
-        // Claude's reading in the reader's own script where Settings asks for it,
+        // AI reading in the reader's own script where Settings asks for it,
         // or this one song was long-pressed for it; Google's romanisation otherwise.
         if (preferClaude || mode == AppSettings.PRONOUNCE_CLAUDE) {
             (LyricsTranslation.claudeReading(trackId, lines, targetLanguageTag, force = preferClaude) as? LyricsTranslation.RomanizationResult.Romanized)
-                ?.let { return LyricsRomanizationResult.Romanized(it.lines, byClaude = true) }
+                ?.let { return LyricsRomanizationResult.Romanized(it.lines, byClaude = it.engine == LyricsTranslation.Engine.CLAUDE, engine = it.engine) }
         } else if (mode == AppSettings.PRONOUNCE_FREE) {
-            // A reading Claude already wrote for this song — paid for once, or
+            // A reading AI already wrote for this song — paid for once, or
             // translated ahead — is better than the free one, and costs nothing now.
             (LyricsTranslation.claudeReading(trackId, lines, targetLanguageTag, storedOnly = true) as? LyricsTranslation.RomanizationResult.Romanized)
-                ?.let { return LyricsRomanizationResult.Romanized(it.lines, byClaude = true) }
+                ?.let { return LyricsRomanizationResult.Romanized(it.lines, byClaude = it.engine == LyricsTranslation.Engine.CLAUDE, engine = it.engine) }
         }
         return when (val result = LyricsTranslation.romanize(trackId, lines, targetLanguageTag, cacheOnly = cacheOnly)) {
             is LyricsTranslation.RomanizationResult.Romanized -> {
@@ -403,9 +407,18 @@ class AndroidPlayerHost(context: Context) : PlayerHost {
     }
 
     override val songMeaningAvailable: StateFlow<Boolean> by lazy {
-        combine(AppSettings.claudeApiKey, LyricsTranslation.claudeKeyRejected) { key, rejected ->
-            key.isNotBlank() && !rejected
-        }.stateIn(scope, SharingStarted.Eagerly, AppSettings.claudeApiKey.value.isNotBlank())
+        combine(
+            AppSettings.aiProvider,
+            AppSettings.claudeApiKey,
+            LyricsTranslation.claudeKeyRejected,
+            AppSettings.geminiApiKey,
+            com.music.bitchord.data.lyrics.GeminiClient.keyRejected,
+        ) { provider, claudeKey, claudeRejected, geminiKey, geminiRejected ->
+            when (provider) {
+                com.music.bitchord.data.lyrics.AiProviderId.CLAUDE -> claudeKey.isNotBlank() && !claudeRejected
+                com.music.bitchord.data.lyrics.AiProviderId.GEMINI -> geminiKey.isNotBlank() && !geminiRejected
+            }
+        }.stateIn(scope, SharingStarted.Eagerly, LyricsTranslation.aiKeyUsable)
     }
 
     override suspend fun songMeaning(

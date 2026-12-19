@@ -121,11 +121,12 @@ object SongBackgrounds {
 
     fun nameOf(trackId: String): SongName? = names[trackId]
 
-    /** The song, when its background is to be looked up: the setting on, Claude usable, and nothing kept for it yet. */
+    /** The song, when its background is to be looked up: the setting on, active AI usable, and nothing kept for it yet. */
     fun toLookUp(trackId: String): SongName? {
-        if (!enabled || !LyricsTranslation.claudeKeyUsable) return null
+        if (!enabled || !LyricsTranslation.aiKeyUsable) return null
         val name = nameOf(trackId) ?: return null
-        return name.takeIf { stored(it.title, it.artist) == null && running[keyOf(it.title, it.artist)] == null }
+        val provider = LyricsTranslation.activeProvider
+        return name.takeIf { stored(it.title, it.artist, provider = provider) == null && running[storageKey(it.title, it.artist, provider)] == null }
     }
 
     /** One key per song whatever the upload: its name, cleaned the way lyric searches clean it. */
@@ -137,11 +138,32 @@ object SongBackgrounds {
             .joinToString("") { "%02x".format(it) }.take(32)
     }
 
+    /** Separate cache key for Gemini backgrounds (`bg_gemini\0...`), keeping existing Claude keys 100% unchanged. */
+    internal fun geminiKeyOf(title: String, artist: String, model: String = LyricsTranslation.geminiModel): String {
+        fun clean(value: String) = Normalizer.normalize(value, Normalizer.Form.NFKC).lowercase(Locale.ROOT)
+            .replace(Regex("\\s+"), " ").trim()
+        val safeModel = GeminiClient.sanitizeModel(model)
+        val raw = "bg_gemini\u0000" + safeModel + "\u0000" + clean(title.forLyricsSearch()) + "\u0000" + clean(artist.artistForLyricsSearch())
+        return MessageDigest.getInstance("SHA-256").digest(raw.toByteArray())
+            .joinToString("") { "%02x".format(it) }.take(32)
+    }
+
+    internal fun storageKey(title: String, artist: String, provider: AiProviderId = LyricsTranslation.activeProvider): String =
+        when (provider) {
+            AiProviderId.CLAUDE -> keyOf(title, artist)
+            AiProviderId.GEMINI -> geminiKeyOf(title, artist)
+        }
+
     private fun directory(): File? = (LyricsTranslation.keepDir ?: LyricsTranslation.cacheDir)?.let { File(it, DIRECTORY) }
 
     /** What is stored for the song, if anything still current: a "not found" lasts [MISSING_KEPT_MS]. */
-    fun stored(title: String, artist: String, now: Long = System.currentTimeMillis()): Background? {
-        val key = keyOf(title, artist)
+    fun stored(
+        title: String,
+        artist: String,
+        now: Long = System.currentTimeMillis(),
+        provider: AiProviderId = LyricsTranslation.activeProvider,
+    ): Background? {
+        val key = storageKey(title, artist, provider)
         val value = memory[key] ?: directory()?.let { File(it, "$key.json") }?.takeIf { it.isFile }
             ?.let { file -> runCatching { json.decodeFromString<Background>(file.readText()) }.getOrNull() }
             ?.also { memory[key] = it }
@@ -152,8 +174,8 @@ object SongBackgrounds {
 
     fun storedFor(trackId: String): Background? = nameOf(trackId)?.let { stored(it.title, it.artist) }?.takeIf { it.found }
 
-    private fun save(title: String, artist: String, value: Background) {
-        val key = keyOf(title, artist)
+    private fun save(title: String, artist: String, value: Background, provider: AiProviderId = LyricsTranslation.activeProvider) {
+        val key = storageKey(title, artist, provider)
         memory[key] = value
         runCatching {
             val dir = directory() ?: return
@@ -189,21 +211,27 @@ object SongBackgrounds {
         targetLanguageTag: String,
         lyrics: List<String>,
     ): Background? {
-        stored(song.title, song.artist)?.let { return it.takeIf { it.found } }
-        if (!enabled || !LyricsTranslation.claudeKeyUsable) return null
-        val key = keyOf(song.title, song.artist)
+        val provider = LyricsTranslation.activeProvider
+        stored(song.title, song.artist, provider = provider)?.let { return it.takeIf { it.found } }
+        if (!enabled || !LyricsTranslation.aiKeyUsable) return null
+        val key = storageKey(song.title, song.artist, provider)
         val mine = CompletableDeferred<Background?>()
         val already = running.putIfAbsent(key, mine)
         if (already != null) return already.await()
         try {
             val target = targetLanguageTag.trim().ifBlank { "en" }
-            var found = research(song, target, WIKIS, lyrics)
-            if (found?.found == false && widenWhenMissing) {
-                found = research(song, target, null, lyrics)?.let { wide ->
-                    wide.copy(searches = wide.searches + found.searches)
-                } ?: found
+            var found = if (provider == AiProviderId.GEMINI) {
+                researchGemini(song, target, lyrics)
+            } else {
+                var first = research(song, target, WIKIS, lyrics)
+                if (first?.found == false && widenWhenMissing) {
+                    first = research(song, target, null, lyrics)?.let { wide ->
+                        wide.copy(searches = wide.searches + first.searches)
+                    } ?: first
+                }
+                first
             }
-            found?.let { save(song.title, song.artist, it) }
+            found?.let { save(song.title, song.artist, it, provider) }
             mine.complete(found?.takeIf { it.found })
             return found?.takeIf { it.found }
         } catch (error: Throwable) {
@@ -213,6 +241,41 @@ object SongBackgrounds {
             running.remove(key, mine)
         }
     }
+
+    private suspend fun researchGemini(song: SongName, target: String, lyrics: List<String>): Background? =
+        withContext(Dispatchers.IO) {
+            val input = buildJsonObject {
+                put("title", song.title)
+                put("artist", song.artist)
+                song.sungBy?.let { put("sung_by", it) }
+                song.album?.let { put("album", it) }
+            }
+            val system = instruction(target) +
+                "\nPrefer reliable song wikis such as namu.wiki, wikipedia.org, and vocadb.net when available."
+            val result = GeminiClient.ask(
+                purpose = ClaudeDiagnostics.PURPOSE_BACKGROUND,
+                system = system,
+                model = LyricsTranslation.geminiModel,
+                input = input.toString(),
+                schema = SCHEMA,
+                maxTokens = 4_000,
+                useGoogleSearch = true,
+            ) { text, meta ->
+                val parsed = parse(text, target, lyrics)
+                if (parsed == null) {
+                    LyricsTranslation.Parsed(null, ClaudeFailure.BAD_ANSWER, detail = "background not readable")
+                } else {
+                    val mergedSources = (meta.groundingDomains + parsed.sources)
+                        .map { it.trim() }
+                        .filter { it.isNotEmpty() }
+                        .distinct()
+                        .take(6)
+                    val searches = (meta.searches ?: 0).coerceAtLeast(parsed.searches)
+                    LyricsTranslation.Parsed(parsed.copy(sources = mergedSources, searches = searches))
+                }
+            }
+            result.value
+        }
 
     private suspend fun research(song: SongName, target: String, domains: List<String>?, lyrics: List<String>): Background? =
         withContext(Dispatchers.IO) {
@@ -232,6 +295,7 @@ object SongBackgrounds {
                 effort = "medium",
                 maxTokens = 4_000,
                 tools = tools,
+                forceProvider = AiProviderId.CLAUDE,
             ) { text -> parse(text, target, lyrics)?.let { LyricsTranslation.Parsed(it) } ?: LyricsTranslation.Parsed(null, ClaudeFailure.BAD_ANSWER, detail = "background not readable") }
             result.value
         }
@@ -280,7 +344,7 @@ object SongBackgrounds {
     internal fun fileBatchAnswer(song: SongName, target: String, field: kotlinx.serialization.json.JsonElement?, lyrics: List<String>, searches: Int): Background? {
         val text = (field as? JsonObject)?.toString() ?: return null
         val value = parse(text, target, lyrics)?.copy(searches = searches) ?: return null
-        save(song.title, song.artist, value)
+        save(song.title, song.artist, value, AiProviderId.CLAUDE)
         return value
     }
 
