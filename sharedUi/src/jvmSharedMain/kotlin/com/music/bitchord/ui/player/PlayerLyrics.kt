@@ -573,9 +573,15 @@ internal fun LyricsStatusWithChange(
     /** Present when [status] names something the reader can switch away from. */
     onStatusClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
+    /** Optional fixed storage/origin suffix (" · 보관함에서" etc.) kept unclipped ahead of the chevron. */
+    statusSuffix: String? = null,
 ) {
     val haptics = rememberHaptics()
     val tint = chromeWhite(0.65f)
+    val captionStyle = MaterialTheme.typography.labelLarge.copy(
+        fontSize = 13.sp,
+        lineHeight = 18.sp,
+    )
     Row(
         modifier = modifier
             .additiveChrome(LocalPlayerChrome.current)
@@ -593,20 +599,27 @@ internal fun LyricsStatusWithChange(
                 },
             ),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterHorizontally),
+        horizontalArrangement = Arrangement.Center,
     ) {
         Text(
             text = status,
-            style = MaterialTheme.typography.labelLarge.copy(
-                fontSize = 13.sp,
-                lineHeight = 18.sp,
-            ),
+            style = captionStyle,
             color = tint,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f, fill = false),
         )
+        if (!statusSuffix.isNullOrEmpty()) {
+            Text(
+                text = statusSuffix,
+                style = captionStyle,
+                color = tint,
+                maxLines = 1,
+                softWrap = false,
+            )
+        }
         if (onStatusClick != null) {
+            Spacer(Modifier.width(2.dp))
             Icon(
                 imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
                 contentDescription = null,
@@ -3479,6 +3492,8 @@ internal class LyricsTranslationUi(
     val reduceMotion: Boolean,
     /** The line naming the lyrics' source, or what the translation is doing. */
     val status: String,
+    /** Storage/origin suffix (" · 보관함에서" / " · 캐시에서" / " · 방금 번역") pinned beside [status]. */
+    val statusSuffix: String? = null,
     val toggleTranslation: () -> Unit,
     val toggleRomanization: () -> Unit,
     /** The language tag translations are asked into — and the song's explanation is written in. */
@@ -3865,48 +3880,86 @@ internal fun rememberLyricsTranslation(
     // the cache, or a request just now — so a paid-for answer is told from a new one.
     val readyTranslation = translationState as? LyricsTranslationUiState.Ready
     val storedSuffix = when {
-        readyTranslation == null -> ""
+        readyTranslation == null -> null
         !readyTranslation.fromCache -> " · " + stringResource(Res.string.lyrics_translation_fresh)
         readyTranslation.kept -> " · " + stringResource(Res.string.lyrics_translation_kept)
         else -> " · " + stringResource(Res.string.lyrics_translation_cached)
     }
-    val status = when {
-        translationState is LyricsTranslationUiState.Loading ->
-            stringResource(Res.string.translating_lyrics_to, translationLanguageName)
-        romanizationState is LyricsTranslationUiState.Loading ->
-            stringResource(Res.string.romanizing_lyrics)
-        furiganaState is LyricsTranslationUiState.Loading ->
-            stringResource(Res.string.lyrics_furigana_loading)
-        showingTranslation && (translationState as? LyricsTranslationUiState.Ready)?.aheadPending == true ->
-            stringResource(Res.string.lyrics_translation_ahead_waiting)
+    val status: String
+    val statusSuffix: String?
+    when {
+        translationState is LyricsTranslationUiState.Loading -> {
+            status = stringResource(Res.string.translating_lyrics_to, translationLanguageName)
+            statusSuffix = null
+        }
+        romanizationState is LyricsTranslationUiState.Loading -> {
+            status = stringResource(Res.string.romanizing_lyrics)
+            statusSuffix = null
+        }
+        furiganaState is LyricsTranslationUiState.Loading -> {
+            status = stringResource(Res.string.lyrics_furigana_loading)
+            statusSuffix = null
+        }
+        showingTranslation && readyTranslation?.aheadPending == true -> {
+            status = stringResource(Res.string.lyrics_translation_ahead_waiting)
+            statusSuffix = null
+        }
         // Named only when Claude wrote it: Google Translate is the default the
         // line has always meant, and naming it too would be noise.
-        showingTranslation && (translationState as? LyricsTranslationUiState.Ready)?.sonnetStandIn == true ->
-            stringResource(Res.string.lyrics_translated_claude_sonnet, translationLanguageName) + storedSuffix
-        showingTranslation && (translationState as? LyricsTranslationUiState.Ready)?.byClaude == true ->
-            stringResource(Res.string.lyrics_translated_claude, translationLanguageName) + storedSuffix
+        showingTranslation && readyTranslation?.sonnetStandIn == true -> {
+            status = stringResource(Res.string.lyrics_translated_claude_sonnet, translationLanguageName)
+            statusSuffix = storedSuffix
+        }
+        showingTranslation && readyTranslation?.byClaude == true -> {
+            status = stringResource(Res.string.lyrics_translated_claude, translationLanguageName)
+            statusSuffix = storedSuffix
+        }
         // Claude was on and did not answer: say so, so a flat translation is
         // understood as Google's stand-in rather than Claude's work.
-        showingTranslation && (translationState as? LyricsTranslationUiState.Ready)?.claudeFellBack == true ->
-            stringResource(
+        showingTranslation && readyTranslation?.claudeFellBack == true -> {
+            status = stringResource(
                 Res.string.lyrics_translated_google_fallback,
                 translationLanguageName,
-                claudeFailureLabel((translationState as? LyricsTranslationUiState.Ready)?.claudeFailure),
-            ) + storedSuffix
-        showingTranslation ->
-            stringResource(Res.string.lyrics_translated_to, translationLanguageName) + storedSuffix
-        showingRomanization && (romanizationState as? LyricsTranslationUiState.Ready)?.byClaude == true ->
-            stringResource(Res.string.lyrics_reading_claude)
-        showingRomanization ->
-            stringResource(Res.string.lyrics_romanized)
-        translationState is LyricsTranslationUiState.SameLanguage ->
-            stringResource(Res.string.lyrics_already_in_language, translationLanguageName)
-        romanizationState is LyricsTranslationUiState.SameLanguage ->
-            stringResource(Res.string.lyrics_already_romanized)
-        lyricsSource != null -> stringResource(Res.string.lyrics_by, lyricsSource.label)
-        lyricsUnavailable -> stringResource(Res.string.no_lyrics_found)
-        lyrics.isNullOrEmpty() -> loadingText
-        else -> stringResource(Res.string.lyrics_saved_with_download)
+                claudeFailureLabel(readyTranslation.claudeFailure),
+            )
+            statusSuffix = storedSuffix
+        }
+        showingTranslation -> {
+            status = stringResource(Res.string.lyrics_translated_to, translationLanguageName)
+            statusSuffix = storedSuffix
+        }
+        showingRomanization && (romanizationState as? LyricsTranslationUiState.Ready)?.byClaude == true -> {
+            status = stringResource(Res.string.lyrics_reading_claude)
+            statusSuffix = null
+        }
+        showingRomanization -> {
+            status = stringResource(Res.string.lyrics_romanized)
+            statusSuffix = null
+        }
+        translationState is LyricsTranslationUiState.SameLanguage -> {
+            status = stringResource(Res.string.lyrics_already_in_language, translationLanguageName)
+            statusSuffix = null
+        }
+        romanizationState is LyricsTranslationUiState.SameLanguage -> {
+            status = stringResource(Res.string.lyrics_already_romanized)
+            statusSuffix = null
+        }
+        lyricsSource != null -> {
+            status = stringResource(Res.string.lyrics_by, lyricsSource.label)
+            statusSuffix = null
+        }
+        lyricsUnavailable -> {
+            status = stringResource(Res.string.no_lyrics_found)
+            statusSuffix = null
+        }
+        lyrics.isNullOrEmpty() -> {
+            status = loadingText
+            statusSuffix = null
+        }
+        else -> {
+            status = stringResource(Res.string.lyrics_saved_with_download)
+            statusSuffix = null
+        }
     }
 
     return LyricsTranslationUi(
@@ -3921,6 +3974,7 @@ internal fun rememberLyricsTranslation(
         transition = translationTransition,
         reduceMotion = reduceTranslationMotion,
         status = status,
+        statusSuffix = statusSuffix,
         toggleTranslation = toggleTranslation,
         toggleRomanization = toggleRomanization,
         reromanize = reromanize,

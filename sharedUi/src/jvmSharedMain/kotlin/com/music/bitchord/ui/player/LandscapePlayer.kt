@@ -53,8 +53,8 @@ import org.jetbrains.compose.resources.stringResource
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Shape
-import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
@@ -548,6 +548,37 @@ internal fun LandscapeCredits(
 internal val LYRICS_BAR_MIN_STATUS_WIDTH = 150.dp
 internal val LYRICS_BAR_TWO_ROW_GAP = 2.dp
 private val LYRICS_BAR_MIN_ROW_HEIGHT = 42.dp
+private val LYRICS_BAR_MIN_STATUS_WIDTH_WITH_SUFFIX = 200.dp
+
+/**
+ * Layout mode for [LyricsBarRow]:
+ * - [SINGLE_ROW]: `[left] [status] [right]` on one horizontal row.
+ * - [TWO_ROWS]: `[left ... right]` on row 1, full-width `[status]` on row 2.
+ * - [STACKED_GROUPS]: `[left]` on row 1, `[right]` on row 2, full-width `[status]`
+ *   on row 3 whenever `maxWidth < left + right`, keeping full `42dp` touch targets
+ *   and preventing RTL scale-pivot overlap.
+ */
+internal enum class LyricsBarLayoutMode {
+    SINGLE_ROW,
+    TWO_ROWS,
+    STACKED_GROUPS,
+}
+
+internal fun selectLyricsBarLayoutMode(
+    maxWidthPx: Int,
+    leftWidthPx: Int,
+    rightWidthPx: Int,
+    minStatusWidthPx: Int,
+): LyricsBarLayoutMode {
+    if (leftWidthPx <= 0 && rightWidthPx <= 0) return LyricsBarLayoutMode.SINGLE_ROW
+    if (maxWidthPx >= leftWidthPx + rightWidthPx + minStatusWidthPx) {
+        return LyricsBarLayoutMode.SINGLE_ROW
+    }
+    if (leftWidthPx > 0 && rightWidthPx > 0 && maxWidthPx < leftWidthPx + rightWidthPx) {
+        return LyricsBarLayoutMode.STACKED_GROUPS
+    }
+    return LyricsBarLayoutMode.TWO_ROWS
+}
 
 /**
  * Decides whether [LyricsBarRow] places the button groups and status line in a
@@ -559,22 +590,26 @@ internal fun lyricsBarUsesSingleRow(
     leftWidthPx: Int,
     rightWidthPx: Int,
     minStatusWidthPx: Int,
-): Boolean {
-    if (leftWidthPx <= 0 && rightWidthPx <= 0) return true
-    return maxWidthPx >= leftWidthPx + rightWidthPx + minStatusWidthPx
-}
+): Boolean = selectLyricsBarLayoutMode(
+    maxWidthPx = maxWidthPx,
+    leftWidthPx = leftWidthPx,
+    rightWidthPx = rightWidthPx,
+    minStatusWidthPx = minStatusWidthPx,
+) == LyricsBarLayoutMode.SINGLE_ROW
 
 /**
  * Responsive lyrics action bar: [left toggles] [status line] [right toggles].
  *
- * Uses a single row when `maxWidth >= left + right + 150dp`, and automatically
- * splits into a dedicated button row (`42dp`) above a full-width status line
- * when narrow (e.g. 5 buttons on 360–412dp portrait or 560dp landscape phones).
+ * Uses a single row when `maxWidth >= left + right + minStatusWidth`, splits into
+ * a dedicated button row (`42dp`) above a full-width status line when narrow, and
+ * stacks the two button groups onto separate rows whenever `maxWidth < left + right`
+ * so touch targets stay full-size and LTR/RTL layouts never overlap.
  */
 @Composable
 internal fun LyricsBarRow(
     balanceSides: Boolean,
     modifier: Modifier = Modifier,
+    minStatusWidth: Dp = LYRICS_BAR_MIN_STATUS_WIDTH,
     content: @Composable () -> Unit,
 ) {
     androidx.compose.ui.layout.Layout(content = content, modifier = modifier) { measurables, constraints ->
@@ -582,66 +617,74 @@ internal fun LyricsBarRow(
         val left = measurables[0].measure(loose)
         val right = measurables[2].measure(loose)
         val bounded = constraints.hasBoundedWidth
-        val minStatusPx = LYRICS_BAR_MIN_STATUS_WIDTH.roundToPx()
+        val minStatusPx = minStatusWidth.roundToPx()
         val minRowHeightPx = LYRICS_BAR_MIN_ROW_HEIGHT.roundToPx()
-        val singleRow = !bounded || lyricsBarUsesSingleRow(
-            maxWidthPx = constraints.maxWidth,
-            leftWidthPx = left.width,
-            rightWidthPx = right.width,
-            minStatusWidthPx = minStatusPx,
-        )
-        if (singleRow) {
-            val roomy = bounded && constraints.maxWidth >= 380.dp.roundToPx()
-            val balancedLeft = maxOf(left.width, right.width)
-            val canBalance = balanceSides && roomy && left.width <= 48.dp.roundToPx() &&
-                constraints.maxWidth >= balancedLeft + right.width + minStatusPx
-            val leftReserve = if (canBalance) balancedLeft else left.width
-            val statusMax = if (bounded) {
-                (constraints.maxWidth - leftReserve - right.width).coerceAtLeast(0)
-            } else {
-                Int.MAX_VALUE
-            }
-            val status = measurables[1].measure(
-                loose.copy(minWidth = if (bounded) statusMax else 0, maxWidth = statusMax),
-            )
-            val height = maxOf(minRowHeightPx, left.height, status.height, right.height)
-            val width = if (bounded) constraints.maxWidth else leftReserve + status.width + right.width
-            layout(width, height) {
-                left.placeRelative(0, (height - left.height) / 2)
-                status.placeRelative(leftReserve, (height - status.height) / 2)
-                right.placeRelative(width - right.width, (height - right.height) / 2)
-            }
+        val layoutMode = if (!bounded) {
+            LyricsBarLayoutMode.SINGLE_ROW
         } else {
-            val width = constraints.maxWidth
-            val buttonRowHeight = maxOf(minRowHeightPx, left.height, right.height)
-            val status = measurables[1].measure(
-                loose.copy(minWidth = width, maxWidth = width),
+            selectLyricsBarLayoutMode(
+                maxWidthPx = constraints.maxWidth,
+                leftWidthPx = left.width,
+                rightWidthPx = right.width,
+                minStatusWidthPx = minStatusPx,
             )
-            val gapPx = LYRICS_BAR_TWO_ROW_GAP.roundToPx()
-            val height = buttonRowHeight + gapPx + status.height
-            val buttonsSum = left.width + right.width
-            val fitScale = if (buttonsSum > width && buttonsSum > 0) {
-                width.toFloat() / buttonsSum.toFloat()
-            } else {
-                1f
-            }
-            layout(width, height) {
-                if (fitScale < 1f) {
-                    left.placeRelativeWithLayer(0, (buttonRowHeight - left.height) / 2) {
-                        scaleX = fitScale
-                        scaleY = fitScale
-                        transformOrigin = TransformOrigin(0f, 0.5f)
-                    }
-                    right.placeRelativeWithLayer(width - right.width, (buttonRowHeight - right.height) / 2) {
-                        scaleX = fitScale
-                        scaleY = fitScale
-                        transformOrigin = TransformOrigin(1f, 0.5f)
-                    }
+        }
+        when (layoutMode) {
+            LyricsBarLayoutMode.SINGLE_ROW -> {
+                val roomy = bounded && constraints.maxWidth >= 380.dp.roundToPx()
+                val balancedLeft = maxOf(left.width, right.width)
+                val canBalance = balanceSides && roomy && left.width <= 48.dp.roundToPx() &&
+                    constraints.maxWidth >= balancedLeft + right.width + minStatusPx
+                val leftReserve = if (canBalance) balancedLeft else left.width
+                val statusMax = if (bounded) {
+                    (constraints.maxWidth - leftReserve - right.width).coerceAtLeast(0)
                 } else {
-                    left.placeRelative(0, (buttonRowHeight - left.height) / 2)
-                    right.placeRelative(width - right.width, (buttonRowHeight - right.height) / 2)
+                    Int.MAX_VALUE
                 }
-                status.placeRelative(0, buttonRowHeight + gapPx)
+                val status = measurables[1].measure(
+                    loose.copy(minWidth = if (bounded) statusMax else 0, maxWidth = statusMax),
+                )
+                val height = maxOf(minRowHeightPx, left.height, status.height, right.height)
+                val width = if (bounded) constraints.maxWidth else leftReserve + status.width + right.width
+                layout(width, height) {
+                    left.placeRelative(0, (height - left.height) / 2)
+                    status.placeRelative(leftReserve, (height - status.height) / 2)
+                    right.placeRelative(width - right.width, (height - right.height) / 2)
+                }
+            }
+            LyricsBarLayoutMode.TWO_ROWS -> {
+                val width = constraints.maxWidth
+                val buttonRowHeight = maxOf(minRowHeightPx, left.height, right.height)
+                val status = measurables[1].measure(
+                    loose.copy(minWidth = width, maxWidth = width),
+                )
+                val gapPx = LYRICS_BAR_TWO_ROW_GAP.roundToPx()
+                val height = buttonRowHeight + gapPx + status.height
+                layout(width, height) {
+                    left.placeRelative(0, (buttonRowHeight - left.height) / 2)
+                    right.placeRelative((width - right.width).coerceAtLeast(0), (buttonRowHeight - right.height) / 2)
+                    status.placeRelative(0, buttonRowHeight + gapPx)
+                }
+            }
+            LyricsBarLayoutMode.STACKED_GROUPS -> {
+                val width = constraints.maxWidth
+                val leftRowHeight = maxOf(minRowHeightPx, left.height)
+                val rightRowHeight = maxOf(minRowHeightPx, right.height)
+                val status = measurables[1].measure(
+                    loose.copy(minWidth = width, maxWidth = width),
+                )
+                val gapPx = LYRICS_BAR_TWO_ROW_GAP.roundToPx()
+                val rightRowTop = leftRowHeight + gapPx
+                val statusTop = rightRowTop + rightRowHeight + gapPx
+                val height = statusTop + status.height
+                layout(width, height) {
+                    left.placeRelative(0, (leftRowHeight - left.height) / 2)
+                    right.placeRelative(
+                        (width - right.width).coerceAtLeast(0),
+                        rightRowTop + (rightRowHeight - right.height) / 2,
+                    )
+                    status.placeRelative(0, statusTop)
+                }
             }
         }
     }
@@ -663,10 +706,16 @@ internal fun LyricsBar(
     showMeaningToggle: Boolean = false,
     meaningToggle: @Composable () -> Unit = {},
     togglesAlpha: Float = 1f,
+    statusSuffix: String? = null,
     modifier: Modifier = Modifier,
 ) {
     LyricsBarRow(
         balanceSides = showMeaningToggle && hasLyrics,
+        minStatusWidth = if (!statusSuffix.isNullOrEmpty()) {
+            LYRICS_BAR_MIN_STATUS_WIDTH_WITH_SUFFIX
+        } else {
+            LYRICS_BAR_MIN_STATUS_WIDTH
+        },
         modifier = modifier,
     ) {
         Box(
@@ -684,6 +733,7 @@ internal fun LyricsBar(
             LyricsStatusWithChange(
                 status = status,
                 onStatusClick = onStatusClick,
+                statusSuffix = statusSuffix,
             )
         }
         Row(
@@ -726,6 +776,7 @@ internal fun LandscapeLyricsPane(
     /** A third disc beside the translate one — "what this song means" — when it is on offer. */
     showMeaningToggle: Boolean = false,
     meaningToggle: @Composable () -> Unit = {},
+    statusSuffix: String? = null,
     modifier: Modifier = Modifier,
     panel: @Composable (Modifier) -> Unit,
 ) {
@@ -766,6 +817,7 @@ internal fun LandscapeLyricsPane(
                 translationToggle = translationToggle,
                 showMeaningToggle = showMeaningToggle,
                 meaningToggle = meaningToggle,
+                statusSuffix = statusSuffix,
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(top = 8.dp),

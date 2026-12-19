@@ -207,8 +207,9 @@ class ZarzSessionTest {
 
     @Test
     fun brokerRequestsSendMornyeAppVersionUserAgent() = runBlocking {
+        val nowMs = Instant.parse("2026-12-18T12:00:00Z").toEpochMilli()
         seedRecord("tidal-web@1.2.5")
-        val tidal = ZarzSession("tidal-web@1.2.5")
+        val tidal = ZarzSession("tidal-web@1.2.5", clock = { nowMs })
         var seenUa: String? = null
         tidal.transportReplyForTest = { _, _, _, headers ->
             seenUa = headers["User-Agent"]

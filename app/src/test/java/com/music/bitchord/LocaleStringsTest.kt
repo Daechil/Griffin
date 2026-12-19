@@ -67,6 +67,7 @@ class LocaleStringsTest(private val tag: String) {
             "automix_art_transition_subtitle",
             "automix_mini_art_transition",
             "automix_mini_art_transition_subtitle",
+            "pipeline_pcm_data_rate",
             "replay_year_albums",
             "replay_year_albums_word",
             "replay_year_all_day",

@@ -1746,14 +1746,14 @@ private fun rememberOutputGlyph(): OutputGlyph {
     val connectOutputs by PlayerPlatform.host.connectOutputs.collectAsStateWithLifecycle()
     val activeConnect = connectOutputs.firstOrNull { it.active }
     val active = rememberAudioOutputs().firstOrNull { it.isActive }
-    return when {
-        cast.connectedName != null -> OutputGlyph(Icons.Rounded.CastConnected, PILL_OUTPUT_WIDE_SIZE)
-        watch.active -> OutputGlyph(Icons.Rounded.Watch, PILL_OUTPUT_TALL_SIZE)
-        activeConnect != null -> OutputGlyph(
-            if (activeConnect.form == "desktop") Icons.Rounded.Computer else Icons.Rounded.Laptop,
+    return when (selectActiveOutputSource(cast, watch, activeConnect != null)) {
+        ActiveOutputSource.CAST -> OutputGlyph(Icons.Rounded.CastConnected, PILL_OUTPUT_WIDE_SIZE)
+        ActiveOutputSource.WATCH -> OutputGlyph(Icons.Rounded.Watch, PILL_OUTPUT_TALL_SIZE)
+        ActiveOutputSource.CONNECT -> OutputGlyph(
+            if (activeConnect?.form == "desktop") Icons.Rounded.Computer else Icons.Rounded.Laptop,
             PILL_OUTPUT_WIDE_SIZE,
         )
-        else -> when (active?.kind) {
+        ActiveOutputSource.LOCAL -> when (active?.kind) {
             // No active row is the phone too — the caption under the pill
             // says "This phone" in the same case. AirPlay rather than a phone:
             // on the phone itself the button's job is to send it elsewhere.

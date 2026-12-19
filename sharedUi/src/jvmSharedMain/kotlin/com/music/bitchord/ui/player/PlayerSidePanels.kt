@@ -71,6 +71,8 @@ fun LyricsSidePanel(
         haptics = haptics,
     )
     val karaokeFeature by PlayerSettings.karaokeFeature.collectAsStateWithLifecycle()
+    val karaokeOn by PlayerSettings.karaokeEnabled.collectAsStateWithLifecycle()
+    val karaokeStemsExpanded = rememberKaraokeStemsExpanded(karaokeOn)
     // The provider drawer frosts this column, not the page beside it.
     val haze = remember { HazeState() }
     var showLyricsProviders by remember { mutableStateOf(false) }
@@ -87,13 +89,21 @@ fun LyricsSidePanel(
                     lyricsLoadingText
                 },
                 status = lyricsTranslation.status,
+                statusSuffix = lyricsTranslation.statusSuffix,
                 onStatusClick = { showLyricsProviders = true },
                 karaoke = karaokeFeature,
                 romanizationToggle = {
                     LyricsToggles(lyricsTranslation, lyrics, karaokeFeature, left = true)
                 },
                 translationToggle = {
-                    LyricsToggles(lyricsTranslation, lyrics, karaokeFeature, left = false)
+                    LyricsToggles(
+                        lyricsTranslation,
+                        lyrics,
+                        karaokeFeature,
+                        left = false,
+                        karaokeStemsExpanded = karaokeStemsExpanded.value,
+                        onKaraokeStemsExpandedChange = { karaokeStemsExpanded.value = it },
+                    )
                 },
                 showMeaningToggle = songMeaningAvailable,
                 meaningToggle = {

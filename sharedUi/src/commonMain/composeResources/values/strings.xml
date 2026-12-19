@@ -190,6 +190,8 @@
     <string name="karaoke_stem_bass">Bass</string>
     <string name="karaoke_stem_other">Instruments</string>
     <string name="karaoke_device_too_slow">Karaoke needs a high-performance phone. This one isn’t fast enough to run it smoothly.</string>
+    <string name="karaoke_controls_open">Open karaoke controls</string>
+    <string name="karaoke_controls_collapse">Collapse karaoke controls</string>
     <string name="translating_lyrics_to">Translating to %1$s…</string>
     <string name="up_next">Up next</string>
     <string name="upgrading_quality">Upgrading quality</string>

@@ -218,7 +218,7 @@ private fun AudioPipelineRow(onClick: () -> Unit) {
 @Composable
 private fun CastRow(cast: CastUi, onClick: () -> Unit) {
     val haptics = rememberHaptics()
-    val casting = cast.connectedName != null
+    val casting = isCastOutputConnected(cast)
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -251,7 +251,7 @@ private fun CastRow(cast: CastUi, onClick: () -> Unit) {
         Spacer(Modifier.width(13.dp))
         Column(Modifier.weight(1f)) {
             Text(
-                text = cast.connectedName ?: stringResource(Res.string.cast),
+                text = castOutputDisplayName(cast, stringResource(Res.string.cast)) ?: stringResource(Res.string.cast),
                 style = MaterialTheme.typography.bodyLarge.copy(
                     fontWeight = if (casting) FontWeight.SemiBold else FontWeight.Normal,
                 ),

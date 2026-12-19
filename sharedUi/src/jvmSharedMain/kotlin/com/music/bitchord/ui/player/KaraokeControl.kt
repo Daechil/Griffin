@@ -13,11 +13,14 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Mic
@@ -28,10 +31,13 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -44,6 +50,7 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.PathBuilder
 import androidx.compose.ui.graphics.vector.path
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -64,7 +71,8 @@ import androidx.compose.ui.window.PopupProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.music.bitchord.data.lyrics.LyricLine
 import com.music.bitchord.sharedui.resources.Res
-import com.music.bitchord.sharedui.resources.close
+import com.music.bitchord.sharedui.resources.karaoke_controls_collapse
+import com.music.bitchord.sharedui.resources.karaoke_controls_open
 import com.music.bitchord.sharedui.resources.karaoke_device_too_slow
 import com.music.bitchord.sharedui.resources.karaoke_failed
 import com.music.bitchord.sharedui.resources.karaoke_not_on_output
@@ -81,6 +89,32 @@ import org.jetbrains.compose.resources.stringResource
 import kotlin.math.roundToInt
 
 /**
+ * Keeps the stem-slider fold state across deck hide/reopen and configuration
+ * changes during one karaoke session, resetting to expanded only on an actual
+ * `false -> true` transition of karaoke enabled state.
+ */
+internal fun nextKaraokeStemsExpanded(
+    currentExpanded: Boolean,
+    previousOn: Boolean,
+    currentOn: Boolean,
+): Boolean = if (!previousOn && currentOn) true else currentExpanded
+
+@Composable
+internal fun rememberKaraokeStemsExpanded(karaokeOn: Boolean): MutableState<Boolean> {
+    val expanded = rememberSaveable { mutableStateOf(true) }
+    var previousOn by rememberSaveable { mutableStateOf(karaokeOn) }
+    if (karaokeOn != previousOn) {
+        expanded.value = nextKaraokeStemsExpanded(
+            currentExpanded = expanded.value,
+            previousOn = previousOn,
+            currentOn = karaokeOn,
+        )
+        previousOn = karaokeOn
+    }
+    return expanded
+}
+
+/**
  * The lyrics view's buttons, one side at a time. With Karaoke off in Settings it is the
  * layout from before Karaoke: romanization on the left, translation on the right. With it
  * on, the two that change how the words read share the left and the mic has the right.
@@ -93,6 +127,8 @@ internal fun LyricsToggles(
     left: Boolean,
     enabled: Boolean = true,
     onKaraokeTouch: () -> Unit = {},
+    karaokeStemsExpanded: Boolean? = null,
+    onKaraokeStemsExpandedChange: ((Boolean) -> Unit)? = null,
 ) {
     val hasLyrics = enabled && !lyrics.isNullOrEmpty()
     val translate = @Composable {
@@ -112,7 +148,12 @@ internal fun LyricsToggles(
                 translate()
             }
         }
-        karaoke -> KaraokeControl(enabled = enabled, onTouch = onKaraokeTouch)
+        karaoke -> KaraokeControl(
+            enabled = enabled,
+            onTouch = onKaraokeTouch,
+            stemsExpanded = karaokeStemsExpanded,
+            onStemsExpandedChange = onKaraokeStemsExpandedChange,
+        )
         else -> translate()
     }
 }
@@ -126,7 +167,12 @@ internal fun LyricsToggles(
  * don't time out while it is being set.
  */
 @Composable
-internal fun KaraokeControl(enabled: Boolean = true, onTouch: () -> Unit = {}) {
+internal fun KaraokeControl(
+    enabled: Boolean = true,
+    onTouch: () -> Unit = {},
+    stemsExpanded: Boolean? = null,
+    onStemsExpandedChange: ((Boolean) -> Unit)? = null,
+) {
     val settings = PlayerSettings
     val on by settings.karaokeEnabled.collectAsStateWithLifecycle()
     val status by settings.karaokeStatus.collectAsStateWithLifecycle()
@@ -134,11 +180,15 @@ internal fun KaraokeControl(enabled: Boolean = true, onTouch: () -> Unit = {}) {
     val chrome = LocalPlayerChrome.current
     // Why a tap on a phone too slow for it did nothing, said for a few seconds.
     var explaining by remember { mutableStateOf(false) }
-    // Lets the listener fold the stem sliders away while Karaoke keeps running (especially
-    // in landscape / side panels where controls stay open over the lyrics).
-    var stemsExpanded by remember { mutableStateOf(true) }
-    LaunchedEffect(on) {
-        if (on) stemsExpanded = true
+    // Fallback session state when a caller does not hoist fold state above the deck.
+    val localExpanded = rememberKaraokeStemsExpanded(on)
+    val resolvedExpanded = stemsExpanded ?: localExpanded.value
+    val setExpanded: (Boolean) -> Unit = { value ->
+        if (onStemsExpandedChange != null) {
+            onStemsExpandedChange(value)
+        } else {
+            localExpanded.value = value
+        }
     }
     LaunchedEffect(explaining) {
         if (explaining) {
@@ -157,6 +207,7 @@ internal fun KaraokeControl(enabled: Boolean = true, onTouch: () -> Unit = {}) {
     }
     val description = when {
         !on -> stringResource(Res.string.karaoke_start)
+        !resolvedExpanded && !unsupported -> stringResource(Res.string.karaoke_controls_open)
         preparing -> stringResource(Res.string.karaoke_preparing)
         else -> stringResource(Res.string.karaoke_stop)
     }
@@ -168,7 +219,20 @@ internal fun KaraokeControl(enabled: Boolean = true, onTouch: () -> Unit = {}) {
         preparing -> stringResource(Res.string.karaoke_preparing)
         else -> null
     }
-    val showStems = on && !unsupported && stemsExpanded
+    val showStems = on && !unsupported && resolvedExpanded
+    val density = LocalDensity.current
+    val preferredPopupHeightPx = with(density) { KARAOKE_POPUP_PREFERRED_HEIGHT.roundToPx() }
+    var availablePopupHeightPx by remember { mutableIntStateOf(Int.MAX_VALUE) }
+    val positionProvider = remember(preferredPopupHeightPx) {
+        KaraokePopupPositionProvider(
+            preferredHeightPx = preferredPopupHeightPx,
+            onAvailableHeightPx = { available ->
+                if (available > 0 && availablePopupHeightPx != available) {
+                    availablePopupHeightPx = available
+                }
+            },
+        )
+    }
     Box(
         modifier = Modifier
             .size(TOUCH_SLOT)
@@ -181,7 +245,7 @@ internal fun KaraokeControl(enabled: Boolean = true, onTouch: () -> Unit = {}) {
                     onTouch()
                     when {
                         unsupported -> explaining = true
-                        on && !stemsExpanded -> stemsExpanded = true
+                        on && !resolvedExpanded -> setExpanded(true)
                         else -> settings.setKaraokeEnabled(!on)
                     }
                 },
@@ -208,16 +272,17 @@ internal fun KaraokeControl(enabled: Boolean = true, onTouch: () -> Unit = {}) {
             shown.targetState = enabled && (showStems || note != null)
             if (shown.currentState || shown.targetState) {
                 Popup(
-                    popupPositionProvider = remember { KaraokeAboveAnchor() },
+                    popupPositionProvider = positionProvider,
                     properties = PopupProperties(focusable = false, clippingEnabled = false),
                 ) {
                     AnimatedVisibility(visibleState = shown, enter = fadeIn(), exit = fadeOut()) {
                         StemColumn(
                             stems = showStems,
                             note = note,
+                            maxHeightPx = availablePopupHeightPx,
                             onCollapse = {
                                 onTouch()
-                                stemsExpanded = false
+                                setExpanded(false)
                             },
                             onTouch = onTouch,
                         )
@@ -233,13 +298,23 @@ internal fun KaraokeControl(enabled: Boolean = true, onTouch: () -> Unit = {}) {
 private fun StemColumn(
     stems: Boolean,
     note: String?,
+    maxHeightPx: Int,
     onCollapse: () -> Unit,
     onTouch: () -> Unit,
 ) {
     val settings = PlayerSettings
     val saved by settings.karaokeMix.collectAsStateWithLifecycle()
-    val collapseLabel = stringResource(Res.string.close)
+    val collapseLabel = stringResource(Res.string.karaoke_controls_collapse)
+    val density = LocalDensity.current
+    val heightLimitModifier = if (maxHeightPx in 1 until Int.MAX_VALUE) {
+        Modifier
+            .heightIn(max = with(density) { maxHeightPx.toDp() })
+            .verticalScroll(rememberScrollState())
+    } else {
+        Modifier
+    }
     Column(
+        modifier = heightLimitModifier,
         horizontalAlignment = Alignment.End,
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
@@ -423,8 +498,56 @@ private fun lineIcon(name: String, draw: PathBuilder.() -> Unit): ImageVector =
         pathBuilder = draw,
     ).build()
 
-/** Right-aligned with the mic and standing on it; below it where there is no room above. */
-private class KaraokeAboveAnchor : PopupPositionProvider {
+/** Result of placing the karaoke popup above or below its mic anchor within the window. */
+internal data class KaraokePopupPlacement(
+    val y: Int,
+    val placeAbove: Boolean,
+    val availableHeightPx: Int,
+)
+
+/**
+ * Pure placement rule for the karaoke stem popup.
+ *
+ * Prefers above the mic when it fits, falls back to below when only below fits,
+ * and when neither side fits [preferredHeightPx] (or the popup's own height),
+ * picks whichever side has more room and caps the popup to that side's height
+ * so sliders and the collapse button remain inside the window and scrollable.
+ */
+internal fun computeKaraokePopupPlacement(
+    anchorTop: Int,
+    anchorBottom: Int,
+    windowHeight: Int,
+    popupHeight: Int,
+    preferredHeightPx: Int,
+    gap: Int,
+): KaraokePopupPlacement {
+    val availableAbove = (anchorTop - gap).coerceAtLeast(0)
+    val availableBelow = (windowHeight - anchorBottom - gap).coerceAtLeast(0)
+    val desiredHeight = maxOf(popupHeight, preferredHeightPx)
+    val placeAbove = when {
+        availableAbove >= desiredHeight -> true
+        availableBelow >= desiredHeight -> false
+        else -> availableAbove >= availableBelow
+    }
+    val availableHeight = if (placeAbove) availableAbove else availableBelow
+    val effectiveHeight = popupHeight.coerceAtMost(availableHeight)
+    val y = if (placeAbove) {
+        (anchorTop - gap - effectiveHeight).coerceAtLeast(0)
+    } else {
+        (anchorBottom + gap).coerceAtMost((windowHeight - effectiveHeight).coerceAtLeast(0))
+    }
+    return KaraokePopupPlacement(
+        y = y,
+        placeAbove = placeAbove,
+        availableHeightPx = availableHeight,
+    )
+}
+
+/** Right-aligned (LTR) / left-aligned (RTL) with the mic; uses the roomier side on short windows. */
+private class KaraokePopupPositionProvider(
+    private val preferredHeightPx: Int,
+    private val onAvailableHeightPx: (Int) -> Unit,
+) : PopupPositionProvider {
     override fun calculatePosition(
         anchorBounds: IntRect,
         windowSize: IntSize,
@@ -432,14 +555,27 @@ private class KaraokeAboveAnchor : PopupPositionProvider {
         popupContentSize: IntSize,
     ): IntOffset {
         val gap = (anchorBounds.height * 0.3f).roundToInt()
-        val x = (anchorBounds.right - popupContentSize.width)
-            .coerceIn(0, (windowSize.width - popupContentSize.width).coerceAtLeast(0))
-        val above = anchorBounds.top - gap - popupContentSize.height
-        return IntOffset(x, if (above >= 0) above else anchorBounds.bottom + gap)
+        val preferredX = if (layoutDirection == LayoutDirection.Rtl) {
+            anchorBounds.left
+        } else {
+            anchorBounds.right - popupContentSize.width
+        }
+        val x = preferredX.coerceIn(0, (windowSize.width - popupContentSize.width).coerceAtLeast(0))
+        val placement = computeKaraokePopupPlacement(
+            anchorTop = anchorBounds.top,
+            anchorBottom = anchorBounds.bottom,
+            windowHeight = windowSize.height,
+            popupHeight = popupContentSize.height,
+            preferredHeightPx = preferredHeightPx,
+            gap = gap,
+        )
+        onAvailableHeightPx(placement.availableHeightPx)
+        return IntOffset(x, placement.y)
     }
 }
 
 private val TOUCH_SLOT = 42.dp
 private val DISC = 34.dp
 private val SLIDER = 132.dp
+private val KARAOKE_POPUP_PREFERRED_HEIGHT = 210.dp
 private const val EXPLAIN_MS = 4_000L

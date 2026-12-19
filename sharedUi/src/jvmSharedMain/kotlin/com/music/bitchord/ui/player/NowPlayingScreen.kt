@@ -758,6 +758,64 @@ private fun playerDeckSlideOut() = slideOutVertically(
  * height and was then squeezed as the deck slid up under it — the artwork
  * swelling to fill the screen and shrinking back over one 420ms trip.
  */
+/**
+ * Smoothly animates height changes of the top slot inside [SlidingPlayerDeck]
+ * (lyric preview ↔ lyrics toolbar, or 1-row ↔ 2-row toolbar) without snapping
+ * the deck. Clips only while a height transition is active so [CurrentLyricStrip]'s
+ * 6dp bottom overhang remains intact at rest.
+ */
+@Composable
+private fun AnimatedDeckSlot(
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit,
+) {
+    var targetHeightPx by remember { mutableIntStateOf(-1) }
+    val animatedHeightPx = remember { Animatable(0f) }
+    var initialized by remember { mutableStateOf(false) }
+
+    LaunchedEffect(targetHeightPx) {
+        if (targetHeightPx < 0) return@LaunchedEffect
+        if (!initialized) {
+            animatedHeightPx.snapTo(targetHeightPx.toFloat())
+            initialized = true
+        } else {
+            animatedHeightPx.animateTo(
+                targetValue = targetHeightPx.toFloat(),
+                animationSpec = tween(
+                    durationMillis = 240,
+                    easing = FastOutSlowInEasing,
+                ),
+            )
+        }
+    }
+
+    val isTransitioning = initialized && targetHeightPx >= 0 &&
+        (animatedHeightPx.isRunning || abs(animatedHeightPx.value - targetHeightPx) > 0.5f)
+
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .then(if (isTransitioning) Modifier.clipToBounds() else Modifier)
+            .layout { measurable, constraints ->
+                val placeable = measurable.measure(constraints.copy(minHeight = 0))
+                if (targetHeightPx != placeable.height) {
+                    targetHeightPx = placeable.height
+                }
+                val height = if (!initialized) {
+                    placeable.height
+                } else {
+                    animatedHeightPx.value.roundToInt()
+                        .coerceIn(constraints.minHeight, constraints.maxHeight)
+                }
+                layout(placeable.width, height) {
+                    placeable.placeRelative(0, 0)
+                }
+            },
+    ) {
+        content()
+    }
+}
+
 @Composable
 private fun SlidingPlayerDeck(
     visible: Boolean,
@@ -1517,6 +1575,7 @@ fun NowPlayingScreen(
     val karaokeOn by PlayerSettings.karaokeEnabled.collectAsStateWithLifecycle()
     val karaokeStatus by PlayerSettings.karaokeStatus.collectAsStateWithLifecycle()
     val karaokePreparing = karaokeOn && karaokeStatus == KaraokeStatus.Preparing
+    val karaokeStemsExpanded = rememberKaraokeStemsExpanded(karaokeOn)
     LaunchedEffect(
         lyricsOpen, lyricsControlsOpen, scrub.scrubbing, volume.dragging, karaokePreparing, lyricsControlsTouches,
     ) {
@@ -2733,6 +2792,7 @@ fun NowPlayingScreen(
                                 lyricsLoadingText
                             },
                             status = lyricsTranslation.status,
+                            statusSuffix = lyricsTranslation.statusSuffix,
                             onStatusClick = { showLyricsProviders = true },
                             picking = lyricPicker.picking,
                             pickBar = {
@@ -2749,7 +2809,14 @@ fun NowPlayingScreen(
                                 LyricsToggles(lyricsTranslation, lyrics, karaokeFeature, left = true)
                             },
                             translationToggle = {
-                                LyricsToggles(lyricsTranslation, lyrics, karaokeFeature, left = false)
+                                LyricsToggles(
+                                    lyricsTranslation,
+                                    lyrics,
+                                    karaokeFeature,
+                                    left = false,
+                                    karaokeStemsExpanded = karaokeStemsExpanded.value,
+                                    onKaraokeStemsExpandedChange = { karaokeStemsExpanded.value = it },
+                                )
                             },
                             showMeaningToggle = songMeaningAvailable,
                             meaningToggle = {
@@ -4661,70 +4728,66 @@ fun NowPlayingScreen(
                         animationSpec = tween(if (lyricsToolbarEnabled) 220 else 160),
                         label = "lyricsToolbarFade",
                     )
-                    if (lyricsOpen) {
-                        LyricsBar(
-                            hasLyrics = lyricsTranslation.displayedLyrics.isNotEmpty(),
-                            karaoke = karaokeFeature,
-                            status = lyricsTranslation.status,
-                            onStatusClick = { showLyricsProviders = true },
-                            romanizationToggle = {
-                                LyricsToggles(
-                                    lyricsTranslation, lyrics, karaokeFeature, left = true,
-                                    enabled = lyricsToolbarEnabled,
-                                )
-                            },
-                            translationToggle = {
-                                LyricsToggles(
-                                    lyricsTranslation, lyrics, karaokeFeature, left = false,
-                                    enabled = lyricsToolbarEnabled,
-                                    onKaraokeTouch = { lyricsControlsTouches++ },
-                                )
-                            },
-                            showMeaningToggle = songMeaningAvailable,
-                            meaningToggle = {
-                                SongMeaningButton(
-                                    enabled = lyricsToolbarEnabled && !lyrics.isNullOrEmpty(),
-                                    onClick = { showSongMeaning = true },
-                                )
-                            },
-                            togglesAlpha = lyricsToolbarFade,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(top = 4.dp, bottom = 2.dp),
-                        )
-                    } else {
-                        // Animated, so closing the lyrics panel eases the preview slot
-                        // back cleanly rather than snapping it.
-                        val lyricSlot by animateDpAsState(
-                            targetValue = if (lyricsPreviewHidden) 0.dp else lyricSlotHeight,
-                            label = "lyricSlot",
-                        )
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                // When there is no preview to show, collapse the slot
-                                // rather than leave an empty gap where the line would be.
-                                .height(lyricSlot)
-                                // Clipped only mid-animation: at rest the lines sit 6dp
-                                // low and are meant to overhang the slot.
-                                .then(if (lyricSlot < lyricSlotHeight) Modifier.clipToBounds() else Modifier),
-                            contentAlignment = Alignment.CenterStart,
-                        ) {
-                            if (!lyricsPreviewHidden) {
-                                CurrentLyricStrip(
-                                    lines = lyricsTranslation.displayedLyrics,
-                                    trackKey = song.videoId,
-                                    playhead = lyricsPlayhead,
-                                    isPlaying = isPlaying && position.advancing,
-                                    durationMs = durationMs,
-                                    lyricsUnavailable = lyricsUnavailable,
-                                    loadingText = lyricsLoadingText,
-                                    // Still visible over the queue, so still a valid way in:
-                                    // opens the same full lyrics panel it always has, closing
-                                    // the queue behind it the same way the "Up next" glyph
-                                    // closes lyrics behind the queue.
-                                    onClick = openLyrics,
-                                )
+                    AnimatedDeckSlot {
+                        if (lyricsOpen) {
+                            LyricsBar(
+                                hasLyrics = lyricsTranslation.displayedLyrics.isNotEmpty(),
+                                karaoke = karaokeFeature,
+                                status = lyricsTranslation.status,
+                                statusSuffix = lyricsTranslation.statusSuffix,
+                                onStatusClick = { showLyricsProviders = true },
+                                romanizationToggle = {
+                                    LyricsToggles(
+                                        lyricsTranslation, lyrics, karaokeFeature, left = true,
+                                        enabled = lyricsToolbarEnabled,
+                                    )
+                                },
+                                translationToggle = {
+                                    LyricsToggles(
+                                        lyricsTranslation, lyrics, karaokeFeature, left = false,
+                                        enabled = lyricsToolbarEnabled,
+                                        onKaraokeTouch = { lyricsControlsTouches++ },
+                                        karaokeStemsExpanded = karaokeStemsExpanded.value,
+                                        onKaraokeStemsExpandedChange = { karaokeStemsExpanded.value = it },
+                                    )
+                                },
+                                showMeaningToggle = songMeaningAvailable,
+                                meaningToggle = {
+                                    SongMeaningButton(
+                                        enabled = lyricsToolbarEnabled && !lyrics.isNullOrEmpty(),
+                                        onClick = { showSongMeaning = true },
+                                    )
+                                },
+                                togglesAlpha = lyricsToolbarFade,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 4.dp, bottom = 2.dp),
+                            )
+                        } else {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    // When there is no preview to show, collapse the slot
+                                    // rather than leave an empty gap where the line would be.
+                                    .height(if (lyricsPreviewHidden) 0.dp else lyricSlotHeight),
+                                contentAlignment = Alignment.CenterStart,
+                            ) {
+                                if (!lyricsPreviewHidden) {
+                                    CurrentLyricStrip(
+                                        lines = lyricsTranslation.displayedLyrics,
+                                        trackKey = song.videoId,
+                                        playhead = lyricsPlayhead,
+                                        isPlaying = isPlaying && position.advancing,
+                                        durationMs = durationMs,
+                                        lyricsUnavailable = lyricsUnavailable,
+                                        loadingText = lyricsLoadingText,
+                                        // Still visible over the queue, so still a valid way in:
+                                        // opens the same full lyrics panel it always has, closing
+                                        // the queue behind it the same way the "Up next" glyph
+                                        // closes lyrics behind the queue.
+                                        onClick = openLyrics,
+                                    )
+                                }
                             }
                         }
                     }

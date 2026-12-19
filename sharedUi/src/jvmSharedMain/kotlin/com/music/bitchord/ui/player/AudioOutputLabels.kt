@@ -27,6 +27,53 @@ internal fun outputLabel(device: AudioOutputDevice, accountName: String?): Strin
     }
 }
 
+internal const val DEFAULT_CAST_OUTPUT_NAME = "Cast"
+
+/** Shared output-source priority so glyph and caption always point at the same target. */
+internal enum class ActiveOutputSource {
+    CAST,
+    WATCH,
+    CONNECT,
+    LOCAL,
+}
+
+/** Whether Cast currently owns playback, decoupled from whether its name is blank. */
+internal fun isCastOutputConnected(cast: CastUi): Boolean = cast.connectedName != null
+
+/** Connected Cast display name, defaulting to [defaultName] ("Cast") when blank, or null if not casting. */
+internal fun castOutputDisplayName(
+    cast: CastUi,
+    defaultName: String = DEFAULT_CAST_OUTPUT_NAME,
+): String? {
+    if (!isCastOutputConnected(cast)) return null
+    return cast.connectedName?.trim()?.takeIf { it.isNotEmpty() } ?: defaultName
+}
+
+internal fun selectActiveOutputSource(
+    cast: CastUi,
+    watch: WatchOutputUi,
+    hasActiveConnect: Boolean,
+): ActiveOutputSource = when {
+    isCastOutputConnected(cast) -> ActiveOutputSource.CAST
+    watch.active -> ActiveOutputSource.WATCH
+    hasActiveConnect -> ActiveOutputSource.CONNECT
+    else -> ActiveOutputSource.LOCAL
+}
+
+internal fun resolveActiveOutputCaption(
+    cast: CastUi,
+    watch: WatchOutputUi,
+    activeConnectName: String?,
+    localLabel: String,
+    defaultCastName: String = DEFAULT_CAST_OUTPUT_NAME,
+    defaultWatchName: String = "Watch",
+): String = when (selectActiveOutputSource(cast, watch, activeConnectName != null)) {
+    ActiveOutputSource.CAST -> castOutputDisplayName(cast, defaultCastName) ?: defaultCastName
+    ActiveOutputSource.WATCH -> watch.name?.trim()?.takeIf { it.isNotEmpty() } ?: defaultWatchName
+    ActiveOutputSource.CONNECT -> activeConnectName.orEmpty()
+    ActiveOutputSource.LOCAL -> localLabel
+}
+
 /**
  * The name of whatever is playing the music, for the line under the transport.
  *
@@ -39,20 +86,25 @@ internal fun rememberAudioOutputName(accountName: String?): String {
     val cast by PlayerPlatform.host.castState.collectAsStateWithLifecycle()
     val watch by PlayerPlatform.host.watchOutput.collectAsStateWithLifecycle()
     val connectOutputs by PlayerPlatform.host.connectOutputs.collectAsStateWithLifecycle()
-    cast.connectedName?.takeIf { it.isNotBlank() }?.let { return it }
-    if (watch.active) {
-        return watch.name?.takeIf { it.isNotBlank() } ?: stringResource(Res.string.watch_output)
-    }
-    connectOutputs.firstOrNull { it.active }?.let { return it.name }
+    val activeConnectName = connectOutputs.firstOrNull { it.active }?.name
     val outputs = rememberAudioOutputs()
     val active = outputs.firstOrNull { it.isActive }
-        ?: return if (accountName.isNullOrBlank()) {
-            stringResource(Res.string.this_phone)
-        } else {
-            stringResource(
-                Res.string.personal_phone,
-                accountName.trim().split(Regex("\\s+")).first(),
-            )
-        }
-    return outputLabel(active, accountName)
+    val localLabel = if (active != null) {
+        outputLabel(active, accountName)
+    } else if (accountName.isNullOrBlank()) {
+        stringResource(Res.string.this_phone)
+    } else {
+        stringResource(
+            Res.string.personal_phone,
+            accountName.trim().split(Regex("\\s+")).first(),
+        )
+    }
+    return resolveActiveOutputCaption(
+        cast = cast,
+        watch = watch,
+        activeConnectName = activeConnectName,
+        localLabel = localLabel,
+        defaultCastName = DEFAULT_CAST_OUTPUT_NAME,
+        defaultWatchName = stringResource(Res.string.watch_output),
+    )
 }

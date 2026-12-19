@@ -222,7 +222,9 @@ object CastController {
         update {
             it.copy(
                 connecting = false,
-                connectedName = session.castDevice?.friendlyName ?: it.connectedName ?: "Cast",
+                connectedName = session.castDevice?.friendlyName?.trim()?.takeIf { name -> name.isNotEmpty() }
+                    ?: it.connectedName?.trim()?.takeIf { name -> name.isNotEmpty() }
+                    ?: "Cast",
             )
         }
         publishDevices()

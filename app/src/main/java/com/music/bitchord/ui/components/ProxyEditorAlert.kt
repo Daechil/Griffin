@@ -1,12 +1,17 @@
 package com.music.bitchord.ui.components
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -21,6 +26,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -69,7 +75,7 @@ fun GlobalProxyEditorAlert(
     val canSave = !testing && validation == null
     val canTest = canSave && draft.enabled
 
-    AlertScaffold(
+    ProxyEditorScaffold(
         hazeState = hazeState,
         onDismiss = { if (!testing) onDismiss() },
         actions = {
@@ -184,7 +190,7 @@ fun SourceProxyEditorAlert(
     val canSave = !testing && validation == null
     val canTest = !testing && validation == null
 
-    AlertScaffold(
+    ProxyEditorScaffold(
         hazeState = hazeState,
         onDismiss = { if (!testing) onDismiss() },
         actions = {
@@ -303,6 +309,51 @@ fun SourceProxyEditorAlert(
                         color = MaterialTheme.colorScheme.error,
                     )
                 }
+            }
+        }
+    }
+}
+
+private val PROXY_PINNED_ACTIONS_HEIGHT = 196.dp
+private val PROXY_MIN_BODY_HEIGHT = 160.dp
+private val PROXY_ALERT_VERTICAL_MARGIN = 32.dp
+
+/**
+ * Keeps the 4-button action stack pinned under the scrollable form only while
+ * the safe-area height can fit both the action stack (~196dp) and a usable
+ * body viewport (>=160dp). When the IME or landscape height shrinks below
+ * that, switches to [AlertScaffold]'s single-scroll mode so inputs never
+ * collapse to 0dp.
+ */
+internal fun shouldPinProxyActions(availableCardHeightDp: Float): Boolean =
+    availableCardHeightDp >= (PROXY_PINNED_ACTIONS_HEIGHT + PROXY_MIN_BODY_HEIGHT).value
+
+@OptIn(ExperimentalHazeMaterialsApi::class)
+@Composable
+private fun ProxyEditorScaffold(
+    hazeState: HazeState,
+    onDismiss: () -> Unit,
+    actions: @Composable ColumnScope.() -> Unit,
+    body: @Composable ColumnScope.() -> Unit,
+) {
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val density = LocalDensity.current
+        val safeInsets = WindowInsets.safeDrawing
+        val safeVerticalDp = with(density) {
+            (safeInsets.getTop(density) + safeInsets.getBottom(density)).toDp()
+        }
+        val availableCardHeight = (maxHeight - safeVerticalDp - PROXY_ALERT_VERTICAL_MARGIN)
+            .coerceAtLeast(0.dp)
+        val pinActions = shouldPinProxyActions(availableCardHeight.value)
+
+        AlertScaffold(
+            hazeState = hazeState,
+            onDismiss = onDismiss,
+            actions = if (pinActions) actions else null,
+        ) {
+            body()
+            if (!pinActions) {
+                actions()
             }
         }
     }
