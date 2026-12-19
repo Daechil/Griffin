@@ -128,9 +128,13 @@ object SongBackgrounds {
         geminiModel: String = LyricsTranslation.geminiModel,
     ): SongName? {
         if (!enabled || !LyricsTranslation.isKeyUsable(provider)) return null
+        val safeGeminiModel = GeminiClient.sanitizeModel(geminiModel)
+        if (provider == AiProviderId.GEMINI && !GeminiClient.supportsGoogleSearch(safeGeminiModel, LyricsTranslation.geminiFreeTier)) {
+            return null
+        }
         val name = nameOf(trackId) ?: return null
-        val key = storageKey(name.title, name.artist, provider, geminiModel)
-        return name.takeIf { stored(it.title, it.artist, provider = provider, geminiModel = geminiModel) == null && running[key] == null }
+        val key = storageKey(name.title, name.artist, provider, safeGeminiModel)
+        return name.takeIf { stored(it.title, it.artist, provider = provider, geminiModel = safeGeminiModel) == null && running[key] == null }
     }
 
     /** One key per song whatever the upload: its name, cleaned the way lyric searches clean it. */
@@ -165,6 +169,18 @@ object SongBackgrounds {
 
     private fun directory(): File? = (LyricsTranslation.keepDir ?: LyricsTranslation.cacheDir)?.let { File(it, DIRECTORY) }
 
+    /** Strictly filters Gemini background sources to valid public hostnames, dropping arbitrary sentences or invalid entries. */
+    internal fun sanitizeGeminiSources(sources: List<String>): List<String> =
+        sources
+            .map(GeminiClient::normalizeHost)
+            .filter { host ->
+                host.length <= MAX_TITLE_CHARS &&
+                    host.none { it.isWhitespace() } &&
+                    GeminiClient.isValidDomainHost(host)
+            }
+            .distinct()
+            .take(6)
+
     /** What is stored for the song, if anything still current: a "not found" lasts [MISSING_KEPT_MS]. */
     fun stored(
         title: String,
@@ -174,9 +190,18 @@ object SongBackgrounds {
         geminiModel: String = LyricsTranslation.geminiModel,
     ): Background? {
         val key = storageKey(title, artist, provider, geminiModel)
-        val value = memory[key] ?: directory()?.let { File(it, "$key.json") }?.takeIf { it.isFile }
+        val raw = memory[key] ?: directory()?.let { File(it, "$key.json") }?.takeIf { it.isFile }
             ?.let { file -> runCatching { json.decodeFromString<Background>(file.readText()) }.getOrNull() }
+            ?.let { decoded ->
+                if (provider == AiProviderId.GEMINI) decoded.copy(sources = sanitizeGeminiSources(decoded.sources)) else decoded
+            }
             ?.also { memory[key] = it }
+        val value = if (raw != null && provider == AiProviderId.GEMINI) {
+            val sanitized = sanitizeGeminiSources(raw.sources)
+            if (sanitized != raw.sources) raw.copy(sources = sanitized).also { memory[key] = it } else raw
+        } else {
+            raw
+        }
         return value?.takeIf { usable(it, now) }
     }
 
@@ -232,6 +257,9 @@ object SongBackgrounds {
         val safeGeminiModel = GeminiClient.sanitizeModel(geminiModel)
         stored(song.title, song.artist, provider = provider, geminiModel = safeGeminiModel)?.let { return it.takeIf { it.found } }
         if (!enabled || !LyricsTranslation.isKeyUsable(provider)) return null
+        if (provider == AiProviderId.GEMINI && !GeminiClient.supportsGoogleSearch(safeGeminiModel, LyricsTranslation.geminiFreeTier)) {
+            return null
+        }
         val key = storageKey(song.title, song.artist, provider, safeGeminiModel)
         val mine = CompletableDeferred<Background?>()
         val already = running.putIfAbsent(key, mine)
@@ -247,7 +275,11 @@ object SongBackgrounds {
                 return null
             }
             val found = if (provider == AiProviderId.GEMINI) {
-                researchGemini(song, target, lyrics, safeGeminiModel)
+                if (!GeminiClient.supportsGoogleSearch(safeGeminiModel, LyricsTranslation.geminiFreeTier)) {
+                    null
+                } else {
+                    researchGemini(song, target, lyrics, safeGeminiModel)
+                }
             } else {
                 var first = research(song, target, WIKIS, lyrics)
                 if (first?.found == false && widenWhenMissing && stillCurrent()) {
@@ -296,15 +328,10 @@ object SongBackgrounds {
                 if (parsed == null) {
                     LyricsTranslation.Parsed(null, ClaudeFailure.BAD_ANSWER, detail = "background not readable")
                 } else {
-                    // Only accept strictly validated hostnames for Gemini grounding sources.
-                    val validatedModelSources = parsed.sources
-                        .map(GeminiClient::normalizeHost)
-                        .filter(GeminiClient::isValidDomainHost)
-                    val mergedSources = (meta.groundingDomains + validatedModelSources)
-                        .distinct()
-                        .take(6)
+                    // P1-08: Accept only strictly validated Grounding chunk hosts, never model-generated sources.
+                    val verifiedSources = sanitizeGeminiSources(meta.groundingDomains)
                     val searches = (meta.searches ?: 0).coerceAtLeast(parsed.searches)
-                    val cleaned = clean(parsed.copy(sources = mergedSources, searches = searches), lyrics)
+                    val cleaned = clean(parsed.copy(sources = verifiedSources, searches = searches), lyrics)
                     LyricsTranslation.Parsed(cleaned)
                 }
             }

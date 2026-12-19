@@ -346,6 +346,30 @@ class AiKeyCheckTest {
         assertEquals(listOf(GeminiKeyGuide.KEYS_URL), GeminiKeyGuide.steps.mapNotNull { it.actionUrl })
     }
 
+    @Test
+    fun `songBackgroundGeminiDetailRes shows free 3-5 unavailable notice only on free tier 3-5`() {
+        assertEquals(
+            com.music.bitchord.R.string.song_background_gemini_free35_unavailable,
+            songBackgroundGeminiDetailRes(GeminiClient.GEMINI_35_FLASH_LITE, geminiFreeTier = true),
+        )
+        assertEquals(
+            com.music.bitchord.R.string.song_background_gemini_free35_unavailable,
+            songBackgroundGeminiDetailRes(GeminiClient.GEMINI_FLASH, geminiFreeTier = true),
+        )
+        assertEquals(
+            com.music.bitchord.R.string.song_background_cost_gemini_paid,
+            songBackgroundGeminiDetailRes(GeminiClient.GEMINI_35_FLASH_LITE, geminiFreeTier = false),
+        )
+        assertEquals(
+            com.music.bitchord.R.string.song_background_cost_gemini_free,
+            songBackgroundGeminiDetailRes(GeminiClient.GEMINI_FLASH_LITE, geminiFreeTier = true),
+        )
+        assertEquals(
+            com.music.bitchord.R.string.song_background_cost_gemini_paid,
+            songBackgroundGeminiDetailRes(GeminiClient.GEMINI_FLASH_LITE, geminiFreeTier = false),
+        )
+    }
+
     private class FakeSharedPreferences(
         private val map: MutableMap<String, Any?> = LinkedHashMap(),
     ) : SharedPreferences {

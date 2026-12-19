@@ -283,6 +283,7 @@ class GeminiClientTest {
         // 3. SongBackgrounds.ensure with concurrent waiter does not hang when body disconnects.
         GeminiClient.testHttpClient = null
         LyricsTranslation.activeProvider = AiProviderId.GEMINI
+        LyricsTranslation.geminiFreeTier = false
         SongBackgrounds.enabled = true
         val bgServer = MockWebServer()
         bgServer.start()
@@ -540,6 +541,7 @@ class GeminiClientTest {
 
     @Test
     fun `P2-09 grounding rejects non-host sentences, cleans quoted titles and sources, limits 400 retry and shares timeout`() = runBlocking {
+        LyricsTranslation.geminiFreeTier = false
         // 1. Grounding chunks with sentence title + vertex redirect must be rejected; valid hosts accepted.
         server.enqueue(
             MockResponse().setResponseCode(400).setBody("""{"error":{"status":"INVALID_ARGUMENT","message":"responseSchema not supported with tool"}}"""),
@@ -569,8 +571,10 @@ class GeminiClientTest {
             useGoogleSearch = true,
         ) { text, meta ->
             val parsed = SongBackgrounds.parse(text, "ko", listOf(lyricLine))!!
-            val validSources = parsed.sources.map(GeminiClient::normalizeHost).filter(GeminiClient::isValidDomainHost)
-            val cleaned = SongBackgrounds.clean(parsed.copy(sources = (meta.groundingDomains + validSources).distinct()), listOf(lyricLine))
+            val cleaned = SongBackgrounds.clean(
+                parsed.copy(sources = SongBackgrounds.sanitizeGeminiSources(meta.groundingDomains)),
+                listOf(lyricLine),
+            )
             LyricsTranslation.Parsed(cleaned)
         }
 
@@ -578,7 +582,7 @@ class GeminiClientTest {
         val bg = assertNotNull(res.value)
         assertTrue(bg.found)
         assertEquals("", bg.title) // quoted lyric title dropped
-        assertEquals(listOf("namu.wiki", "en.wikipedia.org", "vocadb.net"), bg.sources)
+        assertEquals(listOf("namu.wiki", "en.wikipedia.org"), bg.sources)
         assertEquals(2, server.requestCount)
 
         // 2. Non-schema HTTP 400 (e.g. invalid contents) must NOT trigger a second request.
@@ -738,6 +742,7 @@ class GeminiClientTest {
         LyricsTranslation.keepDir = dir
         LyricsTranslation.activeProvider = AiProviderId.GEMINI
         LyricsTranslation.geminiModel = GeminiClient.GEMINI_35_FLASH_LITE
+        LyricsTranslation.geminiFreeTier = false
         SongBackgrounds.enabled = true
 
         val bgStarted = CountDownLatch(1)
@@ -920,5 +925,234 @@ class GeminiClientTest {
         assertTrue(res is LyricsTranslation.MeaningResult.Ready)
         assertEquals("gemini", res.meaning.provider)
         assertEquals("희망을 노래하는 곡이에요.", res.meaning.summary)
+    }
+
+    @Test
+    fun `free tier gemini-3-5-flash-lite skips new Google Search without HTTP calls or negative cache`() = runBlocking {
+        val dir = Files.createTempDirectory("gemini-free35-skip-test").toFile()
+        LyricsTranslation.cacheDir = dir
+        LyricsTranslation.keepDir = dir
+        LyricsTranslation.activeProvider = AiProviderId.GEMINI
+        LyricsTranslation.geminiModel = GeminiClient.GEMINI_35_FLASH_LITE
+        LyricsTranslation.geminiFreeTier = true
+        SongBackgrounds.enabled = true
+        ClaudeDiagnostics.clear()
+
+        // 1. supportsGoogleSearch contract across tiers & models
+        assertFalse(GeminiClient.supportsGoogleSearch(GeminiClient.GEMINI_35_FLASH_LITE, freeTier = true))
+        assertFalse(GeminiClient.supportsGoogleSearch(GeminiClient.GEMINI_FLASH, freeTier = true))
+        assertTrue(GeminiClient.supportsGoogleSearch(GeminiClient.GEMINI_35_FLASH_LITE, freeTier = false))
+        assertTrue(GeminiClient.supportsGoogleSearch(GeminiClient.GEMINI_FLASH_LITE, freeTier = true))
+        assertTrue(GeminiClient.supportsGoogleSearch(GeminiClient.GEMINI_FLASH_LITE, freeTier = false))
+
+        // 2. toLookUp, ensure, and direct ask(useGoogleSearch = true) send 0 HTTP requests and write no negative cache.
+        SongBackgrounds.noteSong("free35-track", "FreeSong", "FreeArtist")
+        assertNull(SongBackgrounds.toLookUp("free35-track", provider = AiProviderId.GEMINI, geminiModel = GeminiClient.GEMINI_35_FLASH_LITE))
+
+        val ensured = SongBackgrounds.ensure(
+            SongBackgrounds.SongName("FreeSong", "FreeArtist"),
+            "ko",
+            listOf("가사 첫 줄"),
+            provider = AiProviderId.GEMINI,
+            geminiModel = GeminiClient.GEMINI_35_FLASH_LITE,
+        )
+        assertNull(ensured)
+        assertNull(SongBackgrounds.stored("FreeSong", "FreeArtist", provider = AiProviderId.GEMINI, geminiModel = GeminiClient.GEMINI_35_FLASH_LITE))
+        val bgDir = File(dir, SongBackgrounds.DIRECTORY)
+        assertTrue(!bgDir.exists() || bgDir.listFiles().orEmpty().isEmpty(), "must not persist negative cache on free 3.5 skip")
+
+        val directSearch = GeminiClient.ask(
+            purpose = ClaudeDiagnostics.PURPOSE_BACKGROUND,
+            system = "research song",
+            model = GeminiClient.GEMINI_35_FLASH_LITE,
+            input = """{"title":"SECRET_LYRIC_LINE"}""",
+            schema = simpleSchema(),
+            useGoogleSearch = true,
+        ) { text, _ -> LyricsTranslation.Parsed(text) }
+        assertNull(directSearch.value)
+        assertEquals(ClaudeFailure.BAD_REQUEST, directSearch.failure)
+        assertEquals(0, server.requestCount)
+        val diagEntry = ClaudeDiagnostics.entries.value.firstOrNull()
+        assertNotNull(diagEntry)
+        assertFalse(diagEntry.detail.orEmpty().contains("SECRET_LYRIC_LINE"))
+        assertFalse(diagEntry.detail.orEmpty().contains(geminiKey))
+    }
+
+    @Test
+    fun `free tier gemini-3-5-flash-lite still returns existing stored background cache and context`() = runBlocking {
+        val dir = Files.createTempDirectory("gemini-free35-cached-test").toFile()
+        LyricsTranslation.cacheDir = dir
+        LyricsTranslation.keepDir = dir
+        LyricsTranslation.activeProvider = AiProviderId.GEMINI
+        LyricsTranslation.geminiModel = GeminiClient.GEMINI_35_FLASH_LITE
+        SongBackgrounds.enabled = true
+
+        // Pre-seed a valid cached Gemini background on disk (e.g. saved while on paid tier).
+        val key = SongBackgrounds.geminiKeyOf("CachedSong", "CachedArtist", GeminiClient.GEMINI_35_FLASH_LITE)
+        val bgDir = File(dir, SongBackgrounds.DIRECTORY).apply { mkdirs() }
+        File(bgDir, "$key.json").writeText(
+            """{"found":true,"background":"이미 저장된 곡 배경이에요.","notes":[{"phrase":"빛","meaning":"희망"}],"confidence":"high","sources":["namu.wiki"],"at":${System.currentTimeMillis()},"searches":1,"language":"ko","title":"캐시곡"}""",
+        )
+
+        LyricsTranslation.geminiFreeTier = true
+        SongBackgrounds.noteSong("cached-track", "CachedSong", "CachedArtist")
+
+        val stored = assertNotNull(SongBackgrounds.stored("CachedSong", "CachedArtist", provider = AiProviderId.GEMINI, geminiModel = GeminiClient.GEMINI_35_FLASH_LITE))
+        assertTrue(stored.found)
+        assertEquals("이미 저장된 곡 배경이에요.", stored.background)
+        assertEquals(listOf("namu.wiki"), stored.sources)
+
+        val ctx = assertNotNull(SongBackgrounds.context("cached-track", provider = AiProviderId.GEMINI, geminiModel = GeminiClient.GEMINI_35_FLASH_LITE))
+        assertEquals("이미 저장된 곡 배경이에요.", ctx["background"]?.jsonPrimitive?.content)
+
+        val ensured = assertNotNull(
+            SongBackgrounds.ensure(
+                SongBackgrounds.SongName("CachedSong", "CachedArtist"),
+                "ko",
+                listOf("다른 가사"),
+                provider = AiProviderId.GEMINI,
+                geminiModel = GeminiClient.GEMINI_35_FLASH_LITE,
+            ),
+        )
+        assertEquals("이미 저장된 곡 배경이에요.", ensured.background)
+        assertEquals(0, server.requestCount)
+    }
+
+    @Test
+    fun `paid gemini-3-5-flash-lite and free or paid gemini-2-5-flash-lite allow Google Search`() = runBlocking {
+        val dir = Files.createTempDirectory("gemini-search-allowed-test").toFile()
+        LyricsTranslation.cacheDir = dir
+        LyricsTranslation.keepDir = dir
+        LyricsTranslation.activeProvider = AiProviderId.GEMINI
+        SongBackgrounds.enabled = true
+
+        val grounding = """{"webSearchQueries":["q"],"groundingChunks":[{"web":{"uri":"https://namu.wiki/w/song","title":"namu.wiki"}}]}"""
+        val okBg = """{"found":true,"background":"검색된 배경이에요.","notes":[],"title":"","confidence":"high","sources":["namu.wiki"]}"""
+
+        // 1. Paid 3.5 Flash-Lite
+        LyricsTranslation.geminiFreeTier = false
+        LyricsTranslation.geminiModel = GeminiClient.GEMINI_35_FLASH_LITE
+        SongBackgrounds.noteSong("paid-35", "Paid35", "Artist")
+        assertNotNull(SongBackgrounds.toLookUp("paid-35", provider = AiProviderId.GEMINI, geminiModel = GeminiClient.GEMINI_35_FLASH_LITE))
+        server.enqueue(MockResponse().setResponseCode(200).setBody(geminiOkResponse(okBg, groundingJson = grounding, modelVersion = GeminiClient.GEMINI_35_FLASH_LITE)))
+        val paid35Bg = assertNotNull(
+            SongBackgrounds.ensure(SongBackgrounds.SongName("Paid35", "Artist"), "ko", listOf("line"), provider = AiProviderId.GEMINI, geminiModel = GeminiClient.GEMINI_35_FLASH_LITE),
+        )
+        assertEquals(listOf("namu.wiki"), paid35Bg.sources)
+        assertEquals(1, server.requestCount)
+
+        // 2. Free 2.5 Flash-Lite
+        LyricsTranslation.geminiFreeTier = true
+        LyricsTranslation.geminiModel = GeminiClient.GEMINI_FLASH_LITE
+        SongBackgrounds.noteSong("free-25", "Free25", "Artist")
+        assertNotNull(SongBackgrounds.toLookUp("free-25", provider = AiProviderId.GEMINI, geminiModel = GeminiClient.GEMINI_FLASH_LITE))
+        server.enqueue(MockResponse().setResponseCode(200).setBody(geminiOkResponse(okBg, groundingJson = grounding, modelVersion = GeminiClient.GEMINI_FLASH_LITE)))
+        val free25Bg = assertNotNull(
+            SongBackgrounds.ensure(SongBackgrounds.SongName("Free25", "Artist"), "ko", listOf("line"), provider = AiProviderId.GEMINI, geminiModel = GeminiClient.GEMINI_FLASH_LITE),
+        )
+        assertEquals(listOf("namu.wiki"), free25Bg.sources)
+        assertEquals(2, server.requestCount)
+
+        // 3. Paid 2.5 Flash-Lite
+        LyricsTranslation.geminiFreeTier = false
+        LyricsTranslation.geminiModel = GeminiClient.GEMINI_FLASH_LITE
+        SongBackgrounds.noteSong("paid-25", "Paid25", "Artist")
+        assertNotNull(SongBackgrounds.toLookUp("paid-25", provider = AiProviderId.GEMINI, geminiModel = GeminiClient.GEMINI_FLASH_LITE))
+        server.enqueue(MockResponse().setResponseCode(200).setBody(geminiOkResponse(okBg, groundingJson = grounding, modelVersion = GeminiClient.GEMINI_FLASH_LITE)))
+        val paid25Bg = assertNotNull(
+            SongBackgrounds.ensure(SongBackgrounds.SongName("Paid25", "Artist"), "ko", listOf("line"), provider = AiProviderId.GEMINI, geminiModel = GeminiClient.GEMINI_FLASH_LITE),
+        )
+        assertEquals(listOf("namu.wiki"), paid25Bg.sources)
+        assertEquals(3, server.requestCount)
+    }
+
+    @Test
+    fun `P1-08 researchGemini accepts only groundingDomains and ignores model-generated sources`() = runBlocking {
+        val dir = Files.createTempDirectory("gemini-p108-research-test").toFile()
+        LyricsTranslation.cacheDir = dir
+        LyricsTranslation.keepDir = dir
+        LyricsTranslation.activeProvider = AiProviderId.GEMINI
+        LyricsTranslation.geminiModel = GeminiClient.GEMINI_35_FLASH_LITE
+        LyricsTranslation.geminiFreeTier = false
+        SongBackgrounds.enabled = true
+
+        // Case 1: Model injects arbitrary valid domains & freeform text into parsed.sources; only grounding chunk hosts survive.
+        val grounding = """
+            {
+              "webSearchQueries": ["test"],
+              "groundingChunks": [
+                {"web": {"uri": "https://vertexaisearch.cloud.google.com/grounding-api-redirect/1", "title": "www.namu.wiki"}},
+                {"web": {"uri": "https://en.wikipedia.org/wiki/Test_Song", "title": "spoofed.example.com"}},
+                {"web": {"uri": "http://insecure.example.com/page", "title": "insecure.example.com"}}
+              ]
+            }
+        """.trimIndent()
+        val modelAnswer = """{"found":true,"background":"배경 요약이에요.","notes":[],"title":"","confidence":"high","sources":["vocadb.net","fake.example.org","이건 모델이 지어낸 문장이에요"]}"""
+        server.enqueue(MockResponse().setResponseCode(200).setBody(geminiOkResponse(modelAnswer, groundingJson = grounding)))
+
+        val bgWithChunks = assertNotNull(
+            SongBackgrounds.ensure(SongBackgrounds.SongName("StrictSong", "Artist"), "ko", listOf("line"), provider = AiProviderId.GEMINI, geminiModel = GeminiClient.GEMINI_35_FLASH_LITE),
+        )
+        assertEquals(listOf("namu.wiki", "en.wikipedia.org"), bgWithChunks.sources)
+
+        // Case 2: No groundingChunks returned -> sources MUST be emptyList() even if model returned valid-looking domains.
+        server.enqueue(MockResponse().setResponseCode(200).setBody(geminiOkResponse(modelAnswer, groundingJson = null)))
+        val bgWithoutChunks = assertNotNull(
+            SongBackgrounds.ensure(SongBackgrounds.SongName("NoChunkSong", "Artist"), "ko", listOf("line"), provider = AiProviderId.GEMINI, geminiModel = GeminiClient.GEMINI_35_FLASH_LITE),
+        )
+        assertEquals(emptyList(), bgWithoutChunks.sources)
+    }
+
+    @Test
+    fun `P1-08 stored filters legacy Gemini cache sources strictly while leaving Claude cache unchanged`() {
+        val dir = Files.createTempDirectory("gemini-p108-stored-test").toFile()
+        LyricsTranslation.cacheDir = dir
+        LyricsTranslation.keepDir = dir
+        val bgDir = File(dir, SongBackgrounds.DIRECTORY).apply { mkdirs() }
+        val now = System.currentTimeMillis()
+        val overLongHost = "a".repeat(55) + ".example.com"
+
+        val legacyJson = """
+            {
+              "found": true,
+              "background": "저장된 배경이에요.",
+              "notes": [],
+              "confidence": "medium",
+              "sources": [
+                "  WWW.Namu.Wiki/ ",
+                "Wikipedia",
+                "모델이 작성한 임의 문장",
+                "bad host.com",
+                "vertexaisearch.cloud.google.com",
+                "localhost",
+                "internal.local",
+                "$overLongHost",
+                "en.wikipedia.org",
+                "namu.wiki"
+              ],
+              "at": $now,
+              "searches": 1,
+              "language": "ko",
+              "title": ""
+            }
+        """.trimIndent()
+
+        // Gemini disk cache must filter out freeform sentences, invalid/non-public hosts, whitespace, and overly long hosts.
+        val geminiKey = SongBackgrounds.geminiKeyOf("LegacySong", "LegacyArtist", GeminiClient.GEMINI_35_FLASH_LITE)
+        File(bgDir, "$geminiKey.json").writeText(legacyJson)
+        val geminiStored = assertNotNull(
+            SongBackgrounds.stored("LegacySong", "LegacyArtist", now = now, provider = AiProviderId.GEMINI, geminiModel = GeminiClient.GEMINI_35_FLASH_LITE),
+        )
+        assertEquals(listOf("namu.wiki", "en.wikipedia.org"), geminiStored.sources)
+
+        // Claude disk cache keeps existing behavior untouched.
+        val claudeKey = SongBackgrounds.keyOf("LegacySong", "LegacyArtist")
+        File(bgDir, "$claudeKey.json").writeText(
+            """{"found":true,"background":"클로드 배경이에요.","notes":[],"confidence":"medium","sources":["namu.wiki","Wikipedia","나무위키"],"at":$now,"searches":1,"language":"ko","title":""}""",
+        )
+        val claudeStored = assertNotNull(
+            SongBackgrounds.stored("LegacySong", "LegacyArtist", now = now, provider = AiProviderId.CLAUDE),
+        )
+        assertEquals(listOf("namu.wiki", "Wikipedia", "나무위키"), claudeStored.sources)
     }
 }

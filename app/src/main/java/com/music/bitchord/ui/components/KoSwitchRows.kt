@@ -291,6 +291,13 @@ fun AutoBackupSizeRow(title: String) {
     )
 }
 
+internal fun songBackgroundGeminiDetailRes(geminiModel: String, geminiFreeTier: Boolean): Int = when {
+    !com.music.bitchord.data.lyrics.GeminiClient.supportsGoogleSearch(geminiModel, geminiFreeTier) ->
+        com.music.bitchord.R.string.song_background_gemini_free35_unavailable
+    geminiFreeTier -> com.music.bitchord.R.string.song_background_cost_gemini_free
+    else -> com.music.bitchord.R.string.song_background_cost_gemini_paid
+}
+
 /**
  * "Song background": each song looked up on the web once, for its
  * translation and explanation; and, under it while it is on, whether to try
@@ -299,6 +306,7 @@ fun AutoBackupSizeRow(title: String) {
 @androidx.compose.runtime.Composable
 fun SongBackgroundRows(title: String) {
     val provider by com.music.bitchord.data.settings.AppSettings.aiProvider.collectAsStateWithLifecycle()
+    val geminiModel by com.music.bitchord.data.settings.AppSettings.geminiModel.collectAsStateWithLifecycle()
     val geminiFreeTier by com.music.bitchord.data.settings.AppSettings.geminiFreeTier.collectAsStateWithLifecycle()
     val on by com.music.bitchord.data.settings.AppSettings.songBackground.collectAsStateWithLifecycle()
     val widen by com.music.bitchord.data.settings.AppSettings.songBackgroundWiden.collectAsStateWithLifecycle()
@@ -309,11 +317,9 @@ fun SongBackgroundRows(title: String) {
         }
     }.value
     val isGemini = provider == com.music.bitchord.data.lyrics.AiProviderId.GEMINI
+    val searchUnavailable = isGemini && !com.music.bitchord.data.lyrics.GeminiClient.supportsGoogleSearch(geminiModel, geminiFreeTier)
     val cost = if (isGemini) {
-        androidx.compose.ui.res.stringResource(
-            if (geminiFreeTier) com.music.bitchord.R.string.song_background_cost_gemini_free
-            else com.music.bitchord.R.string.song_background_cost_gemini_paid,
-        )
+        androidx.compose.ui.res.stringResource(songBackgroundGeminiDetailRes(geminiModel, geminiFreeTier))
     } else {
         androidx.compose.ui.res.stringResource(
             com.music.bitchord.R.string.song_background_cost,
@@ -321,11 +327,16 @@ fun SongBackgroundRows(title: String) {
             if (sonnet) "Sonnet" else "Haiku",
         )
     }
+    val storedSuffix = if (stored > 0) {
+        (if (searchUnavailable) "\n" else " · ") +
+            androidx.compose.ui.res.stringResource(com.music.bitchord.R.string.song_background_stored, stored)
+    } else {
+        ""
+    }
     com.music.bitchord.ui.screens.SettingsRow(
         icon = com.music.bitchord.ui.icons.SfIcons.Language,
         title = title,
-        subtitle = androidx.compose.ui.res.stringResource(com.music.bitchord.R.string.song_background_subtitle) + "\n" + cost +
-            if (stored > 0) " · " + androidx.compose.ui.res.stringResource(com.music.bitchord.R.string.song_background_stored, stored) else "",
+        subtitle = androidx.compose.ui.res.stringResource(com.music.bitchord.R.string.song_background_subtitle) + "\n" + cost + storedSuffix,
         trailing = {
             IosSwitch(checked = on, onCheckedChange = com.music.bitchord.data.settings.AppSettings::setSongBackground)
         },

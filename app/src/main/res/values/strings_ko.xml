@@ -1055,4 +1055,5 @@ Adding: %4$s
     <string name="gemini_key_guide_step3_body">Copy the AIza… or AQ.… key and paste it into Griffin\'s Gemini API key dialog.</string>
     <string name="song_background_cost_gemini_free">Google Search Grounding ($0 within free quota)</string>
     <string name="song_background_cost_gemini_paid">Google Search Grounding (list price: ~$0.014/query on 3.5 · ~$0.035/prompt on 2.5)</string>
+    <string name="song_background_gemini_free35_unavailable">New Google Search song background lookups are skipped on the Gemini 3.5 Flash-Lite free tier. Saved backgrounds and regular translation, pronunciation, and explanations still work.</string>
 </resources>

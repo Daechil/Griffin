@@ -246,6 +246,13 @@ object GeminiClient {
 
     fun isGemini35Model(model: String): Boolean = model == GEMINI_35_FLASH_LITE
 
+    /**
+     * Returns `false` for free-tier [GEMINI_35_FLASH_LITE] where Google Search Grounding
+     * is unavailable, and `true` otherwise (paid 3.5 Flash-Lite, and free/paid 2.5 Flash-Lite).
+     */
+    fun supportsGoogleSearch(model: String, freeTier: Boolean): Boolean =
+        !(sanitizeModel(model) == GEMINI_35_FLASH_LITE && freeTier)
+
     private fun isLoopbackHttp(url: String): Boolean {
         if (!url.startsWith("http://", ignoreCase = true)) return false
         val host = runCatching { URI(url).host }.getOrNull()?.lowercase(Locale.ROOT) ?: return false
@@ -466,8 +473,16 @@ object GeminiClient {
     internal fun isValidDomainHost(raw: String): Boolean {
         val host = normalizeHost(raw)
         if (host.length !in 4..253) return false
-        if (host.any { it.isWhitespace() || it.isISOControl() || it in "/?#:@" }) return false
-        if (host == "vertexaisearch.cloud.google.com" || host == "localhost") return false
+        if (host.any { it.isWhitespace() || it.isISOControl() || it in "/?#:@\\" }) return false
+        if (
+            host == "vertexaisearch.cloud.google.com" ||
+            host == "localhost" ||
+            host.endsWith(".localhost") ||
+            host.endsWith(".local") ||
+            host.endsWith(".internal")
+        ) {
+            return false
+        }
         val labels = host.split('.')
         if (labels.size < 2) return false
         if (labels.any { !DOMAIN_LABEL_REGEX.matches(it) }) return false
@@ -490,13 +505,18 @@ object GeminiClient {
     }
 
     private fun extractDomain(title: String, uri: String): String? {
-        // Gemini grounding often puts the real domain in `web.title` while `web.uri`
-        // points to `vertexaisearch.cloud.google.com/grounding-api-redirect/...`.
+        val trimmedUri = uri.trim()
+        if (trimmedUri.isEmpty()) return null
+        val parsedUri = runCatching { URI(trimmedUri) }.getOrNull() ?: return null
+        if (!parsedUri.scheme.equals("https", ignoreCase = true)) return null
+        val uriHost = parsedUri.host?.let(::normalizeHost) ?: return null
+        // Real non-redirect HTTPS URL host always takes precedence over `web.title`.
+        if (uriHost != "vertexaisearch.cloud.google.com") {
+            return uriHost.takeIf(::isValidDomainHost)
+        }
+        // Gemini grounding redirect URL: accept only a bare valid hostname in `web.title`.
         val titleHost = normalizeHost(title)
-        if (isValidDomainHost(titleHost)) return titleHost
-        val uriHost = runCatching { URI(uri).host }.getOrNull()?.let(::normalizeHost)
-        if (uriHost != null && isValidDomainHost(uriHost)) return uriHost
-        return null
+        return titleHost.takeIf(::isValidDomainHost)
     }
 
     internal fun normalizeHost(host: String): String =
@@ -696,6 +716,13 @@ object GeminiClient {
         if (key.isEmpty()) return AiCallResult(null, ClaudeFailure.KEY_REJECTED, AiProviderId.GEMINI)
         if (key == rejectedKey) {
             return done(ClaudeFailure.KEY_REJECTED, detail = "not sent: Gemini key was refused earlier", sent = false)
+        }
+        if (useGoogleSearch && !supportsGoogleSearch(safeModel, freeTierAtStart)) {
+            return done(
+                ClaudeFailure.BAD_REQUEST,
+                detail = "not sent: Google Search grounding unavailable on free-tier $safeModel",
+                sent = false,
+            )
         }
         if (!freeTierAtStart && overBudget()) {
             return done(ClaudeFailure.BUDGET, detail = "not sent: monthly limit reached", sent = false)
