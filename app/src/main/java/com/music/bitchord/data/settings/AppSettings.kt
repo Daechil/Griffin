@@ -740,21 +740,41 @@ object AppSettings {
     val geminiApiKey = MutableStateFlow("")
 
     /** Selected Gemini model from [GeminiClient.ALLOWED_MODELS]. */
-    val geminiModel = MutableStateFlow(com.music.bitchord.data.lyrics.GeminiClient.GEMINI_FLASH)
+    val geminiModel = MutableStateFlow(com.music.bitchord.data.lyrics.GeminiClient.DEFAULT_MODEL)
 
     /** When true (default), Gemini usage displays $0 (free tier) + daily request count instead of paid USD. */
     val geminiFreeTier = MutableStateFlow(true)
 
-    /** This month's Gemini token/search tallies, independent of Claude usage. */
+    /** This month's total Gemini token/search tallies (both free and paid, for reference), independent of Claude usage. */
     val geminiUsage = MutableStateFlow(ClaudeUsage())
 
-    /** Today's Gemini request count (RPD indicator). */
+    /** This month's paid-tier-only Gemini token/search tallies used for paid spending & cap checks. */
+    val geminiPaidUsage = MutableStateFlow(ClaudeUsage())
+
+    internal val GEMINI_QUOTA_ZONE: java.time.ZoneId = java.time.ZoneId.of("America/Los_Angeles")
+
+    /** Clock provider for deterministic Pacific Time RPD boundary tests. */
+    @Volatile
+    internal var geminiQuotaClock: java.time.Clock = java.time.Clock.systemUTC()
+
+    /** Current date in Pacific Time (`America/Los_Angeles`), where Gemini free-tier RPD quotas reset at midnight. */
+    fun geminiQuotaDay(clock: java.time.Clock = geminiQuotaClock): String =
+        java.time.LocalDate.now(clock.withZone(GEMINI_QUOTA_ZONE)).toString()
+
+    /** Milliseconds remaining until the next Pacific Time midnight (+1s buffer) for live UI refresh. */
+    fun millisUntilNextGeminiQuotaReset(clock: java.time.Clock = geminiQuotaClock): Long {
+        val zonedNow = java.time.ZonedDateTime.now(clock.withZone(GEMINI_QUOTA_ZONE))
+        val nextMidnight = zonedNow.toLocalDate().plusDays(1).atStartOfDay(GEMINI_QUOTA_ZONE)
+        return (java.time.Duration.between(zonedNow, nextMidnight).toMillis() + 1_000L).coerceAtLeast(1_000L)
+    }
+
+    /** Today's Gemini request count (RPD indicator, reset at Pacific Time midnight). */
     val geminiTodayRequests = MutableStateFlow(DayRequestCount())
 
-    /** Today's estimated paid Gemini spending (when [geminiFreeTier] is off). */
+    /** Today's estimated paid Gemini spending (when [geminiFreeTier] is off; device local day). */
     val geminiTodayUsd = MutableStateFlow(DayUsage())
 
-    data class DayRequestCount(val day: String = currentDay(), val count: Int = 0)
+    data class DayRequestCount(val day: String = geminiQuotaDay(), val count: Int = 0)
 
     /** Which Claude model answers — see [LyricsTranslation.claudeModel]. */
     val claudeModel = MutableStateFlow(com.music.bitchord.data.lyrics.LyricsTranslation.CLAUDE_HAIKU)
@@ -918,6 +938,7 @@ object AppSettings {
     /** The usage tallies' name for web searches: counted one "token" per search, priced per search. */
     const val WEB_SEARCH_MODEL = "web_search"
     const val GEMINI_SEARCH_MODEL = "gemini_search"
+    const val GEMINI_SEARCH_MODEL_PREFIX = "gemini_search:"
     const val AI_KEYS_SECURE_PREFS = "bitchord_ai_keys_secure"
 
     const val MAX_INSTRUCTIONS_CHARS = 500
@@ -1004,8 +1025,11 @@ object AppSettings {
     ) {
         /** Tokens sent at the full input price: not searches, and not what the prompt cache read or wrote. */
         val inputTokens: Long get() = inputByModel.filterKeys { model ->
-            model.removeSuffix(com.music.bitchord.data.lyrics.LyricsTranslation.BATCH_MODEL_SUFFIX) != WEB_SEARCH_MODEL &&
-                com.music.bitchord.data.lyrics.LyricsTranslation.baseModel(model) == model.removeSuffix(com.music.bitchord.data.lyrics.LyricsTranslation.BATCH_MODEL_SUFFIX)
+            val plain = model.removeSuffix(com.music.bitchord.data.lyrics.LyricsTranslation.BATCH_MODEL_SUFFIX)
+            plain != WEB_SEARCH_MODEL &&
+                plain != GEMINI_SEARCH_MODEL &&
+                !plain.startsWith(GEMINI_SEARCH_MODEL_PREFIX) &&
+                com.music.bitchord.data.lyrics.LyricsTranslation.baseModel(model) == plain
         }.values.sum()
         val outputTokens: Long get() = outputByModel.values.sum()
         val isEmpty: Boolean get() = inputTokens == 0L && outputTokens == 0L
@@ -1097,52 +1121,113 @@ object AppSettings {
         }
     }
 
-    /** Dollars per million input and output tokens for Gemini paid tier, or $14/1,000 grounding searches. */
+    /**
+     * Dollars per million input and output tokens for Gemini paid tier,
+     * plus Grounding search unit rates:
+     * - `gemini-3.5-flash-lite`: $0.30/1M in, $2.50/1M out (incl. thoughts), $0.03/1M cached (10%), $14/1,000 search queries.
+     * - `gemini-2.5-flash-lite`: $0.10/1M in, $0.40/1M out (incl. thoughts), $0.01/1M cached (10%), $35/1,000 grounded prompts.
+     */
     fun geminiPricePerMillion(model: String): Pair<Double, Double> {
         val read = com.music.bitchord.data.lyrics.LyricsTranslation.CACHE_READ_SUFFIX
         if (model.endsWith(read)) {
             val base = model.removeSuffix(read)
-            return geminiPricePerMillion(base).first * 0.25 to 0.0
+            return geminiPricePerMillion(base).first * 0.10 to 0.0
+        }
+        if (model == GEMINI_SEARCH_MODEL) return 14_000.0 to 0.0
+        if (model.startsWith(GEMINI_SEARCH_MODEL_PREFIX)) {
+            val searchModel = model.removePrefix(GEMINI_SEARCH_MODEL_PREFIX)
+            val per1k = if (com.music.bitchord.data.lyrics.GeminiClient.isGemini35Model(searchModel)) 14_000.0 else 35_000.0
+            return per1k to 0.0
         }
         return when (model) {
-            GEMINI_SEARCH_MODEL -> 14_000.0 to 0.0
             com.music.bitchord.data.lyrics.GeminiClient.GEMINI_FLASH_LITE -> 0.10 to 0.40
+            com.music.bitchord.data.lyrics.GeminiClient.GEMINI_35_FLASH_LITE,
+            com.music.bitchord.data.lyrics.GeminiClient.GEMINI_FLASH,
+            -> 0.30 to 2.50
             else -> 0.30 to 2.50
         }
     }
 
-    /** Today's Gemini request count; resets to 0 once the day turns. */
-    fun geminiRequestsToday(): Int {
-        val today = geminiTodayRequests.value
-        return if (today.day == currentDay()) today.count else 0
+    internal fun geminiSearchUsageKey(model: String): String =
+        GEMINI_SEARCH_MODEL_PREFIX + com.music.bitchord.data.lyrics.GeminiClient.sanitizeModel(model)
+
+    internal fun geminiUsageUsd(usage: ClaudeUsage): Double =
+        usage.inputByModel.keys.union(usage.outputByModel.keys).sumOf { model ->
+            val (inPrice, outPrice) = geminiPricePerMillion(model)
+            (usage.inputByModel[model] ?: 0L) * inPrice / 1_000_000.0 +
+                (usage.outputByModel[model] ?: 0L) * outPrice / 1_000_000.0
+        }
+
+    internal fun geminiRequestCostUsd(
+        model: String,
+        inputTokens: Long,
+        billedOutputTokens: Long,
+        cachedTokens: Long,
+        searches: Int,
+    ): Double {
+        val (inPrice, outPrice) = geminiPricePerMillion(model)
+        var cost = inputTokens * inPrice / 1_000_000.0 + billedOutputTokens * outPrice / 1_000_000.0
+        if (cachedTokens > 0) {
+            val cacheKey = com.music.bitchord.data.lyrics.LyricsTranslation.cacheModel(
+                model,
+                com.music.bitchord.data.lyrics.LyricsTranslation.CACHE_READ_SUFFIX,
+            )
+            cost += cachedTokens * geminiPricePerMillion(cacheKey).first / 1_000_000.0
+        }
+        if (searches > 0) {
+            cost += searches * geminiPricePerMillion(geminiSearchUsageKey(model)).first / 1_000_000.0
+        }
+        return cost
     }
 
-    /** Today's estimated paid Gemini spending in USD (always 0.0 on free tier). */
+    /** Today's Gemini request count on this device; resets at Pacific Time midnight. */
+    fun geminiRequestsToday(): Int {
+        val today = geminiTodayRequests.value
+        return if (today.day == geminiQuotaDay()) today.count else 0
+    }
+
+    /** Today's estimated paid Gemini spending in USD (always 0.0 on free tier; uses device local day). */
     fun geminiSpentTodayUsd(): Double {
         if (geminiFreeTier.value) return 0.0
         val today = geminiTodayUsd.value
         return if (today.day == currentDay()) today.usd else 0.0
     }
 
-    /** This month's estimated Gemini spending in USD (always 0.0 on free tier). */
-    fun geminiEstimatedUsdThisMonth(): Double {
-        if (geminiFreeTier.value) return 0.0
+    /** This month's paid-tier-only Gemini spending in USD (excludes historical free-tier usage). */
+    fun geminiPaidUsdThisMonth(): Double {
+        val usage = geminiPaidUsage.value
+        if (usage.month != currentMonth()) return 0.0
+        return geminiUsageUsd(usage)
+    }
+
+    /** This month's list-price equivalent of all Gemini usage (both free and paid), for reference only. */
+    fun geminiListPriceEquivalentUsdThisMonth(): Double {
         val usage = geminiUsage.value
         if (usage.month != currentMonth()) return 0.0
-        return usage.inputByModel.keys.union(usage.outputByModel.keys).sumOf { model ->
-            val (inPrice, outPrice) = geminiPricePerMillion(model)
-            (usage.inputByModel[model] ?: 0L) * inPrice / 1_000_000.0 +
-                (usage.outputByModel[model] ?: 0L) * outPrice / 1_000_000.0
-        }
+        return geminiUsageUsd(usage)
     }
 
-    private fun geminiOverBudget(): Boolean {
+    /** This month's billable Gemini spending in USD (always 0.0 on free tier; paid-only requests when on paid tier). */
+    fun geminiEstimatedUsdThisMonth(): Double {
+        if (geminiFreeTier.value) return 0.0
+        return geminiPaidUsdThisMonth()
+    }
+
+    /** Active paid AI provider's spending this month (for shared cap UI). */
+    fun activePaidSpentThisMonth(): Double =
+        if (aiProvider.value == com.music.bitchord.data.lyrics.AiProviderId.GEMINI) geminiPaidUsdThisMonth() else claudeSpentThisMonth()
+
+    /** Active paid AI provider's spending today (for shared cap UI). */
+    fun activePaidSpentToday(): Double =
+        if (aiProvider.value == com.music.bitchord.data.lyrics.AiProviderId.GEMINI) geminiSpentTodayUsd() else claudeSpentToday()
+
+    internal fun geminiOverBudget(): Boolean {
         if (geminiFreeTier.value) return false
         val cap = claudeMonthlyCap.value
-        return cap > 0.0 && geminiEstimatedUsdThisMonth() >= cap
+        return cap > 0.0 && geminiPaidUsdThisMonth() >= cap
     }
 
-    private fun geminiOverDailyBudget(): Boolean {
+    internal fun geminiOverDailyBudget(): Boolean {
         if (geminiFreeTier.value) return false
         val cap = claudeDailyCap.value
         return cap > 0.0 && geminiSpentTodayUsd() >= cap
@@ -1720,6 +1805,27 @@ object AppSettings {
         secrets.edit().putString(key, value).apply()
     }
 
+    /**
+     * Keeps `bitchord_secrets` as the single source of truth for the Claude API key
+     * and cleans up any leftover Claude key duplicated into `bitchord_ai_keys_secure`
+     * so deleting or replacing a key can never resurrect an older copy.
+     */
+    internal fun reconcileClaudeKeyStores(
+        legacySecrets: SharedPreferences,
+        secureSecrets: SharedPreferences?,
+    ): String {
+        if (secureSecrets != null && secureSecrets.contains(KEY_CLAUDE_API_KEY)) {
+            if (!legacySecrets.contains(KEY_CLAUDE_API_KEY)) {
+                val rescued = secureSecrets.getString(KEY_CLAUDE_API_KEY, null).orEmpty()
+                if (rescued.isNotEmpty()) {
+                    legacySecrets.edit().putString(KEY_CLAUDE_API_KEY, rescued).commit()
+                }
+            }
+            secureSecrets.edit().remove(KEY_CLAUDE_API_KEY).apply()
+        }
+        return legacySecrets.getString(KEY_CLAUDE_API_KEY, "").orEmpty()
+    }
+
     private fun readAll() {
         proxyEnabled.value = prefs.getBoolean(KEY_PROXY_ENABLED, false)
         proxyProtocol.value = runCatching {
@@ -1855,18 +1961,21 @@ object AppSettings {
         lyricsOffsetMs.value = prefs.getInt(KEY_LYRICS_OFFSET_MS, 0)
             .coerceIn(MIN_LYRICS_OFFSET_MS, MAX_LYRICS_OFFSET_MS)
         translationLanguage.value = prefs.getString(KEY_TRANSLATION_LANGUAGE, "").orEmpty()
-        claudeApiKey.value = aiSecureSecrets?.getString(KEY_CLAUDE_API_KEY, null)?.takeIf { it.isNotEmpty() }
-            ?: secrets.getString(KEY_CLAUDE_API_KEY, "").orEmpty()
+        claudeApiKey.value = reconcileClaudeKeyStores(secrets, aiSecureSecrets)
         claudeTranslation.value = prefs.getBoolean(KEY_CLAUDE_TRANSLATION, false)
         aiProvider.value = com.music.bitchord.data.lyrics.AiProviderId.fromWireName(
             prefs.getString(KEY_AI_PROVIDER, null),
         )
         geminiApiKey.value = aiSecureSecrets?.getString(KEY_GEMINI_API_KEY, "").orEmpty()
-        geminiModel.value = com.music.bitchord.data.lyrics.GeminiClient.sanitizeModel(
-            prefs.getString(KEY_GEMINI_MODEL, null),
-        )
+        val rawGeminiModel = prefs.getString(KEY_GEMINI_MODEL, null)
+        val sanitizedGeminiModel = com.music.bitchord.data.lyrics.GeminiClient.sanitizeModel(rawGeminiModel)
+        geminiModel.value = sanitizedGeminiModel
+        if (rawGeminiModel != null && rawGeminiModel != sanitizedGeminiModel) {
+            prefs.edit().putString(KEY_GEMINI_MODEL, sanitizedGeminiModel).apply()
+        }
         geminiFreeTier.value = prefs.getBoolean(KEY_GEMINI_FREE_TIER, true)
         geminiUsage.value = readClaudeUsageFrom(KEY_GEMINI_USAGE)
+        geminiPaidUsage.value = readClaudeUsageFrom(KEY_GEMINI_PAID_USAGE)
         geminiTodayRequests.value = prefs.getString(KEY_GEMINI_TODAY_REQUESTS, null)?.let { raw ->
             runCatching {
                 val (day, count) = raw.split('|', limit = 2)
@@ -2714,10 +2823,11 @@ object AppSettings {
     fun setClaudeApiKey(value: String) {
         val normalized = value.trim()
         claudeApiKey.value = normalized
-        secrets.edit().putString(KEY_CLAUDE_API_KEY, normalized).apply()
-        aiSecureSecrets?.edit()?.apply {
-            if (normalized.isEmpty()) remove(KEY_CLAUDE_API_KEY) else putString(KEY_CLAUDE_API_KEY, normalized)
-        }?.apply()
+        if (this::secrets.isInitialized) {
+            secrets.edit().putString(KEY_CLAUDE_API_KEY, normalized).apply()
+        }
+        // Keep Claude key solely in `bitchord_secrets`; remove any legacy duplicate in `bitchord_ai_keys_secure`.
+        aiSecureSecrets?.edit()?.remove(KEY_CLAUDE_API_KEY)?.apply()
         com.music.bitchord.data.lyrics.LyricsTranslation.claudeApiKey = normalized
     }
 
@@ -2766,7 +2876,7 @@ object AppSettings {
         com.music.bitchord.data.lyrics.LyricsTranslation.geminiFreeTier = value
     }
 
-    /** Records one completed Gemini request (RPD counter + tokens + optional paid USD estimate). */
+    /** Records one completed Gemini request (PT-day RPD counter + total tokens + paid-tier-only USD/tokens). */
     @Synchronized
     internal fun recordGeminiUsage(
         model: String,
@@ -2775,60 +2885,59 @@ object AppSettings {
         thoughtsTokens: Long,
         cachedTokens: Long,
         searches: Int,
+        freeTier: Boolean = geminiFreeTier.value,
     ) {
+        val safeModel = com.music.bitchord.data.lyrics.GeminiClient.sanitizeModel(model)
         val month = currentMonth()
-        var usage = geminiUsage.value
-        if (usage.month != month) {
-            usage = ClaudeUsage(month = month)
-        }
         val billedOutput = outputTokens + thoughtsTokens
-        val inputs = usage.inputByModel.toMutableMap()
-        val outputs = usage.outputByModel.toMutableMap()
-        if (inputTokens > 0 || billedOutput > 0) {
-            inputs[model] = (inputs[model] ?: 0L) + inputTokens
-            outputs[model] = (outputs[model] ?: 0L) + billedOutput
-        }
-        if (cachedTokens > 0) {
-            val cacheKey = com.music.bitchord.data.lyrics.LyricsTranslation.cacheModel(
-                model,
-                com.music.bitchord.data.lyrics.LyricsTranslation.CACHE_READ_SUFFIX,
-            )
-            inputs[cacheKey] = (inputs[cacheKey] ?: 0L) + cachedTokens
-        }
-        if (searches > 0) {
-            inputs[GEMINI_SEARCH_MODEL] = (inputs[GEMINI_SEARCH_MODEL] ?: 0L) + searches.toLong()
-        }
-        usage = usage.copy(inputByModel = inputs, outputByModel = outputs)
-        geminiUsage.value = usage
+        val cacheKey = com.music.bitchord.data.lyrics.LyricsTranslation.cacheModel(
+            safeModel,
+            com.music.bitchord.data.lyrics.LyricsTranslation.CACHE_READ_SUFFIX,
+        )
+        val searchKey = geminiSearchUsageKey(safeModel)
 
-        val day = currentDay()
-        val prevCount = geminiTodayRequests.value.takeIf { it.day == day }?.count ?: 0
-        val nextCount = DayRequestCount(day, prevCount + 1)
-        geminiTodayRequests.value = nextCount
-
-        var nextTodayUsd = geminiTodayUsd.value.takeIf { it.day == day } ?: DayUsage(day, 0.0)
-        if (!geminiFreeTier.value) {
-            val (inPrice, outPrice) = geminiPricePerMillion(model)
-            var cost = inputTokens * inPrice / 1_000_000.0 + billedOutput * outPrice / 1_000_000.0
+        fun appendTo(base: ClaudeUsage): ClaudeUsage {
+            val current = if (base.month == month) base else ClaudeUsage(month = month)
+            val inputs = current.inputByModel.toMutableMap()
+            val outputs = current.outputByModel.toMutableMap()
+            if (inputTokens > 0 || billedOutput > 0) {
+                inputs[safeModel] = (inputs[safeModel] ?: 0L) + inputTokens
+                outputs[safeModel] = (outputs[safeModel] ?: 0L) + billedOutput
+            }
             if (cachedTokens > 0) {
-                val cachePrice = geminiPricePerMillion(
-                    com.music.bitchord.data.lyrics.LyricsTranslation.cacheModel(
-                        model,
-                        com.music.bitchord.data.lyrics.LyricsTranslation.CACHE_READ_SUFFIX,
-                    ),
-                ).first
-                cost += cachedTokens * cachePrice / 1_000_000.0
+                inputs[cacheKey] = (inputs[cacheKey] ?: 0L) + cachedTokens
             }
             if (searches > 0) {
-                cost += searches * geminiPricePerMillion(GEMINI_SEARCH_MODEL).first / 1_000_000.0
+                inputs[searchKey] = (inputs[searchKey] ?: 0L) + searches.toLong()
             }
-            nextTodayUsd = DayUsage(day, nextTodayUsd.usd + cost)
+            return current.copy(inputByModel = inputs, outputByModel = outputs)
+        }
+
+        val usage = appendTo(geminiUsage.value)
+        geminiUsage.value = usage
+
+        val paidUsage = if (!freeTier) appendTo(geminiPaidUsage.value) else {
+            geminiPaidUsage.value.let { if (it.month == month) it else ClaudeUsage(month = month) }
+        }
+        geminiPaidUsage.value = paidUsage
+
+        val quotaDay = geminiQuotaDay()
+        val prevCount = geminiTodayRequests.value.takeIf { it.day == quotaDay }?.count ?: 0
+        val nextCount = DayRequestCount(quotaDay, prevCount + 1)
+        geminiTodayRequests.value = nextCount
+
+        val localDay = currentDay()
+        var nextTodayUsd = geminiTodayUsd.value.takeIf { it.day == localDay } ?: DayUsage(localDay, 0.0)
+        if (!freeTier) {
+            val cost = geminiRequestCostUsd(safeModel, inputTokens, billedOutput, cachedTokens, searches)
+            nextTodayUsd = DayUsage(localDay, nextTodayUsd.usd + cost)
             geminiTodayUsd.value = nextTodayUsd
         }
 
         if (this::prefs.isInitialized) {
             prefs.edit()
                 .putString(KEY_GEMINI_USAGE, writeClaudeUsage(usage))
+                .putString(KEY_GEMINI_PAID_USAGE, writeClaudeUsage(paidUsage))
                 .putString(KEY_GEMINI_TODAY_REQUESTS, "${nextCount.day}|${nextCount.count}")
                 .putString(KEY_GEMINI_TODAY_USD, "${nextTodayUsd.day}|${nextTodayUsd.usd}")
                 .apply()
@@ -2839,11 +2948,13 @@ object AppSettings {
     fun resetGeminiUsage() {
         val usage = ClaudeUsage()
         geminiUsage.value = usage
+        geminiPaidUsage.value = usage
         geminiTodayRequests.value = DayRequestCount()
         geminiTodayUsd.value = DayUsage()
         if (this::prefs.isInitialized) {
             prefs.edit()
                 .putString(KEY_GEMINI_USAGE, writeClaudeUsage(usage))
+                .putString(KEY_GEMINI_PAID_USAGE, writeClaudeUsage(usage))
                 .remove(KEY_GEMINI_TODAY_REQUESTS)
                 .remove(KEY_GEMINI_TODAY_USD)
                 .apply()
@@ -4114,6 +4225,7 @@ object AppSettings {
         KEY_CLAUDE_USAGE_HISTORY,
         KEY_CLAUDE_TODAY,
         KEY_GEMINI_USAGE,
+        KEY_GEMINI_PAID_USAGE,
         KEY_GEMINI_TODAY_REQUESTS,
         KEY_GEMINI_TODAY_USD,
         KEY_FETCHED_RATE,
@@ -4240,6 +4352,7 @@ object AppSettings {
     private const val KEY_GEMINI_MODEL = "ko_gemini_model"
     private const val KEY_GEMINI_FREE_TIER = "ko_gemini_free_tier"
     private const val KEY_GEMINI_USAGE = "ko_gemini_usage"
+    private const val KEY_GEMINI_PAID_USAGE = "ko_gemini_paid_usage"
     private const val KEY_GEMINI_TODAY_REQUESTS = "ko_gemini_today_requests"
     private const val KEY_GEMINI_TODAY_USD = "ko_gemini_today_usd"
     private const val KEY_CLAUDE_TRANSLATION = "claude_translation"

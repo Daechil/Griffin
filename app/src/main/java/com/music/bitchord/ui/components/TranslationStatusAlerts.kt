@@ -67,6 +67,7 @@ private class StatusWords(
     fun engine(answer: StoredAnswer): String = listOf(
         when {
             !answer.byAi -> google
+            answer.byGemini && answer.model == com.music.bitchord.data.lyrics.GeminiClient.GEMINI_35_FLASH_LITE -> "Gemini 3.5 Flash-Lite"
             answer.byGemini && answer.model == com.music.bitchord.data.lyrics.GeminiClient.GEMINI_FLASH_LITE -> "Gemini 2.5 Flash-Lite"
             answer.byGemini && answer.model == com.music.bitchord.data.lyrics.GeminiClient.GEMINI_FLASH -> "Gemini 2.5 Flash"
             answer.byGemini -> "Gemini"
@@ -94,6 +95,7 @@ private fun statusWords(): StatusWords {
     return StatusWords(
         states = mapOf(
             TranslationStatus.State.CLAUDE to stringResource(R.string.translation_status_claude),
+            TranslationStatus.State.GEMINI to stringResource(R.string.translation_status_gemini),
             TranslationStatus.State.CLAUDE_OTHER_STYLE to stringResource(R.string.translation_status_claude_other),
             TranslationStatus.State.GOOGLE to stringResource(R.string.translation_status_google),
             TranslationStatus.State.SAME_LANGUAGE to stringResource(R.string.translation_status_same),
@@ -121,6 +123,7 @@ private fun statusWords(): StatusWords {
         mode = styleMode.associateWith { stringResource(claudeModeLabelRes(it)) },
         badges = mapOf(
             TranslationStatus.State.CLAUDE to WindowBadge(stringResource(R.string.translation_badge_claude), Color(0xFF34C759)),
+            TranslationStatus.State.GEMINI to WindowBadge(stringResource(R.string.translation_badge_gemini), Color(0xFF34C759)),
             TranslationStatus.State.CLAUDE_OTHER_STYLE to WindowBadge(stringResource(R.string.translation_badge_other), Color(0xFFFF9500)),
             TranslationStatus.State.GOOGLE to WindowBadge(stringResource(R.string.translation_badge_google), Color(0xFF8E8E93)),
             TranslationStatus.State.SAME_LANGUAGE to WindowBadge(stringResource(R.string.translation_badge_same), Color(0xFF0A84FF)),

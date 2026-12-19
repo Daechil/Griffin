@@ -22,6 +22,7 @@ enum class AiProviderId(val wireName: String, val displayName: String) {
 /** Provider-agnostic metadata captured from a completed AI response. */
 internal data class AiResponseMeta(
     val provider: AiProviderId,
+    val modelVersion: String? = null,
     val stopReason: String? = null,
     val refusalCategory: String? = null,
     val inputTokens: Long? = null,

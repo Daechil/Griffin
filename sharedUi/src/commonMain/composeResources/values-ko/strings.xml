@@ -124,12 +124,12 @@
     <string name="claude_fail_line_mismatch">줄 수 불일치</string>
     <string name="claude_fail_bad_answer">잘못된 답</string>
     <string name="claude_fail_error">알 수 없는 오류</string>
-    <string name="lyrics_retranslating">Claude에게 다시 번역을 요청해요…</string>
-    <string name="lyrics_rereading_with_claude">Claude에게 이 곡의 발음을 받는 중…</string>
+    <string name="lyrics_retranslating">AI에게 다시 번역을 요청해요…</string>
+    <string name="lyrics_rereading_with_claude">AI에게 이 곡의 발음을 받는 중…</string>
     <string name="song_meaning">이 노래 해석</string>
     <string name="song_meaning_loading">가사를 읽는 중…</string>
     <string name="song_meaning_unavailable">지금은 해석을 불러올 수 없어요.</string>
-    <string name="song_meaning_no_key">설정에서 Claude API 키를 입력하면 사용할 수 있어요.</string>
+    <string name="song_meaning_no_key">설정에서 AI API 키를 입력하면 사용할 수 있어요.</string>
     <string name="song_meaning_highlights">주목할 가사</string>
     <string name="song_background_title">곡 배경 (웹 검색)</string>
     <string name="song_background_source">출처 %1$s · 웹 검색 요약이라 틀릴 수 있어요</string>

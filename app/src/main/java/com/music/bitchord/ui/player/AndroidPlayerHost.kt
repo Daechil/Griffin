@@ -120,6 +120,18 @@ class AndroidPlayerHost(context: Context) : PlayerHost {
         override val autoTranslationEnabled: StateFlow<Boolean> = AppSettings.autoTranslation
             .map { it != AppSettings.AUTO_TRANSLATE_OFF }
             .stateIn(scope, SharingStarted.Eagerly, AppSettings.autoTranslation.value != AppSettings.AUTO_TRANSLATE_OFF)
+        override val aiSelectionKey: StateFlow<String> = combine(
+            AppSettings.aiProvider,
+            AppSettings.claudeModel,
+            AppSettings.geminiModel,
+        ) { provider, cModel, gModel ->
+            val model = if (provider == com.music.bitchord.data.lyrics.AiProviderId.GEMINI) gModel else cModel
+            "${provider.wireName}:$model"
+        }.stateIn(
+            scope,
+            SharingStarted.Eagerly,
+            "${AppSettings.aiProvider.value.wireName}:${if (AppSettings.aiProvider.value == com.music.bitchord.data.lyrics.AiProviderId.GEMINI) AppSettings.geminiModel.value else AppSettings.claudeModel.value}",
+        )
         override fun markLyricsHintSeen(key: String) = AppSettings.markLyricsHintSeen(key)
         override val automixCooling get() = AppSettings.automixCooling
         override val smartFadeEnabled get() = AppSettings.smartFadeEnabled
@@ -305,9 +317,17 @@ class AndroidPlayerHost(context: Context) : PlayerHost {
         // song is looked up first (once per song), so the new translation
         // reads it knowing what it is about.
         if (fresh && aiLive) {
+            val providerSnapshot = AppSettings.aiProvider.value
+            val geminiModelSnapshot = AppSettings.geminiModel.value
             com.music.bitchord.data.lyrics.SongBackgrounds.nameOf(trackId)?.let { name ->
                 runCatching {
-                    com.music.bitchord.data.lyrics.SongBackgrounds.ensure(name, targetLanguageTag, lines.map { it.text })
+                    com.music.bitchord.data.lyrics.SongBackgrounds.ensure(
+                        name,
+                        targetLanguageTag,
+                        lines.map { it.text },
+                        provider = providerSnapshot,
+                        geminiModel = geminiModelSnapshot,
+                    )
                 }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
             }
         }

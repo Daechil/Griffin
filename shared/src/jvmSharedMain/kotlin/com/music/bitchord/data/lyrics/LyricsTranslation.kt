@@ -5,6 +5,7 @@ import java.io.File
 import java.security.MessageDigest
 import java.util.Locale
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 import java.util.zip.GZIPInputStream
 import java.util.zip.GZIPOutputStream
 import kotlin.coroutines.resume
@@ -271,7 +272,6 @@ object LyricsTranslation {
                 throw cancelled
             } catch (error: Exception) {
                 val activeModel = if (provider == AiProviderId.GEMINI) GeminiClient.sanitizeModel(geminiModel) else claudeModel
-                val safeDetail = if (provider == AiProviderId.GEMINI) GeminiClient.redactKey(error.toString(), "") else error.toString()
                 ClaudeDiagnostics.record(
                     ClaudeDiagnostics.Entry(
                         at = System.currentTimeMillis(),
@@ -280,7 +280,7 @@ object LyricsTranslation {
                         provider = provider.wireName,
                         failure = ClaudeFailure.ERROR.name,
                         linesAsked = slots.size,
-                        detail = safeDetail,
+                        detail = "translate error: ${error::class.java.simpleName}",
                     ),
                 )
                 ClaudeAttempt(null, fromCache = false, failure = ClaudeFailure.ERROR)
@@ -482,17 +482,28 @@ object LyricsTranslation {
 
     /** Selected Gemini model from [GeminiClient.ALLOWED_MODELS]. */
     @Volatile
-    var geminiModel: String = GeminiClient.GEMINI_FLASH
+    var geminiModel: String = GeminiClient.DEFAULT_MODEL
+        set(value) {
+            val safe = GeminiClient.sanitizeModel(value)
+            if (field != safe) {
+                field = safe
+                GeminiClient.onModelChanged()
+            }
+        }
 
     /** Whether Gemini is used on the free tier ($0, no USD cap gating). */
     @Volatile
     var geminiFreeTier: Boolean = true
+
+    private val claudeKeyGeneration = AtomicLong(0L)
+    private val claudeModelGeneration = AtomicLong(0L)
 
     /** The Claude API key from the Anthropic Console, set by the app's settings. Never committed. */
     @Volatile
     var claudeApiKey: String = ""
         set(value) {
             field = value
+            claudeKeyGeneration.incrementAndGet()
             // A key saved again — after topping up, say — is tried again: the
             // refusal held for the old value would otherwise outlive the
             // "ready" Settings now shows.
@@ -505,12 +516,19 @@ object LyricsTranslation {
      * again — after credit was topped up, say. Sends nothing itself: a key
      * still refused is refused again, free, on that next request.
      */
+    internal fun rejectKeyIfCurrent(key: String, generation: Long) {
+        if (claudeKeyGeneration.get() == generation && cleanClaudeKey() == key) {
+            rejectedClaudeKey = key
+            claudeKeyRejected.value = true
+        }
+    }
+
     internal fun rejectKey(key: String) {
-        rejectedClaudeKey = key
-        claudeKeyRejected.value = true
+        rejectKeyIfCurrent(key, claudeKeyGeneration.get())
     }
 
     fun clearClaudeKeyRejection() {
+        claudeKeyGeneration.incrementAndGet()
         rejectedClaudeKey = null
         claudeKeyRejected.value = false
     }
@@ -531,6 +549,13 @@ object LyricsTranslation {
     /** Which Claude answers: [CLAUDE_HAIKU] by default, [CLAUDE_SONNET] for a better read at a higher price. */
     @Volatile
     var claudeModel: String = CLAUDE_HAIKU
+        set(value) {
+            if (field != value) {
+                field = value
+                claudeModelGeneration.incrementAndGet()
+                claudeModelGone.value = false
+            }
+        }
 
     /** The register the translation is written in, in any language that has one: [SPEECH_AUTO], [SPEECH_CASUAL] or [SPEECH_POLITE]. */
     @Volatile
@@ -645,12 +670,15 @@ object LyricsTranslation {
             return key.isNotEmpty() && key != rejectedClaudeKey
         }
 
+    /** True while [provider] has a usable key. */
+    internal fun isKeyUsable(provider: AiProviderId): Boolean = when (provider) {
+        AiProviderId.CLAUDE -> claudeKeyUsable
+        AiProviderId.GEMINI -> GeminiClient.keyUsable
+    }
+
     /** True while the currently selected AI provider ([activeProvider]) has a usable key. */
     val aiKeyUsable: Boolean
-        get() = when (activeProvider) {
-            AiProviderId.CLAUDE -> claudeKeyUsable
-            AiProviderId.GEMINI -> GeminiClient.keyUsable
-        }
+        get() = isKeyUsable(activeProvider)
 
     /** True when the currently selected AI provider has reached its spending limit. */
     fun activeOverBudget(): Boolean = when (activeProvider) {
@@ -720,7 +748,7 @@ object LyricsTranslation {
         furigana: Furigana.Script? = null,
     ): ClaudeResult<BatchAnswer> {
         val shape = AnswerShape.INDEXED
-        val input = translationInput(slots, target, trackId)
+        val input = translationInput(slots, target, trackId, provider = AiProviderId.GEMINI, geminiModel = model)
         val res = GeminiClient.ask(
             purpose = when {
                 furigana != null -> ClaudeDiagnostics.PURPOSE_FURIGANA
@@ -972,7 +1000,7 @@ object LyricsTranslation {
         /** KO: each line copied with readings over its kanji, rather than translated; see [claudeFurigana]. */
         furigana: Furigana.Script? = null,
     ): ClaudeResult<BatchAnswer> {
-        val input = translationInput(slots, target, trackId)
+        val input = translationInput(slots, target, trackId, provider = AiProviderId.CLAUDE)
         suspend fun ask(shape: AnswerShape) = askClaude(
             purpose = when {
                 furigana != null -> ClaudeDiagnostics.PURPOSE_FURIGANA
@@ -1001,12 +1029,18 @@ object LyricsTranslation {
     }
 
     /** The user's turn of a translation or reading request: the lines, numbered, each with its role. */
-    private fun translationInput(slots: List<TextSlot>, target: String, trackId: String? = null): String = buildJsonObject {
+    private fun translationInput(
+        slots: List<TextSlot>,
+        target: String,
+        trackId: String? = null,
+        provider: AiProviderId = activeProvider,
+        geminiModel: String = this.geminiModel,
+    ): String = buildJsonObject {
         put("target_language", target)
         put("line_count", slots.size)
         // The song's name, and its background where one was looked up: read
         // for tone and word choice, never added to the lines.
-        SongBackgrounds.context(trackId)?.let { put("song", it) }
+        SongBackgrounds.context(trackId, provider = provider, geminiModel = geminiModel)?.let { put("song", it) }
         putJsonArray("lines") {
             slots.forEachIndexed { index, slot ->
                 add(buildJsonObject {
@@ -1146,6 +1180,8 @@ object LyricsTranslation {
         cache: Boolean = false,
         /** Explicit provider override; null follows [activeProvider] (single-choice). */
         forceProvider: AiProviderId? = null,
+        /** Explicit Gemini model snapshot when [forceProvider] or [activeProvider] is Gemini. */
+        geminiModelOverride: String? = null,
         parse: (String) -> Parsed<T>,
     ): ClaudeResult<T> {
         val resolvedProvider = forceProvider ?: activeProvider
@@ -1153,7 +1189,7 @@ object LyricsTranslation {
             val result = GeminiClient.ask(
                 purpose = purpose,
                 system = system,
-                model = GeminiClient.sanitizeModel(geminiModel),
+                model = GeminiClient.sanitizeModel(geminiModelOverride ?: geminiModel),
                 input = input,
                 schema = schema,
                 maxTokens = maxTokens,
@@ -1163,6 +1199,8 @@ object LyricsTranslation {
             return ClaudeResult(result.value, result.failure)
         }
         val key = cleanClaudeKey()
+        val reqKeyGen = claudeKeyGeneration.get()
+        val reqModelGen = claudeModelGeneration.get()
         val started = System.nanoTime()
         // The answer's usage, once there is one: the cache figures go in the log whatever else does.
         var answered: ResponseMeta? = null
@@ -1229,7 +1267,7 @@ object LyricsTranslation {
         } catch (error: IOException) {
             // OkHttp's call and read deadlines both surface as an interrupted read.
             val failure = if (error is java.io.InterruptedIOException) ClaudeFailure.TIMEOUT else ClaudeFailure.NETWORK
-            return done(failure, detail = "${error::class.java.simpleName}: ${error.message}")
+            return done(failure, detail = "transport error: ${error::class.java.simpleName}")
         }
         if (code in 200..299) {
             recordUsage(model, text)
@@ -1256,7 +1294,7 @@ object LyricsTranslation {
             val parsed = try {
                 parse(answer)
             } catch (error: Exception) {
-                Parsed<T>(null, ClaudeFailure.BAD_ANSWER, detail = error.toString())
+                Parsed<T>(null, ClaudeFailure.BAD_ANSWER, detail = "parse error: ${error::class.java.simpleName}")
             }
             val failure = parsed.failure ?: if (parsed.value == null) ClaudeFailure.BAD_ANSWER else null
             return done(
@@ -1269,26 +1307,28 @@ object LyricsTranslation {
             // A bad key, or an account with nothing left to spend, fails the
             // same every time: stop asking with it and let Settings say why.
             code == 401 || code == 403 -> {
-                rejectKey(key)
+                rejectKeyIfCurrent(key, reqKeyGen)
                 ClaudeFailure.KEY_REJECTED
             }
             code == 400 && text.contains("credit balance", ignoreCase = true) -> {
-                rejectKey(key)
+                rejectKeyIfCurrent(key, reqKeyGen)
                 ClaudeFailure.NO_CREDIT
             }
             // Rate limited or overloaded: rest a minute rather than delay
             // every translation in the meantime.
             code == 429 -> {
-                claudeCooldownUntil = System.currentTimeMillis() + CLAUDE_COOLDOWN_MS
+                if (claudeKeyGeneration.get() == reqKeyGen) claudeCooldownUntil = System.currentTimeMillis() + CLAUDE_COOLDOWN_MS
                 ClaudeFailure.RATE_LIMIT
             }
             code == 529 -> {
-                claudeCooldownUntil = System.currentTimeMillis() + CLAUDE_COOLDOWN_MS
+                if (claudeKeyGeneration.get() == reqKeyGen) claudeCooldownUntil = System.currentTimeMillis() + CLAUDE_COOLDOWN_MS
                 ClaudeFailure.OVERLOADED
             }
             code >= 500 -> ClaudeFailure.SERVER_ERROR
             modelGone(code, text) -> {
-                claudeModelGone.value = true
+                if (claudeModelGeneration.get() == reqModelGen && claudeModel == model) {
+                    claudeModelGone.value = true
+                }
                 ClaudeFailure.MODEL_GONE
             }
             code in 400..499 -> ClaudeFailure.BAD_REQUEST
@@ -1359,12 +1399,9 @@ object LyricsTranslation {
         val usage = root["usage"] as? JsonObject
         ResponseMeta(
             stopReason = root["stop_reason"]?.jsonPrimitive?.contentOrNull,
-            refusalCategory = (root["stop_details"] as? JsonObject)?.let { details ->
-                listOfNotNull(
-                    details["category"]?.jsonPrimitive?.contentOrNull,
-                    details["explanation"]?.jsonPrimitive?.contentOrNull,
-                ).joinToString(": ").ifBlank { null }
-            },
+            refusalCategory = (root["stop_details"] as? JsonObject)
+                ?.get("category")?.jsonPrimitive?.contentOrNull?.trim()
+                ?.takeIf { SAFE_ERROR_TOKEN_REGEX.matches(it) },
             inputTokens = usage?.get("input_tokens")?.jsonPrimitive?.contentOrNull?.toLongOrNull(),
             outputTokens = usage?.get("output_tokens")?.jsonPrimitive?.contentOrNull?.toLongOrNull(),
             searches = (usage?.get("server_tool_use") as? JsonObject)
@@ -1374,14 +1411,14 @@ object LyricsTranslation {
         )
     }.getOrElse { ResponseMeta(null, null, null, null) }
 
-    /** "rate_limit_error: Number of request tokens has exceeded…" out of an error body, or its start. */
-    private fun apiErrorMessage(response: String): String = runCatching {
+    private val SAFE_ERROR_TOKEN_REGEX = Regex("""[A-Za-z0-9_.-]{1,64}""")
+
+    /** Returns only allowlisted error type classification and body length; never logs raw body snippets. */
+    internal fun apiErrorMessage(response: String): String = runCatching {
         val error = json.parseToJsonElement(response).jsonObject["error"]?.jsonObject
-        listOfNotNull(
-            error?.get("type")?.jsonPrimitive?.contentOrNull,
-            error?.get("message")?.jsonPrimitive?.contentOrNull,
-        ).joinToString(": ").ifBlank { null }
-    }.getOrNull() ?: response.take(200)
+        error?.get("type")?.jsonPrimitive?.contentOrNull?.trim()
+            ?.takeIf { SAFE_ERROR_TOKEN_REGEX.matches(it) }
+    }.getOrNull() ?: "non-JSON error body (${response.length} chars)"
 
     /** What the answer cost, handed to [usageSink]; a response without a usage block counts nothing. */
     private fun recordUsage(model: String, response: String) {
@@ -1429,10 +1466,10 @@ object LyricsTranslation {
         fun primitive(element: kotlinx.serialization.json.JsonElement?): String? =
             (element as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull?.trim()
 
-        // The model's own word that it will not translate. Its reason is the
-        // model's sentence, not the lyrics, so it goes in the log.
+        // The model's own word that it will not translate. Never record the raw
+        // sentence in diagnostics because the model may quote lyric lines in it.
         primitive(answer["declined_reason"])?.takeIf { it.isNotEmpty() }?.let { reason ->
-            return Parsed(null, ClaudeFailure.REFUSAL, detail = "declined: ${reason.take(160)}")
+            return Parsed(null, ClaudeFailure.REFUSAL, detail = "declined (${reason.length} chars)")
         }
 
         val field = answer["translations"]
@@ -1562,9 +1599,11 @@ object LyricsTranslation {
             }
 
             override fun onResponse(call: Call, response: Response) {
-                response.use {
-                    val body = it.body.string()
-                    if (continuation.isActive) continuation.resume(it.code to body)
+                try {
+                    val result = response.use { it.code to it.body.string() }
+                    if (continuation.isActive) continuation.resume(result)
+                } catch (error: Throwable) {
+                    if (continuation.isActive) continuation.resumeWithException(error)
                 }
             }
         })
@@ -2361,7 +2400,7 @@ object LyricsTranslation {
             } else {
                 translationInstruction(target, slots.size, shape) + (lookUp?.let { SongBackgrounds.batchInstruction(target) } ?: "")
             },
-            input = translationInput(sentSlots, target, trackId),
+            input = translationInput(sentSlots, target, trackId, provider = AiProviderId.CLAUDE),
             schema = schemaFor(shape, sentSlots.size).let { if (lookUp != null) withBackgroundField(it) else it },
             effort = if (furigana != null) furiganaEffort else "medium",
             tools = lookUp?.let { SongBackgrounds.searchTools(SongBackgrounds.batchDomains) },
@@ -2538,20 +2577,22 @@ object LyricsTranslation {
         return batchClient.newCall(builder.build()).awaitResponse()
     }
 
-    private fun batchHttpFailure(code: Int, text: String, key: String): ClaudeFailure = when {
+    private fun batchHttpFailure(code: Int, text: String, key: String, reqKeyGen: Long, reqModelGen: Long, model: String): ClaudeFailure = when {
         code == 401 || code == 403 -> {
-            rejectKey(key)
+            rejectKeyIfCurrent(key, reqKeyGen)
             ClaudeFailure.KEY_REJECTED
         }
         code == 400 && text.contains("credit balance", ignoreCase = true) -> {
-            rejectKey(key)
+            rejectKeyIfCurrent(key, reqKeyGen)
             ClaudeFailure.NO_CREDIT
         }
         code == 429 -> ClaudeFailure.RATE_LIMIT
         code == 529 -> ClaudeFailure.OVERLOADED
         code >= 500 -> ClaudeFailure.SERVER_ERROR
         modelGone(code, text) -> {
-            claudeModelGone.value = true
+            if (claudeModelGeneration.get() == reqModelGen && claudeModel == model) {
+                claudeModelGone.value = true
+            }
             ClaudeFailure.MODEL_GONE
         }
         code in 400..499 -> ClaudeFailure.BAD_REQUEST
@@ -2564,6 +2605,8 @@ object LyricsTranslation {
     /** Sends [requests] — custom id and Messages API body, from [aheadRequest] — as one batch. */
     suspend fun submitAhead(requests: List<Pair<String, JsonObject>>, model: String): AheadSubmitted {
         val key = cleanClaudeKey()
+        val reqKeyGen = claudeKeyGeneration.get()
+        val reqModelGen = claudeModelGeneration.get()
         val started = System.nanoTime()
         suspend fun done(failure: ClaudeFailure?, id: String? = null, httpCode: Int? = null, detail: String? = null, sent: Boolean = true): AheadSubmitted {
             ClaudeDiagnostics.record(
@@ -2580,6 +2623,9 @@ object LyricsTranslation {
             return AheadSubmitted(id, failure, detail)
         }
         if (requests.isEmpty()) return AheadSubmitted(null, ClaudeFailure.ERROR, "nothing to send")
+        if (activeProvider != AiProviderId.CLAUDE) {
+            return done(ClaudeFailure.BAD_REQUEST, detail = "not sent: Claude is not the active provider", sent = false)
+        }
         if (key.isEmpty()) return AheadSubmitted(null, ClaudeFailure.KEY_REJECTED, null)
         if (key == rejectedClaudeKey) {
             return done(ClaudeFailure.KEY_REJECTED, detail = "not sent: this key was refused earlier", sent = false)
@@ -2603,9 +2649,9 @@ object LyricsTranslation {
             throw cancelled
         } catch (error: IOException) {
             val failure = if (error is java.io.InterruptedIOException) ClaudeFailure.TIMEOUT else ClaudeFailure.NETWORK
-            return done(failure, detail = "${error::class.java.simpleName}: ${error.message}")
+            return done(failure, detail = "transport error: ${error::class.java.simpleName}")
         }
-        if (code !in 200..299) return done(batchHttpFailure(code, text, key), httpCode = code, detail = apiErrorMessage(text))
+        if (code !in 200..299) return done(batchHttpFailure(code, text, key, reqKeyGen, reqModelGen, model), httpCode = code, detail = apiErrorMessage(text))
         val id = runCatching { json.parseToJsonElement(text).jsonObject["id"]?.jsonPrimitive?.contentOrNull }.getOrNull()
             ?: return done(ClaudeFailure.BAD_ANSWER, httpCode = code, detail = "no batch id in the answer")
         return done(null, id = id, httpCode = code)
@@ -2626,6 +2672,8 @@ object LyricsTranslation {
     /** Null when it could not be asked just now — offline, a server error — and is worth asking again. */
     suspend fun aheadStatus(batchId: String): AheadStatus? {
         val key = cleanClaudeKey()
+        val reqKeyGen = claudeKeyGeneration.get()
+        val reqModelGen = claudeModelGeneration.get()
         if (key.isEmpty()) return null
         val (code, text) = try {
             batchHttp("$BATCH_ENDPOINT/$batchId", key)
@@ -2636,7 +2684,7 @@ object LyricsTranslation {
         }
         if (code == 404) return AheadStatus(ended = true, gone = true)
         if (code !in 200..299) {
-            batchHttpFailure(code, text, key)
+            batchHttpFailure(code, text, key, reqKeyGen, reqModelGen, claudeModel)
             return null
         }
         return runCatching {
@@ -2686,6 +2734,9 @@ object LyricsTranslation {
      */
     suspend fun collectAhead(batchId: String, resultsUrl: String?, items: List<AheadItem>): List<AheadOutcome>? {
         val key = cleanClaudeKey()
+        val reqKeyGen = claudeKeyGeneration.get()
+        val reqModelGen = claudeModelGeneration.get()
+        val batchModel = items.firstOrNull()?.model ?: claudeModel
         if (key.isEmpty()) return null
         // The key goes nowhere but the API's own host, whatever the answer named.
         val url = resultsUrl?.takeIf { it.startsWith("https://api.anthropic.com/") } ?: "$BATCH_ENDPOINT/$batchId/results"
@@ -2697,7 +2748,7 @@ object LyricsTranslation {
             return null
         }
         if (code !in 200..299) {
-            batchHttpFailure(code, text, key)
+            batchHttpFailure(code, text, key, reqKeyGen, reqModelGen, batchModel)
             return null
         }
         val byId = items.associateBy { it.customId }
@@ -2714,7 +2765,7 @@ object LyricsTranslation {
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (error: Exception) {
-                    AheadOutcome(id, ClaudeFailure.BAD_ANSWER, error.toString())
+                    AheadOutcome(id, ClaudeFailure.BAD_ANSWER, "parse error: ${error::class.java.simpleName}")
                 }
                 "errored" -> {
                     val detail = apiErrorMessage(result["error"]?.toString().orEmpty())
@@ -3541,6 +3592,7 @@ object LyricsTranslation {
         val target = targetLanguageTag.trim().ifBlank { "en" }
         val provider = activeProvider
         val gModel = GeminiClient.sanitizeModel(geminiModel)
+        val cModel = claudeModel
         val key = if (provider == AiProviderId.GEMINI) {
             cacheKey(geminiMeaningCachePrefix(trackId, gModel), target, emptyList())
         } else {
@@ -3550,7 +3602,7 @@ object LyricsTranslation {
         // A background looked up since the explanation was written is shown with it too.
         fun withBackground(value: SongMeaning): SongMeaning {
             if (value.background.isNotBlank()) return value
-            val found = SongBackgrounds.stored(title, artist, provider = provider)?.takeIf { it.found } ?: return value
+            val found = SongBackgrounds.stored(title, artist, provider = provider, geminiModel = gModel)?.takeIf { it.found } ?: return value
             return value.copy(background = found.background, backgroundSources = found.sources)
         }
         meanings.get(key)?.let { return MeaningResult.Ready(withBackground(it)) }
@@ -3562,7 +3614,7 @@ object LyricsTranslation {
                 noteMeaning(key, trackId, target, title, artist, model = if (provider == AiProviderId.GEMINI) gModel else null, via = null, engine = providerEngine)
                 return MeaningResult.Ready(withBackground(tagged))
             }
-        if (!aiKeyUsable) return MeaningResult.NoKey
+        if (!isKeyUsable(provider)) return MeaningResult.NoKey
 
         val lyricText = lines
             .map { it.text.trim() }
@@ -3574,8 +3626,19 @@ object LyricsTranslation {
         // The song's background first, where Settings allows looking it up:
         // the explanation is then written knowing what the song was made for.
         val background = runCatching {
-            SongBackgrounds.ensure(SongBackgrounds.SongName(title, artist), target, lines.map { it.text })
+            SongBackgrounds.ensure(
+                SongBackgrounds.SongName(title, artist),
+                target,
+                lines.map { it.text },
+                provider = provider,
+                geminiModel = gModel,
+            )
         }.getOrElse { if (it is CancellationException) throw it else null }
+        // If the listener switched provider or model while background research ran,
+        // stop before sending an unsent follow-up explanation request.
+        if (activeProvider != provider || (provider == AiProviderId.GEMINI && GeminiClient.sanitizeModel(geminiModel) != gModel)) {
+            return MeaningResult.Unavailable
+        }
         val input = buildJsonObject {
             put("title", title)
             put("artist", artist)
@@ -3591,10 +3654,12 @@ object LyricsTranslation {
             askClaude(
                 purpose = ClaudeDiagnostics.PURPOSE_MEANING,
                 system = meaningInstruction(target),
+                model = cModel,
                 input = input.toString(),
                 schema = MEANING_SCHEMA,
                 effort = "medium",
                 forceProvider = provider,
+                geminiModelOverride = gModel,
             ) { text ->
                 parseMeaning(text)?.let { Parsed<SongMeaning>(it.copy(provider = providerEngine)) }
                     ?: Parsed<SongMeaning>(null, ClaudeFailure.BAD_ANSWER, detail = "summary or meaning missing")
@@ -3605,11 +3670,11 @@ object LyricsTranslation {
             null
         }
         if (answer == null) {
-            return if (aiKeyUsable) MeaningResult.Unavailable else MeaningResult.NoKey
+            return if (isKeyUsable(provider)) MeaningResult.Unavailable else MeaningResult.NoKey
         }
         meanings.put(key, answer)
         writeStored(MEANING_DIRECTORY, key, json.encodeToString(answer), MAX_MEANING_BYTES)
-        val usedModel = if (provider == AiProviderId.GEMINI) gModel else claudeModel
+        val usedModel = if (provider == AiProviderId.GEMINI) gModel else cModel
         noteMeaning(key, trackId, target, title, artist, model = usedModel, via = VIA_PLAYER, engine = providerEngine)
         return MeaningResult.Ready(withBackground(answer))
     }
@@ -3727,7 +3792,7 @@ object LyricsTranslation {
                 maxTokens = 8_000,
             ) { text ->
                 runCatching { json.decodeFromString<NativeNameAnswer>(text) }.getOrNull()?.let { Parsed<NativeNameAnswer>(it) }
-                    ?: Parsed<NativeNameAnswer>(null, ClaudeFailure.BAD_ANSWER, detail = "not the expected JSON: ${text.take(80)}")
+                    ?: Parsed<NativeNameAnswer>(null, ClaudeFailure.BAD_ANSWER, detail = "not the expected JSON (${text.length} chars)")
             }
         } catch (cancelled: CancellationException) {
             throw cancelled

@@ -71,7 +71,7 @@ object QueueDuplicates {
                 if (QueueBuilder.isSameRecording(list[i], list[j])) join(i, j)
             }
         }
-        if (useClaude && LyricsTranslation.claudeKeyUsable) {
+        if (useClaude && LyricsTranslation.aiKeyUsable) {
             ask(list)?.forEach { group ->
                 val first = group.items.first()
                 group.items.drop(1).forEach { join(first, it) }

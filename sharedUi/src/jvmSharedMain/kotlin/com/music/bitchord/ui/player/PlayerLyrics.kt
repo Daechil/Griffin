@@ -3559,27 +3559,28 @@ internal fun rememberLyricsTranslation(
     val translationUnavailableMessage = stringResource(Res.string.lyrics_translation_unavailable)
     val alreadyRomanizedMessage = stringResource(Res.string.lyrics_already_romanized)
     val romanizationUnavailableMessage = stringResource(Res.string.lyrics_romanization_unavailable)
-    var translationState by remember(trackId, translationLanguage, lyrics) {
+    val aiSelectionKey by PlayerSettings.aiSelectionKey.collectAsStateWithLifecycle()
+    var translationState by remember(trackId, translationLanguage, lyrics, aiSelectionKey) {
         mutableStateOf<LyricsTranslationUiState>(LyricsTranslationUiState.Idle)
     }
-    var romanizationState by remember(trackId, translationLanguage, lyrics) {
+    var romanizationState by remember(trackId, translationLanguage, lyrics, aiSelectionKey) {
         mutableStateOf<LyricsTranslationUiState>(LyricsTranslationUiState.Idle)
     }
     // The two discs are switches of their own: the pronunciation and the
     // translation can each be on, and with both on the panel shows the
     // original, its reading and its meaning, one under the other.
-    var wantTranslation by remember(trackId, translationLanguage, lyrics) { mutableStateOf(false) }
-    var wantReading by remember(trackId, translationLanguage, lyrics) { mutableStateOf(false) }
+    var wantTranslation by remember(trackId, translationLanguage, lyrics, aiSelectionKey) { mutableStateOf(false) }
+    var wantReading by remember(trackId, translationLanguage, lyrics, aiSelectionKey) { mutableStateOf(false) }
     val showingTranslation = wantTranslation && translationState is LyricsTranslationUiState.Ready
     val showingRomanization = wantReading && romanizationState is LyricsTranslationUiState.Ready
     var translationTransition by remember(trackId) { mutableIntStateOf(0) }
-    var translationJob by remember(trackId, translationLanguage, lyrics) {
+    var translationJob by remember(trackId, translationLanguage, lyrics, aiSelectionKey) {
         mutableStateOf<Job?>(null)
     }
-    var romanizationJob by remember(trackId, translationLanguage, lyrics) {
+    var romanizationJob by remember(trackId, translationLanguage, lyrics, aiSelectionKey) {
         mutableStateOf<Job?>(null)
     }
-    DisposableEffect(trackId, translationLanguage, lyrics) {
+    DisposableEffect(trackId, translationLanguage, lyrics, aiSelectionKey) {
         onDispose {
             translationJob?.cancel()
             romanizationJob?.cancel()
@@ -3744,9 +3745,9 @@ internal fun rememberLyricsTranslation(
                     PlayerPlatform.host.claudeTranslationLive() &&
                     !com.music.bitchord.data.lyrics.LyricsScript.looksAlreadyIn(source.map { it.text }, translationLanguage) &&
                     translationState == LyricsTranslationUiState.Idle &&
-                    // Once per song and language while the app runs: a request that came back
+                    // Once per song, language and AI selection while the app runs: a request that came back
                     // with nothing would otherwise be made again on every change to the store.
-                    AutoTranslateOnce.firstTime("$trackId|$translationLanguage")
+                    AutoTranslateOnce.firstTime("$trackId|$translationLanguage|$aiSelectionKey")
                 ) {
                     requestTranslation(fresh = false, quiet = true)
                 }
@@ -3809,10 +3810,10 @@ internal fun rememberLyricsTranslation(
     val furiganaOffered = remember(lyrics) {
         com.music.bitchord.data.lyrics.Furigana.wanted(lyrics.orEmpty().map { it.text })
     }
-    var furiganaState by remember(trackId, lyrics) { mutableStateOf<LyricsTranslationUiState>(LyricsTranslationUiState.Idle) }
-    var furiganaMarkup by remember(trackId, lyrics) { mutableStateOf<List<String?>?>(null) }
-    var wantFurigana by remember(trackId, lyrics) { mutableStateOf(false) }
-    var furiganaJob by remember(trackId, lyrics) { mutableStateOf<Job?>(null) }
+    var furiganaState by remember(trackId, lyrics, aiSelectionKey) { mutableStateOf<LyricsTranslationUiState>(LyricsTranslationUiState.Idle) }
+    var furiganaMarkup by remember(trackId, lyrics, aiSelectionKey) { mutableStateOf<List<String?>?>(null) }
+    var wantFurigana by remember(trackId, lyrics, aiSelectionKey) { mutableStateOf(false) }
+    var furiganaJob by remember(trackId, lyrics, aiSelectionKey) { mutableStateOf<Job?>(null) }
     val furiganaUnavailableMessage = stringResource(Res.string.lyrics_furigana_unavailable)
     val showingFurigana = wantFurigana && furiganaMarkup != null
     val toggleFurigana: () -> Unit = toggleFurigana@{
@@ -3855,14 +3856,14 @@ internal fun rememberLyricsTranslation(
             wantFurigana = true
         }
     }
-    DisposableEffect(trackId, lyrics) { onDispose { furiganaJob?.cancel() } }
+    DisposableEffect(trackId, lyrics, aiSelectionKey) { onDispose { furiganaJob?.cancel() } }
 
-    LaunchedEffect(trackId, translationLanguage, lyrics, autoTranslationEnabled) {
+    LaunchedEffect(trackId, translationLanguage, lyrics, autoTranslationEnabled, aiSelectionKey) {
         showStoredTranslation()
         showStoredReading()
         showStoredFurigana()
     }
-    LaunchedEffect(trackId, translationLanguage, lyrics) {
+    LaunchedEffect(trackId, translationLanguage, lyrics, aiSelectionKey) {
         @OptIn(kotlinx.coroutines.FlowPreview::class)
         PlayerPlatform.host.translationStoreChanges
             .debounce(300L)

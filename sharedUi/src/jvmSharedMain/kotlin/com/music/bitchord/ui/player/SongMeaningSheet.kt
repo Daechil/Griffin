@@ -31,6 +31,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -111,11 +112,12 @@ internal fun SongMeaningSheet(
 ) {
     val haptics = rememberHaptics()
     val currentLines by rememberUpdatedState(lines)
-    var attempt by remember { mutableIntStateOf(0) }
-    var result by remember(song.videoId, targetLanguage) {
+    val aiSelectionKey by PlayerSettings.aiSelectionKey.collectAsStateWithLifecycle()
+    var attempt by remember(song.videoId, targetLanguage, aiSelectionKey) { mutableIntStateOf(0) }
+    var result by remember(song.videoId, targetLanguage, aiSelectionKey) {
         mutableStateOf<LyricsTranslation.MeaningResult?>(null)
     }
-    LaunchedEffect(song.videoId, targetLanguage, attempt) {
+    LaunchedEffect(song.videoId, targetLanguage, aiSelectionKey, attempt) {
         result = null
         result = PlayerPlatform.host.songMeaning(song, currentLines, targetLanguage)
     }

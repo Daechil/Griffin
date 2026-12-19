@@ -1534,8 +1534,8 @@ fun SettingsScreen(
         val activeApiKey = if (isGeminiProvider) geminiApiKey else claudeApiKey
         if (shows(SettingsCategory.KO_FEATURES)) SearchableSettingsGroup(
             search,
-            header = stringResource(R.string.ko_features_claude),
-            footer = stringResource(R.string.ko_features_claude_footer),
+            header = stringResource(if (isGeminiProvider) R.string.ko_features_gemini else R.string.ko_features_claude),
+            footer = stringResource(if (isGeminiProvider) R.string.ko_features_gemini_footer else R.string.ko_features_claude_footer),
             headerInPage = true,
         ) {
             griffin {
@@ -1791,24 +1791,9 @@ fun SettingsScreen(
             griffin {
                 if (isGeminiProvider) {
                     val geminiUsageTitle = stringResource(R.string.gemini_usage)
-                    val todayCount = if (geminiTodayRequests.day == java.time.LocalDate.now().toString()) geminiTodayRequests.count else 0
-                    val geminiUsd = remember(geminiUsage, geminiFreeTier) { AppSettings.geminiEstimatedUsdThisMonth() }
                     row(geminiUsageTitle, "gemini", "usage", "tokens", "cost", "사용량", "비용", "무료") {
-                        SettingsRow(
-                            icon = SfIcons.BarChart,
+                        com.music.bitchord.ui.components.GeminiUsageSettingsRow(
                             title = geminiUsageTitle,
-                            subtitle = if (geminiFreeTier) {
-                                stringResource(R.string.gemini_usage_free_subtitle, todayCount)
-                            } else {
-                                stringResource(
-                                    R.string.gemini_usage_paid_subtitle,
-                                    compactTokens(geminiUsage.inputTokens),
-                                    compactTokens(geminiUsage.outputTokens),
-                                    com.music.bitchord.ui.components.koFormat().money(geminiUsd),
-                                    todayCount,
-                                )
-                            },
-                            trailing = { Chevron() },
                             onClick = { com.music.bitchord.ui.components.KoAlerts.geminiUsage.value = true },
                         )
                     }
@@ -1834,10 +1819,10 @@ fun SettingsScreen(
                     }
                 }
             }
-            if (!isGeminiProvider) {
+            if (!isGeminiProvider || !geminiFreeTier) {
                 griffin {
                     val claudeMonthlyCapTitle = stringResource(R.string.claude_monthly_cap)
-                    row(claudeMonthlyCapTitle, "claude", "limit", "budget", "cost", "한도", "요금", "비용") {
+                    row(claudeMonthlyCapTitle, "claude", "gemini", "limit", "budget", "cost", "한도", "요금", "비용") {
                         SettingsRow(
                             icon = SfIcons.Warning,
                             title = claudeMonthlyCapTitle,
@@ -1849,7 +1834,7 @@ fun SettingsScreen(
                 }
                 griffin {
                     val costSettingsTitle = stringResource(R.string.claude_cost_settings)
-                    row(costSettingsTitle, "claude", "won", "krw", "exchange", "limit", "daily", "warning", "원화", "환율", "한도", "하루", "경고", "금액") {
+                    row(costSettingsTitle, "claude", "gemini", "won", "krw", "exchange", "limit", "daily", "warning", "원화", "환율", "한도", "하루", "경고", "금액") {
                         SettingsRow(
                             icon = SfIcons.Tune,
                             title = costSettingsTitle,
@@ -1952,24 +1937,36 @@ fun SettingsScreen(
             }
             griffin {
                 val batchDownloadsTitle = stringResource(R.string.download_translations_batch)
-                row(batchDownloadsTitle, "download", "batch", "translate", "claude", "다운로드", "번역", "반값") {
+                row(batchDownloadsTitle, "download", "batch", "translate", "claude", "gemini", "다운로드", "번역", "반값") {
                     SettingsRow(
                         icon = SfIcons.Download,
                         title = batchDownloadsTitle,
-                        subtitle = stringResource(R.string.download_translations_batch_subtitle),
+                        subtitle = stringResource(
+                            if (isGeminiProvider) R.string.download_translations_batch_gemini_subtitle
+                            else R.string.download_translations_batch_subtitle,
+                        ),
+                        enabled = !isGeminiProvider,
                         trailing = {
                             IosSwitch(
-                                checked = downloadTranslationsBatch,
-                                onCheckedChange = { on ->
-                                    AppSettings.setDownloadTranslationsBatch(on)
-                                    if (on) askNotifications()
+                                checked = downloadTranslationsBatch && !isGeminiProvider,
+                                onCheckedChange = if (!isGeminiProvider) {
+                                    { on ->
+                                        AppSettings.setDownloadTranslationsBatch(on)
+                                        if (on) askNotifications()
+                                    }
+                                } else {
+                                    null
                                 },
                             )
                         },
-                        onClick = {
-                            val on = !downloadTranslationsBatch
-                            AppSettings.setDownloadTranslationsBatch(on)
-                            if (on) askNotifications()
+                        onClick = if (!isGeminiProvider) {
+                            {
+                                val on = !downloadTranslationsBatch
+                                AppSettings.setDownloadTranslationsBatch(on)
+                                if (on) askNotifications()
+                            }
+                        } else {
+                            null
                         },
                     )
                 }
@@ -4566,12 +4563,14 @@ internal fun claudeModelDetailRes(model: String): Int = when (model) {
 
 internal fun geminiModelLabelRes(model: String): Int = when (model) {
     com.music.bitchord.data.lyrics.GeminiClient.GEMINI_FLASH_LITE -> R.string.gemini_model_flash_lite
-    else -> R.string.gemini_model_flash
+    com.music.bitchord.data.lyrics.GeminiClient.GEMINI_FLASH -> R.string.gemini_model_flash
+    else -> R.string.gemini_model_35_flash_lite
 }
 
 internal fun geminiModelDetailRes(model: String): Int = when (model) {
     com.music.bitchord.data.lyrics.GeminiClient.GEMINI_FLASH_LITE -> R.string.gemini_model_flash_lite_detail
-    else -> R.string.gemini_model_flash_detail
+    com.music.bitchord.data.lyrics.GeminiClient.GEMINI_FLASH -> R.string.gemini_model_flash_detail
+    else -> R.string.gemini_model_35_flash_lite_detail
 }
 
 internal fun claudeSpeechLabelRes(speech: String): Int = when (speech) {

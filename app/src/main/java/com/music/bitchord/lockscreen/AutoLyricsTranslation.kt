@@ -2,6 +2,7 @@ package com.music.bitchord.lockscreen
 
 import android.content.Context
 import com.music.bitchord.data.DebugLog as Log
+import com.music.bitchord.data.lyrics.AiProviderId
 import com.music.bitchord.data.lyrics.LyricsScript
 import com.music.bitchord.data.lyrics.LyricsTranslation
 import com.music.bitchord.data.settings.AppSettings
@@ -13,6 +14,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -38,23 +40,33 @@ object AutoLyricsTranslation {
         val owned = CoroutineScope(SupervisorJob() + Dispatchers.Main)
         scope = owned
         owned.launch {
-            NowPlayingLyrics.current.collectLatest { entry ->
+            combine(
+                NowPlayingLyrics.current,
+                AppSettings.aiProvider,
+                AppSettings.claudeModel,
+                AppSettings.geminiModel,
+            ) { entry, provider, cModel, gModel ->
+                val activeModel = if (provider == AiProviderId.GEMINI) gModel else cModel
+                Triple(entry, provider, activeModel)
+            }.collectLatest { (entry, provider, activeModel) ->
                 if (entry == null || entry.lines.isEmpty()) return@collectLatest
                 delay(SETTLE_MS)
                 val target = DownloadTranslations.targetLanguage(app)
-                val claudeLive = AppSettings.claudeTranslation.value &&
+                val aiLive = AppSettings.claudeTranslation.value &&
                     LyricsTranslation.aiKeyUsable && !LyricsTranslation.activeOverBudget()
-                if (!wanted(AppSettings.autoTranslation.value, claudeLive)) return@collectLatest
+                if (!wanted(AppSettings.autoTranslation.value, aiLive)) return@collectLatest
                 if (LyricsScript.looksAlreadyIn(entry.lines.map { it.text }, target)) return@collectLatest
-                if (!firstTime("${entry.videoId}|$target")) return@collectLatest
+                val dedupKey = dedupKey(entry.videoId, target, provider, activeModel)
                 try {
                     withContext(Dispatchers.IO) {
                         // Claude's answer already paid for in a batch still out: wait for it, don't buy it twice.
-                        if (claudeLive) {
+                        // Never block Gemini on Claude's batch queue, and check before consuming the dedup slot.
+                        if (shouldWaitForClaudeBatch(provider, aiLive)) {
                             TranslateAhead.awaitLoaded()
                             if (TranslateAhead.awaitingTranslation(entry.videoId, target)) return@withContext
                         }
-                        // Claude when it is on and answers, Google otherwise — LyricsTranslation's own order.
+                        if (!firstTime(dedupKey)) return@withContext
+                        // Active AI when it is on and answers, Google otherwise — LyricsTranslation's own order.
                         LyricsTranslation.translate(entry.videoId, entry.lines, target)
                     }
                 } catch (cancelled: CancellationException) {
@@ -65,6 +77,12 @@ object AutoLyricsTranslation {
             }
         }
     }
+
+    internal fun dedupKey(videoId: String, target: String, provider: AiProviderId, model: String): String =
+        "$videoId|$target|${provider.wireName}|$model"
+
+    internal fun shouldWaitForClaudeBatch(provider: AiProviderId, aiLive: Boolean): Boolean =
+        provider == AiProviderId.CLAUDE && aiLive
 
     /** Whether the setting asks for a translation now. */
     internal fun wanted(mode: Int, claudeLive: Boolean): Boolean = when (mode) {

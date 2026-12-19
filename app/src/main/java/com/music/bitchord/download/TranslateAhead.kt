@@ -378,6 +378,7 @@ object TranslateAhead {
 
     private fun startLocked(title: String, songs: List<Song>, model: String, reading: Boolean, furigana: Boolean): Boolean {
         val app = context ?: return false
+        if (!available()) return false
         // The same songs sent again while their job is under way, or a moment
         // after: a second tap, not a second job to pay for.
         if (isDuplicate(songs.map { it.videoId }, model, reading)) return false
@@ -421,6 +422,7 @@ object TranslateAhead {
     }
 
     private fun resendLocked(jobId: String, declined: Boolean) {
+        if (!available()) return
         val job = _jobs.value.firstOrNull { it.id == jobId } ?: return
         fun unanswered(status: String?) = if (declined) {
             status == TrackStatus.DECLINED
@@ -798,11 +800,16 @@ object TranslateAhead {
         // already running finishes; anything else would only repeat that pass.
         if (waitForRunning) working.lock() else if (!working.tryLock()) return
         try {
-            // Jobs added while this runs are picked up by the next pass.
-            while (true) {
-                val job = _jobs.value.lastOrNull { it.state == State.PREPARING } ?: break
+            // Jobs added while this runs are picked up by the next pass, only while Claude Batch is available.
+            // Track any paused preparing job so switching away from Claude never spins this loop.
+            val pausedPreparing = HashSet<String>()
+            while (available()) {
+                val job = _jobs.value.lastOrNull { it.state == State.PREPARING && it.id !in pausedPreparing } ?: break
                 try {
                     prepare(app, job)
+                    if (_jobs.value.firstOrNull { it.id == job.id }?.state == State.PREPARING) {
+                        pausedPreparing += job.id
+                    }
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (error: Exception) {
@@ -810,7 +817,12 @@ object TranslateAhead {
                     finish(app, job.id, State.FAILED, error = ClaudeFailure.ERROR.name)
                 }
             }
-            _jobs.value.filter { it.state == State.WAITING || it.state == State.CANCELING }.forEach { job ->
+            // Already-submitted batches continue to be polled, collected and canceled even after switching to Gemini.
+            _jobs.value.filter { job ->
+                job.state == State.WAITING ||
+                    job.state == State.CANCELING ||
+                    (job.state == State.PREPARING && job.chunks.any { it.state == State.WAITING && it.batchId != null })
+            }.forEach { job ->
                 try {
                     collect(app, job)
                 } catch (cancelled: CancellationException) {
@@ -844,9 +856,8 @@ object TranslateAhead {
      * looked at keep their outcome, songs already sent stay sent, and only
      * songs whose requests were built but never sent are looked at again.
      */
-    private suspend fun prepare(app: Context, job: Job) {
-        val saved = Downloads.saved.value
-        edit(job.id) { current ->
+    private fun pauseUnsentTracks(jobId: String) {
+        edit(jobId) { current ->
             current.copy(
                 tracks = current.tracks.map { track ->
                     val unsent = track.chunk == null &&
@@ -855,13 +866,24 @@ object TranslateAhead {
                 },
             )
         }
+    }
+
+    private suspend fun prepare(app: Context, job: Job) {
+        if (!available()) return
+        val saved = Downloads.saved.value
+        pauseUnsentTracks(job.id)
         val pending = Pending()
         var stopped: ClaudeFailure? = null
+        var pausedForProvider = false
         // Every song once; then once more for those whose lyrics could not be
         // fetched — a timeout or a dropped connection is not "no lyrics".
         for (pass in 0..1) {
         for ((index, track) in job.tracks.withIndex()) {
             if (!stillPreparing(job.id)) return
+            if (!available()) {
+                pausedForProvider = true
+                break
+            }
             val current = _jobs.value.firstOrNull { it.id == job.id }?.tracks?.getOrNull(index) ?: continue
             if (current.status != (if (pass == 0) TrackStatus.PENDING else TrackStatus.LYRICS_ERROR)) continue
             val found = lyricsFor(app, track, saved[track.videoId])
@@ -871,7 +893,10 @@ object TranslateAhead {
             if (lines != null && lines.any { it.text.isNotBlank() }) {
                 com.music.bitchord.data.lyrics.SongBackgrounds.noteSong(track.videoId, track.title, track.artist, track.album)
                 // With the setting on, a song with no background kept has it looked up in its own request.
-                val research = com.music.bitchord.data.lyrics.SongBackgrounds.toLookUp(track.videoId)
+                val research = com.music.bitchord.data.lyrics.SongBackgrounds.toLookUp(
+                    track.videoId,
+                    provider = com.music.bitchord.data.lyrics.AiProviderId.CLAUDE,
+                )
                 val translation = LyricsTranslation.aheadRequest("t$index", track.videoId, lines, job.target, job.model, reading = false, research = research)
                 status = statusOf(translation)
                 pending.add(translation, track.videoId)
@@ -902,16 +927,32 @@ object TranslateAhead {
                 )
             }
             if (pending.videoIds.size >= job.songsPerChunk) {
+                if (!available()) {
+                    pausedForProvider = true
+                    break
+                }
                 stopped = sendChunk(app, job, pending)
                 pending.clear()
+                if (!available()) {
+                    pausedForProvider = true
+                    break
+                }
                 if (stopped != null) break
             }
         }
-            if (stopped != null) break
+            if (pausedForProvider || stopped != null) break
         }
         if (!stillPreparing(job.id)) return
+        if (pausedForProvider || !available()) {
+            pauseUnsentTracks(job.id)
+            return
+        }
         if (stopped == null && pending.videoIds.isNotEmpty()) {
             stopped = sendChunk(app, job, pending)
+            if (!available()) {
+                pauseUnsentTracks(job.id)
+                return
+            }
         }
         val fatal = stopped
         if (fatal != null) {
@@ -956,6 +997,10 @@ object TranslateAhead {
      * a passing reason included: its songs are marked failed and the rest go on.
      */
     private suspend fun sendChunk(app: Context, job: Job, pending: Pending): ClaudeFailure? {
+        if (!available()) {
+            pauseUnsentTracks(job.id)
+            return null
+        }
         val index = (_jobs.value.firstOrNull { it.id == job.id }?.chunks?.maxOfOrNull { it.index } ?: -1) + 1
         val songs = pending.videoIds.toSet()
         val estimate = estimateUsd(pending.requests.size, job.model, research = pending.items.count { it.researchTitle != null })

@@ -29,15 +29,23 @@ private fun RowSubtitle(text: String) {
 @Composable
 fun MonthlyCapSubtitle(cap: Double, usage: AppSettings.ClaudeUsage) {
     val format = koFormat()
+    val provider by AppSettings.aiProvider.collectAsStateWithLifecycle()
+    val geminiPaidUsage by AppSettings.geminiPaidUsage.collectAsStateWithLifecycle()
     // The jobs still out count toward the limit: read again as they change.
     val jobs by com.music.bitchord.download.TranslateAhead.jobs.collectAsStateWithLifecycle()
+    val isGemini = provider == com.music.bitchord.data.lyrics.AiProviderId.GEMINI
+    val spent = remember(provider, usage, geminiPaidUsage, jobs) {
+        if (isGemini) AppSettings.geminiPaidUsdThisMonth() else AppSettings.claudeSpentThisMonth()
+    }
     val first = stringResource(
         R.string.claude_monthly_cap_subtitle,
         if (cap <= 0.0) stringResource(R.string.claude_monthly_cap_none) else format.limit(cap),
-        format.money(AppSettings.claudeSpentThisMonth()),
+        format.money(spent),
     )
-    val share = remember(cap, usage, jobs) {
-        if (cap > 0.0) com.music.bitchord.download.ClaudeBudget.monthShare() else null
+    val share = remember(cap, provider, usage, geminiPaidUsage, jobs) {
+        if (cap <= 0.0) null
+        else if (isGemini) (AppSettings.geminiPaidUsdThisMonth() / cap).coerceAtLeast(0.0)
+        else com.music.bitchord.download.ClaudeBudget.monthShare()
     }
     val second = share?.let { stringResource(R.string.claude_monthly_cap_share, (it * 100).toInt()) }
     RowSubtitle(listOfNotNull(first, second).joinToString("\n"))

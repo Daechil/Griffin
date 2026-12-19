@@ -367,7 +367,7 @@ object OriginalNames {
         }
         if (hangul && durationSec != null && durationSec > 0) {
             stages += suspend { fromYouTubeMusic(title, artist, durationSec * 1000L) }
-            if (allowClaude && LyricsTranslation.claudeEnabled && LyricsTranslation.claudeKeyUsable) {
+            if (allowClaude && LyricsTranslation.claudeEnabled && LyricsTranslation.aiKeyUsable) {
                 stages += suspend { fromClaude(title, artist) }
             }
         }

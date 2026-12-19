@@ -93,7 +93,7 @@ object SpotifyClaudeMatch {
 
     suspend fun match(
         track: SpotifyTrack,
-        useClaude: Boolean = LyricsTranslation.claudeKeyUsable,
+        useClaude: Boolean = LyricsTranslation.aiKeyUsable,
         search: suspend (String) -> List<Song> = ::searchSongs,
         /** YouTube Music's videos for a query — a last look when no song has the track's length. */
         searchVideos: suspend (String) -> List<Song> = ::searchVideoRows,

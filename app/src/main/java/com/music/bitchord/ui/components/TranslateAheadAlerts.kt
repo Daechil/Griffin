@@ -133,9 +133,13 @@ private var requesting = false
 
 private suspend fun sendFromMenu(context: Context, title: String, songs: List<Song>, model: String, reading: Boolean) {
     val ids = songs.map { it.videoId }.distinct()
-    // A store that cannot be read is no reason not to send: every song is counted then.
+    // Batch planning only counts answers readable by Claude, never Gemini caches.
     val statuses = try {
-        com.music.bitchord.download.TranslationStatus.statusOf(context, ids)
+        com.music.bitchord.download.TranslationStatus.statusOf(
+            context,
+            ids,
+            provider = com.music.bitchord.data.lyrics.AiProviderId.CLAUDE,
+        )
     } catch (cancelled: kotlinx.coroutines.CancellationException) {
         throw cancelled
     } catch (_: Exception) {
@@ -232,9 +236,13 @@ private fun TranslateAheadAskAlert(hazeState: HazeState, ask: AheadAsk, onDismis
     val count = ids.size
     var statuses by remember(ask) { mutableStateOf<Map<String, com.music.bitchord.download.TranslationStatus.SongStatus>?>(null) }
     LaunchedEffect(ask) {
-        // A store that cannot be read: every song is counted, as before the statuses were looked at.
+        // Batch planning only counts answers readable by Claude, never Gemini caches.
         statuses = try {
-            com.music.bitchord.download.TranslationStatus.statusOf(context, ids)
+            com.music.bitchord.download.TranslationStatus.statusOf(
+                context,
+                ids,
+                provider = com.music.bitchord.data.lyrics.AiProviderId.CLAUDE,
+            )
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             throw cancelled
         } catch (_: Exception) {

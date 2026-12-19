@@ -435,6 +435,8 @@ interface PlayerSettingsSource {
     val autoClaudeTranslation: StateFlow<Boolean> get() = noAutoTranslation
     /** KO: Settings' "가사 자동 번역" is on (Claude-only or Claude+Google): show stored/arriving translations automatically. */
     val autoTranslationEnabled: StateFlow<Boolean> get() = noAutoTranslation
+    /** Active AI provider + model selection key so lyrics/meaning UI refreshes when switched. */
+    val aiSelectionKey: StateFlow<String> get() = defaultAiSelectionKey
     fun markLyricsHintSeen(key: String) = Unit
 }
 
@@ -445,6 +447,7 @@ internal val PlayerSettings: PlayerSettingsSource
 private val noAutomixSummary: StateFlow<com.music.bitchord.playback.smart.AutomixSummary?> = MutableStateFlow(null)
 private val noHintsSeen: StateFlow<Set<String>> = MutableStateFlow(emptySet())
 private val noAutoTranslation: StateFlow<Boolean> = MutableStateFlow(false)
+private val defaultAiSelectionKey: StateFlow<String> = MutableStateFlow("claude")
 private val defaultAutoMixArtwork: StateFlow<AutoMixArtworkPreferences> = MutableStateFlow(AutoMixArtworkPreferences())
 
 /** The lyric offset sheet's range, in milliseconds either way. */

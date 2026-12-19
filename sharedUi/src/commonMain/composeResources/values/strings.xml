@@ -130,12 +130,12 @@
     <string name="claude_fail_line_mismatch">line count mismatch</string>
     <string name="claude_fail_bad_answer">unreadable answer</string>
     <string name="claude_fail_error">unknown error</string>
-    <string name="lyrics_retranslating">Asking Claude for a fresh translation…</string>
-    <string name="lyrics_rereading_with_claude">Asking Claude for this song’s reading…</string>
+    <string name="lyrics_retranslating">Asking AI for a fresh translation…</string>
+    <string name="lyrics_rereading_with_claude">Asking AI for this song’s reading…</string>
     <string name="song_meaning">What this song means</string>
     <string name="song_meaning_loading">Reading the song…</string>
     <string name="song_meaning_unavailable">Couldn’t explain this song right now</string>
-    <string name="song_meaning_no_key">Add a Claude API key in Settings to use this</string>
+    <string name="song_meaning_no_key">Add an AI API key in Settings to use this</string>
     <string name="song_meaning_highlights">Lines to note</string>
     <string name="song_background_title">Song background (web search)</string>
     <string name="song_background_source">From %1$s · a web search summary, may be wrong</string>

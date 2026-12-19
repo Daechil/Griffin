@@ -79,17 +79,43 @@ object DownloadTranslations {
         automatic += videoIds
     }
 
+    internal enum class DownloadRoute { SKIP, BATCH_GATHER, IMMEDIATE_QUEUE, DEFER_AUTO }
+
+    /**
+     * Routes a finished download:
+     * - Automatic downloads (Liked Music / synced playlists) ONLY go through Claude Batch
+     *   (subject to [AUTOMATIC_PER_DAY] = 30/day) and are held back when Batch is unavailable
+     *   (including when Gemini is active) so they can never flood the immediate queue.
+     * - User-initiated downloads use Batch when enabled & available, otherwise immediate queue.
+     */
+    internal fun routeDownload(
+        keepEnabled: Boolean,
+        auto: Boolean,
+        batchSetting: Boolean,
+        batchAvailable: Boolean,
+    ): DownloadRoute = when {
+        !keepEnabled -> DownloadRoute.SKIP
+        auto -> if (batchAvailable) DownloadRoute.BATCH_GATHER else DownloadRoute.DEFER_AUTO
+        batchSetting && batchAvailable -> DownloadRoute.BATCH_GATHER
+        else -> DownloadRoute.IMMEDIATE_QUEUE
+    }
+
     /** Called once a download is recorded; does nothing while the setting is off. */
     fun downloaded(song: Song, uri: Uri) {
         val app = context ?: return
         val auto = automatic.remove(song.videoId)
-        if (!AppSettings.keepDownloadTranslations.value) return
-        // At half price, a while later: gathered and sent ahead as one batch.
-        if ((auto || AppSettings.downloadTranslationsBatch.value) && TranslateAhead.available()) {
-            gather(app, song, auto)
-            return
+        when (
+            routeDownload(
+                keepEnabled = AppSettings.keepDownloadTranslations.value,
+                auto = auto,
+                batchSetting = AppSettings.downloadTranslationsBatch.value,
+                batchAvailable = TranslateAhead.available(),
+            )
+        ) {
+            DownloadRoute.SKIP, DownloadRoute.DEFER_AUTO -> return
+            DownloadRoute.BATCH_GATHER -> gather(app, song, auto)
+            DownloadRoute.IMMEDIATE_QUEUE -> queue.trySend(Job(song, uri.toString()))
         }
-        queue.trySend(Job(song, uri.toString()))
     }
 
     // ---- Gathered for a batch ------------------------------------------------
@@ -158,6 +184,8 @@ object DownloadTranslations {
 
     /** Sends what has gathered as one batch, named for when it went. */
     private suspend fun flush(app: Context): Unit = flushing.withLock {
+        // Hold waiting downloads intact when Claude Batch is not active/usable (e.g. switched to Gemini).
+        if (!TranslateAhead.available()) return@withLock
         // Taken off the list as they are read, so no other flush can send them too;
         // put back if the job could not start.
         val taken = synchronized(gatherLock) {

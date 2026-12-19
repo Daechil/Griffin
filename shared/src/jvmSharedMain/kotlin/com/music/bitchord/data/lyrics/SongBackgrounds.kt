@@ -122,11 +122,15 @@ object SongBackgrounds {
     fun nameOf(trackId: String): SongName? = names[trackId]
 
     /** The song, when its background is to be looked up: the setting on, active AI usable, and nothing kept for it yet. */
-    fun toLookUp(trackId: String): SongName? {
-        if (!enabled || !LyricsTranslation.aiKeyUsable) return null
+    fun toLookUp(
+        trackId: String,
+        provider: AiProviderId = LyricsTranslation.activeProvider,
+        geminiModel: String = LyricsTranslation.geminiModel,
+    ): SongName? {
+        if (!enabled || !LyricsTranslation.isKeyUsable(provider)) return null
         val name = nameOf(trackId) ?: return null
-        val provider = LyricsTranslation.activeProvider
-        return name.takeIf { stored(it.title, it.artist, provider = provider) == null && running[storageKey(it.title, it.artist, provider)] == null }
+        val key = storageKey(name.title, name.artist, provider, geminiModel)
+        return name.takeIf { stored(it.title, it.artist, provider = provider, geminiModel = geminiModel) == null && running[key] == null }
     }
 
     /** One key per song whatever the upload: its name, cleaned the way lyric searches clean it. */
@@ -148,10 +152,15 @@ object SongBackgrounds {
             .joinToString("") { "%02x".format(it) }.take(32)
     }
 
-    internal fun storageKey(title: String, artist: String, provider: AiProviderId = LyricsTranslation.activeProvider): String =
+    internal fun storageKey(
+        title: String,
+        artist: String,
+        provider: AiProviderId = LyricsTranslation.activeProvider,
+        geminiModel: String = LyricsTranslation.geminiModel,
+    ): String =
         when (provider) {
             AiProviderId.CLAUDE -> keyOf(title, artist)
-            AiProviderId.GEMINI -> geminiKeyOf(title, artist)
+            AiProviderId.GEMINI -> geminiKeyOf(title, artist, geminiModel)
         }
 
     private fun directory(): File? = (LyricsTranslation.keepDir ?: LyricsTranslation.cacheDir)?.let { File(it, DIRECTORY) }
@@ -162,8 +171,9 @@ object SongBackgrounds {
         artist: String,
         now: Long = System.currentTimeMillis(),
         provider: AiProviderId = LyricsTranslation.activeProvider,
+        geminiModel: String = LyricsTranslation.geminiModel,
     ): Background? {
-        val key = storageKey(title, artist, provider)
+        val key = storageKey(title, artist, provider, geminiModel)
         val value = memory[key] ?: directory()?.let { File(it, "$key.json") }?.takeIf { it.isFile }
             ?.let { file -> runCatching { json.decodeFromString<Background>(file.readText()) }.getOrNull() }
             ?.also { memory[key] = it }
@@ -174,8 +184,14 @@ object SongBackgrounds {
 
     fun storedFor(trackId: String): Background? = nameOf(trackId)?.let { stored(it.title, it.artist) }?.takeIf { it.found }
 
-    private fun save(title: String, artist: String, value: Background, provider: AiProviderId = LyricsTranslation.activeProvider) {
-        val key = storageKey(title, artist, provider)
+    private fun save(
+        title: String,
+        artist: String,
+        value: Background,
+        provider: AiProviderId = LyricsTranslation.activeProvider,
+        geminiModel: String = LyricsTranslation.geminiModel,
+    ) {
+        val key = storageKey(title, artist, provider, geminiModel)
         memory[key] = value
         runCatching {
             val dir = directory() ?: return
@@ -203,35 +219,45 @@ object SongBackgrounds {
 
     /**
      * The song's background: stored, or looked up now when Settings allows it
-     * and Claude can be asked. [lyrics] is only for keeping the lyrics out of
-     * what is kept. Null when there is none and none can be had.
+     * and the snapshotted AI provider can be asked. [lyrics] is only for keeping
+     * the lyrics out of what is kept. Null when there is none and none can be had.
      */
     suspend fun ensure(
         song: SongName,
         targetLanguageTag: String,
         lyrics: List<String>,
+        provider: AiProviderId = LyricsTranslation.activeProvider,
+        geminiModel: String = LyricsTranslation.geminiModel,
     ): Background? {
-        val provider = LyricsTranslation.activeProvider
-        stored(song.title, song.artist, provider = provider)?.let { return it.takeIf { it.found } }
-        if (!enabled || !LyricsTranslation.aiKeyUsable) return null
-        val key = storageKey(song.title, song.artist, provider)
+        val safeGeminiModel = GeminiClient.sanitizeModel(geminiModel)
+        stored(song.title, song.artist, provider = provider, geminiModel = safeGeminiModel)?.let { return it.takeIf { it.found } }
+        if (!enabled || !LyricsTranslation.isKeyUsable(provider)) return null
+        val key = storageKey(song.title, song.artist, provider, safeGeminiModel)
         val mine = CompletableDeferred<Background?>()
         val already = running.putIfAbsent(key, mine)
         if (already != null) return already.await()
         try {
             val target = targetLanguageTag.trim().ifBlank { "en" }
-            var found = if (provider == AiProviderId.GEMINI) {
-                researchGemini(song, target, lyrics)
+            val stillCurrent = {
+                LyricsTranslation.activeProvider == provider &&
+                    (provider != AiProviderId.GEMINI || GeminiClient.sanitizeModel(LyricsTranslation.geminiModel) == safeGeminiModel)
+            }
+            if (!stillCurrent()) {
+                mine.complete(null)
+                return null
+            }
+            val found = if (provider == AiProviderId.GEMINI) {
+                researchGemini(song, target, lyrics, safeGeminiModel)
             } else {
                 var first = research(song, target, WIKIS, lyrics)
-                if (first?.found == false && widenWhenMissing) {
+                if (first?.found == false && widenWhenMissing && stillCurrent()) {
                     first = research(song, target, null, lyrics)?.let { wide ->
                         wide.copy(searches = wide.searches + first.searches)
                     } ?: first
                 }
                 first
             }
-            found?.let { save(song.title, song.artist, it, provider) }
+            found?.let { save(song.title, song.artist, it, provider, safeGeminiModel) }
             mine.complete(found?.takeIf { it.found })
             return found?.takeIf { it.found }
         } catch (error: Throwable) {
@@ -242,7 +268,12 @@ object SongBackgrounds {
         }
     }
 
-    private suspend fun researchGemini(song: SongName, target: String, lyrics: List<String>): Background? =
+    private suspend fun researchGemini(
+        song: SongName,
+        target: String,
+        lyrics: List<String>,
+        model: String,
+    ): Background? =
         withContext(Dispatchers.IO) {
             val input = buildJsonObject {
                 put("title", song.title)
@@ -255,7 +286,7 @@ object SongBackgrounds {
             val result = GeminiClient.ask(
                 purpose = ClaudeDiagnostics.PURPOSE_BACKGROUND,
                 system = system,
-                model = LyricsTranslation.geminiModel,
+                model = model,
                 input = input.toString(),
                 schema = SCHEMA,
                 maxTokens = 4_000,
@@ -265,13 +296,16 @@ object SongBackgrounds {
                 if (parsed == null) {
                     LyricsTranslation.Parsed(null, ClaudeFailure.BAD_ANSWER, detail = "background not readable")
                 } else {
-                    val mergedSources = (meta.groundingDomains + parsed.sources)
-                        .map { it.trim() }
-                        .filter { it.isNotEmpty() }
+                    // Only accept strictly validated hostnames for Gemini grounding sources.
+                    val validatedModelSources = parsed.sources
+                        .map(GeminiClient::normalizeHost)
+                        .filter(GeminiClient::isValidDomainHost)
+                    val mergedSources = (meta.groundingDomains + validatedModelSources)
                         .distinct()
                         .take(6)
                     val searches = (meta.searches ?: 0).coerceAtLeast(parsed.searches)
-                    LyricsTranslation.Parsed(parsed.copy(sources = mergedSources, searches = searches))
+                    val cleaned = clean(parsed.copy(sources = mergedSources, searches = searches), lyrics)
+                    LyricsTranslation.Parsed(cleaned)
                 }
             }
             result.value
@@ -461,7 +495,25 @@ object SongBackgrounds {
                     phrase !in wholeLines && !quotes(note.meaning)
             }
             .take(MAX_NOTES)
-        return value.copy(found = kept.isNotBlank(), background = kept, notes = notes)
+        val safeTitle = value.title.trim().takeIf { title ->
+            title.isNotEmpty() && title.length <= MAX_TITLE_CHARS &&
+                squash(title) !in wholeLines && !quotes(title)
+        }.orEmpty()
+        val safeSources = value.sources
+            .map { it.trim() }
+            .filter { source ->
+                source.isNotEmpty() && source.length <= MAX_TITLE_CHARS &&
+                    squash(source) !in wholeLines && !quotes(source)
+            }
+            .distinct()
+            .take(6)
+        return value.copy(
+            found = kept.isNotBlank(),
+            background = kept,
+            notes = notes,
+            title = safeTitle,
+            sources = if (kept.isNotBlank()) safeSources else emptyList(),
+        )
     }
 
     /** Letters and digits only, lower case: so spacing and punctuation cannot hide a quote. */
@@ -469,9 +521,13 @@ object SongBackgrounds {
         Normalizer.normalize(text, Normalizer.Form.NFKC).lowercase(Locale.ROOT).filter { it.isLetterOrDigit() }
 
     /** The song's name and, where one is kept, its background, for a request's input. */
-    internal fun context(trackId: String?): JsonObject? {
+    internal fun context(
+        trackId: String?,
+        provider: AiProviderId = LyricsTranslation.activeProvider,
+        geminiModel: String = LyricsTranslation.geminiModel,
+    ): JsonObject? {
         val name = trackId?.let(::nameOf) ?: return null
-        val found = stored(name.title, name.artist)?.takeIf { it.found }
+        val found = stored(name.title, name.artist, provider = provider, geminiModel = geminiModel)?.takeIf { it.found }
         return buildJsonObject {
             put("title", name.title)
             put("artist", name.artist)

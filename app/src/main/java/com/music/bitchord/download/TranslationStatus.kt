@@ -54,11 +54,13 @@ object TranslationStatus {
                 job.tracks.firstOrNull { it.videoId == videoId }?.let { it.title to it.artist }
             }
 
-    /** Where a song stands for the style in force now. */
+    /** Where a song stands for the style and active AI provider/model in force now. */
     enum class State {
         /** Claude's translation in this language and style. */
         CLAUDE,
-        /** Claude's translation, but in another language or style: not used as things are. */
+        /** Gemini's translation in this language, model and style. */
+        GEMINI,
+        /** An AI translation in another language, style, provider or model: not used as things are. */
         CLAUDE_OTHER_STYLE,
         /** Google's translation only. */
         GOOGLE,
@@ -81,7 +83,9 @@ object TranslationStatus {
         val furigana: StoredAnswer? = null,
     ) {
         /** Has what the player would use now, or needs none. */
-        val covered: Boolean get() = state == State.CLAUDE || state == State.SAME_LANGUAGE || state == State.NO_LYRICS
+        val covered: Boolean
+            get() = state == State.CLAUDE || state == State.GEMINI ||
+                state == State.SAME_LANGUAGE || state == State.NO_LYRICS
     }
 
     /** The language translations are asked into now. */
@@ -95,24 +99,49 @@ object TranslationStatus {
         return a.language == b.language && a.language != "zh" && a.language.isNotEmpty()
     }
 
-    /** Whether [answer] is a Claude translation the player would use with the settings it has now. */
-    fun inCurrentStyle(answer: StoredAnswer, target: String): Boolean =
+    /** Whether [answer] was produced by [provider] (and [geminiModel] when Gemini). */
+    fun matchesEngine(
+        answer: StoredAnswer,
+        provider: com.music.bitchord.data.lyrics.AiProviderId = LyricsTranslation.activeProvider,
+        geminiModel: String = LyricsTranslation.geminiModel,
+    ): Boolean = when (provider) {
+        com.music.bitchord.data.lyrics.AiProviderId.CLAUDE -> answer.byClaude
+        com.music.bitchord.data.lyrics.AiProviderId.GEMINI ->
+            answer.byGemini &&
+                (answer.model == null ||
+                    com.music.bitchord.data.lyrics.GeminiClient.sanitizeModel(answer.model) ==
+                        com.music.bitchord.data.lyrics.GeminiClient.sanitizeModel(geminiModel))
+    }
+
+    /** Whether [answer] is an AI translation the player would use with the provider, model and style in force. */
+    fun inCurrentStyle(
+        answer: StoredAnswer,
+        target: String,
+        provider: com.music.bitchord.data.lyrics.AiProviderId = LyricsTranslation.activeProvider,
+        geminiModel: String = LyricsTranslation.geminiModel,
+    ): Boolean =
         answer.kind == LyricsTranslation.KIND_TRANSLATION &&
-            answer.byAi &&
+            matchesEngine(answer, provider, geminiModel) &&
             sameTarget(answer.target, target) &&
             // Empty: noted without its style, which can only have been the style it was found in.
             (answer.speech.isNullOrEmpty() || answer.speech == LyricsTranslation.translationSpeech) &&
             (answer.mode.isNullOrEmpty() || answer.mode == LyricsTranslation.translationMode)
 
-    fun statusOf(videoId: String, answers: List<StoredAnswer>, target: String): SongStatus {
+    fun statusOf(
+        videoId: String,
+        answers: List<StoredAnswer>,
+        target: String,
+        provider: com.music.bitchord.data.lyrics.AiProviderId = LyricsTranslation.activeProvider,
+        geminiModel: String = LyricsTranslation.geminiModel,
+    ): SongStatus {
         val translations = answers.filter { it.kind == LyricsTranslation.KIND_TRANSLATION }
-        val current = translations.filter { inCurrentStyle(it, target) }.maxByOrNull { it.at }
+        val current = translations.filter { inCurrentStyle(it, target, provider, geminiModel) }.maxByOrNull { it.at }
         val google = translations.filter { !it.byAi && sameTarget(it.target, target) }.maxByOrNull { it.at }
         val other = translations.filter { it.byAi }.maxByOrNull { it.at }
         val sameLanguage = (current ?: google)?.sameLanguage == true
         val state = when {
             sameLanguage -> State.SAME_LANGUAGE
-            current != null -> State.CLAUDE
+            current != null -> if (current.byGemini) State.GEMINI else State.CLAUDE
             other != null && google == null -> State.CLAUDE_OTHER_STYLE
             google != null -> State.GOOGLE
             other != null -> State.CLAUDE_OTHER_STYLE
@@ -123,18 +152,29 @@ object TranslationStatus {
             answers = answers,
             state = state,
             translation = current ?: if (state == State.GOOGLE) google else other ?: google,
-            reading = answers.filter { it.kind == LyricsTranslation.KIND_READING && sameTarget(it.target, target) }.maxByOrNull { it.at },
-            meaning = answers.filter { it.kind == LyricsTranslation.KIND_MEANING && sameTarget(it.target, target) }.maxByOrNull { it.at },
-            furigana = answers.filter { it.kind == LyricsTranslation.KIND_FURIGANA }.maxByOrNull { it.at },
+            reading = answers.filter {
+                it.kind == LyricsTranslation.KIND_READING && matchesEngine(it, provider, geminiModel) && sameTarget(it.target, target)
+            }.maxByOrNull { it.at },
+            meaning = answers.filter {
+                it.kind == LyricsTranslation.KIND_MEANING && matchesEngine(it, provider, geminiModel) && sameTarget(it.target, target)
+            }.maxByOrNull { it.at },
+            furigana = answers.filter {
+                it.kind == LyricsTranslation.KIND_FURIGANA && matchesEngine(it, provider, geminiModel)
+            }.maxByOrNull { it.at },
         )
     }
 
-    /** Each of [videoIds]' status, in the style in force now. */
-    suspend fun statusOf(context: Context, videoIds: List<String>): Map<String, SongStatus> {
+    /** Each of [videoIds]' status, in the style and provider/model in force. */
+    suspend fun statusOf(
+        context: Context,
+        videoIds: List<String>,
+        provider: com.music.bitchord.data.lyrics.AiProviderId = LyricsTranslation.activeProvider,
+        geminiModel: String = LyricsTranslation.geminiModel,
+    ): Map<String, SongStatus> {
         val stored = LyricsTranslation.storedFor(videoIds)
         val target = target(context)
         return videoIds.associateWith { id ->
-            val status = statusOf(id, stored[id].orEmpty(), target)
+            val status = statusOf(id, stored[id].orEmpty(), target, provider = provider, geminiModel = geminiModel)
             // Nothing stored and no lyrics to be had: not a song waiting for a translation.
             if (status.state == State.NONE && PlayedLyrics.isMissing(id)) {
                 SongStatus(id, status.answers, State.NO_LYRICS, null, null, null)

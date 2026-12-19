@@ -2,17 +2,21 @@ package com.music.bitchord.data.lyrics
 
 import com.music.bitchord.data.Http
 import java.io.IOException
+import java.io.InterruptedIOException
 import java.net.URI
 import java.net.URLEncoder
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -23,6 +27,7 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -47,16 +52,30 @@ import okhttp3.Response
  * - Uses [Http.transportClient] with `followRedirects(false)` and
  *   `followSslRedirects(false)` so an API key is never forwarded on redirects.
  * - Strict model allowlist ([ALLOWED_MODELS]) prevents URL path injection.
- * - API key material is redacted before recording diagnostics or details.
+ * - Production endpoint is fixed to HTTPS ([PRODUCTION_BASE_URL]); HTTP is
+ *   rejected unless an explicit loopback [testBaseUrlOverride] is injected.
+ * - API key material and raw response snippets are never recorded in diagnostics.
  */
 object GeminiClient {
-    const val GEMINI_FLASH = "gemini-2.5-flash"
+    /** Current default Gemini model (replaces deprecated `gemini-2.5-flash` from Dec 2026). */
+    const val GEMINI_35_FLASH_LITE = "gemini-3.5-flash-lite"
+
+    /** Lightweight 2.5 model (available for accounts with prior 2.5 access). */
     const val GEMINI_FLASH_LITE = "gemini-2.5-flash-lite"
 
-    /** Strict allowlist of fixed, validated Gemini model IDs. */
-    val ALLOWED_MODELS: Set<String> = linkedSetOf(GEMINI_FLASH, GEMINI_FLASH_LITE)
+    /** Legacy 2.5 Flash model id; [sanitizeModel] migrates saved values to [GEMINI_35_FLASH_LITE]. */
+    const val GEMINI_FLASH = "gemini-2.5-flash"
 
-    internal const val DEFAULT_BASE_URL = "https://generativelanguage.googleapis.com"
+    /** Default model selected for new and migrated configurations. */
+    const val DEFAULT_MODEL = GEMINI_35_FLASH_LITE
+
+    /** Strict allowlist of fixed, validated Gemini model IDs. */
+    val ALLOWED_MODELS: Set<String> = linkedSetOf(GEMINI_35_FLASH_LITE, GEMINI_FLASH_LITE)
+
+    /** Fixed production HTTPS endpoint; never mutated by tests. */
+    private const val PRODUCTION_BASE_URL = "https://generativelanguage.googleapis.com"
+    internal const val DEFAULT_BASE_URL = PRODUCTION_BASE_URL
+
     private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
     private val json = Json { ignoreUnknownKeys = true }
 
@@ -77,28 +96,51 @@ object GeminiClient {
     )
 
     private val BACKOFF_MS = longArrayOf(15_000L, 30_000L, 60_000L)
-    private const val MIN_RETRY_DELAY_MS = 1_000L
-    private const val MAX_RETRY_DELAY_MS = 300_000L
+    private const val MIN_RETRY_DELAY_SEC = 1L
+    private const val MAX_RETRY_DELAY_SEC = 300L
+    private const val MIN_RETRY_DELAY_MS = MIN_RETRY_DELAY_SEC * 1_000L
+    private const val MAX_RETRY_DELAY_MS = MAX_RETRY_DELAY_SEC * 1_000L
 
     private val RETRY_DURATION_REGEX = Regex("""(\d+(?:\.\d+)?)s""")
     private val MESSAGE_RETRY_REGEX = Regex("""retry\s+in\s+(\d+(?:\.\d+)?)s""", RegexOption.IGNORE_CASE)
+    private val SAFE_STATUS_REGEX = Regex("""[A-Za-z0-9_]{1,64}""")
+    private val SAFE_MODEL_VERSION_REGEX = Regex("""[A-Za-z0-9._-]{1,64}""")
+    private val DOMAIN_LABEL_REGEX = Regex("""^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$""")
+    private val TLD_ALPHA_REGEX = Regex("""^[a-z]{2,24}$""")
+    private val TLD_PUNYCODE_REGEX = Regex("""^xn--[a-z0-9-]{2,59}$""")
 
-    /** Overridable base URL for deterministic MockWebServer tests; production is strictly HTTPS. */
+    /**
+     * Test-only base URL injection point for deterministic MockWebServer tests.
+     * Production code leaves this null so [PRODUCTION_BASE_URL] (HTTPS) is always enforced.
+     */
     @Volatile
-    internal var baseUrl: String = DEFAULT_BASE_URL
+    internal var testBaseUrlOverride: String? = null
+
+    /** Test-only OkHttpClient injection point for deterministic timeout/disconnect tests. */
+    @Volatile
+    internal var testHttpClient: OkHttpClient? = null
+
+    /** Overall deadline shared across an initial call and any 400 retry. */
+    @Volatile
+    internal var totalCallTimeoutMs: Long = 90_000L
 
     /** Clock provider for deterministic cooldown tests. */
     @Volatile
     internal var clock: () -> Long = System::currentTimeMillis
+
+    private val keyGeneration = AtomicLong(0L)
+    private val modelGeneration = AtomicLong(0L)
 
     /** The Gemini API key from Google AI Studio. Stored in fail-closed EncryptedPrefs by the app. */
     @Volatile
     var apiKey: String = ""
         set(value) {
             field = value
+            keyGeneration.incrementAndGet()
             rejectedKey = null
             keyRejected.value = false
             consecutive429s = 0
+            cooldownUntil = 0L
         }
 
     /** True once Gemini refused the current key (401/403), independent of Claude's rejection state. */
@@ -125,8 +167,9 @@ object GeminiClient {
     var overDailyBudget: () -> Boolean = { false }
 
     /**
-     * Notified after every successful Gemini HTTP 2xx answer with token counts,
-     * grounding search count, and model id so the app can tally RPD + cost.
+     * Notified after every successful Gemini HTTP 2xx answer with non-cached input tokens,
+     * output tokens, thoughts tokens, cached tokens, grounding search count, and whether
+     * the request was made in free-tier mode.
      */
     @Volatile
     var usageSink: ((
@@ -136,6 +179,7 @@ object GeminiClient {
         thoughtsTokens: Long,
         cachedTokens: Long,
         searches: Int,
+        freeTier: Boolean,
     ) -> Unit)? = null
 
     /** Dedicated OkHttp client derived from [Http.transportClient] with redirects disabled. */
@@ -158,32 +202,66 @@ object GeminiClient {
             return key.isNotEmpty() && key != rejectedKey
         }
 
+    internal fun rejectKeyIfCurrent(key: String, generation: Long) {
+        if (keyGeneration.get() == generation && cleanKey() == key) {
+            rejectedKey = key
+            keyRejected.value = true
+        }
+    }
+
     internal fun rejectKey(key: String) {
-        rejectedKey = key
-        keyRejected.value = true
+        rejectKeyIfCurrent(key, keyGeneration.get())
     }
 
     fun clearKeyRejection() {
+        keyGeneration.incrementAndGet()
         rejectedKey = null
         keyRejected.value = false
+    }
+
+    /** Called when the selected Gemini model changes so stale 404 flags cannot pollute the new model. */
+    fun onModelChanged() {
+        modelGeneration.incrementAndGet()
+        modelGone.value = false
     }
 
     /** Resets cooldown and transient test state. */
     internal fun resetTransientState() {
         cooldownUntil = 0L
         consecutive429s = 0
+        modelGeneration.incrementAndGet()
         modelGone.value = false
     }
 
-    /** Returns [model] if it is in [ALLOWED_MODELS], otherwise falls back to [GEMINI_FLASH]. */
-    fun sanitizeModel(model: String?): String =
-        model?.trim()?.takeIf { it in ALLOWED_MODELS } ?: GEMINI_FLASH
+    /**
+     * Returns [model] if it is in [ALLOWED_MODELS].
+     * Legacy saved `gemini-2.5-flash` (auto-routed by Google since Dec 2026) and unknown values
+     * migrate safely to [GEMINI_35_FLASH_LITE].
+     */
+    fun sanitizeModel(model: String?): String {
+        val trimmed = model?.trim() ?: return DEFAULT_MODEL
+        if (trimmed == GEMINI_FLASH) return GEMINI_35_FLASH_LITE
+        return trimmed.takeIf { it in ALLOWED_MODELS } ?: DEFAULT_MODEL
+    }
 
-    /** Validates [model] against [ALLOWED_MODELS] and builds the generateContent endpoint URL without `?key=`. */
-    internal fun endpointUrl(model: String, base: String = baseUrl): String {
+    fun isGemini35Model(model: String): Boolean = model == GEMINI_35_FLASH_LITE
+
+    private fun isLoopbackHttp(url: String): Boolean {
+        if (!url.startsWith("http://", ignoreCase = true)) return false
+        val host = runCatching { URI(url).host }.getOrNull()?.lowercase(Locale.ROOT) ?: return false
+        return host == "localhost" || host == "127.0.0.1" || host == "::1" || host == "[::1]"
+    }
+
+    /**
+     * Validates [model] against [ALLOWED_MODELS] and builds the generateContent endpoint URL
+     * without `?key=`. Enforces HTTPS unconditionally on the production path and on any
+     * non-loopback base URL; HTTP is permitted only for an explicit loopback [testBaseUrlOverride].
+     */
+    internal fun endpointUrl(model: String, baseOverride: String? = testBaseUrlOverride): String {
         require(model in ALLOWED_MODELS) { "Unsupported Gemini model: $model" }
-        val normalizedBase = base.trimEnd('/')
-        if (normalizedBase == DEFAULT_BASE_URL) {
+        val normalizedBase = (baseOverride ?: PRODUCTION_BASE_URL).trimEnd('/')
+        val allowLoopbackTest = baseOverride != null && isLoopbackHttp(normalizedBase)
+        if (!allowLoopbackTest) {
             require(normalizedBase.startsWith("https://")) { "Gemini endpoint must use HTTPS" }
         }
         val encodedModel = URLEncoder.encode(model, "UTF-8")
@@ -211,12 +289,22 @@ object GeminiClient {
         else -> element
     }
 
+    /** Thinking budget for Gemini 2.5 models (`thinkingBudget`). */
     internal fun thinkingBudgetFor(purpose: String, model: String): Int = when (purpose) {
         ClaudeDiagnostics.PURPOSE_ORIGINAL_NAME,
         ClaudeDiagnostics.PURPOSE_SPOTIFY,
         -> 0
         ClaudeDiagnostics.PURPOSE_READING -> if (model == GEMINI_FLASH_LITE) 0 else 512
         else -> if (model == GEMINI_FLASH_LITE) 512 else 1_024
+    }
+
+    /** Thinking level for Gemini 3.5 models (`thinkingLevel`). */
+    internal fun thinkingLevelFor(purpose: String): String = when (purpose) {
+        ClaudeDiagnostics.PURPOSE_ORIGINAL_NAME,
+        ClaudeDiagnostics.PURPOSE_SPOTIFY,
+        ClaudeDiagnostics.PURPOSE_READING,
+        -> "MINIMAL"
+        else -> "LOW"
     }
 
     internal fun temperatureFor(purpose: String): Double = when (purpose) {
@@ -243,9 +331,14 @@ object GeminiClient {
         useGoogleSearch: Boolean,
         includeResponseSchema: Boolean,
     ): JsonObject {
-        val thinkingBudget = thinkingBudgetFor(purpose, model)
-        // Reserve output headroom on top of the thinking budget so JSON is not cut off.
-        val effectiveMaxTokens = (maxTokens + thinkingBudget).coerceAtLeast(maxTokens)
+        val is35 = isGemini35Model(model)
+        val thinkingHeadroom = if (is35) {
+            if (thinkingLevelFor(purpose) == "MINIMAL") 0 else 1_024
+        } else {
+            thinkingBudgetFor(purpose, model)
+        }
+        // Reserve output headroom on top of thinking so structured JSON is not cut off.
+        val effectiveMaxTokens = (maxTokens + thinkingHeadroom).coerceAtLeast(maxTokens)
         return buildJsonObject {
             putJsonObject("systemInstruction") {
                 putJsonArray("parts") {
@@ -279,7 +372,11 @@ object GeminiClient {
                 put("maxOutputTokens", effectiveMaxTokens)
                 put("temperature", temperatureFor(purpose))
                 putJsonObject("thinkingConfig") {
-                    put("thinkingBudget", thinkingBudget)
+                    if (is35) {
+                        put("thinkingLevel", thinkingLevelFor(purpose))
+                    } else {
+                        put("thinkingBudget", thinkingBudgetFor(purpose, model))
+                    }
                 }
                 if (includeResponseSchema && schema != null) {
                     put("responseMimeType", "application/json")
@@ -314,39 +411,71 @@ object GeminiClient {
         return withoutOpen.removeSuffix("```").trim()
     }
 
-    internal fun parseResponseMeta(response: String): AiResponseMeta = runCatching {
+    internal fun parseResponseMeta(response: String, model: String = DEFAULT_MODEL): AiResponseMeta = runCatching {
         val root = json.parseToJsonElement(response).jsonObject
+        val rawModelVersion = root["modelVersion"]?.jsonPrimitive?.contentOrNull?.trim()
+        val modelVersion = rawModelVersion?.takeIf { SAFE_MODEL_VERSION_REGEX.matches(it) }
         val promptBlockReason = root["promptFeedback"]?.jsonObject
-            ?.get("blockReason")?.jsonPrimitive?.contentOrNull
+            ?.get("blockReason")?.jsonPrimitive?.contentOrNull?.trim()
+            ?.takeIf { SAFE_STATUS_REGEX.matches(it) }
         val candidate = root["candidates"]?.jsonArray?.firstOrNull()?.jsonObject
-        val finishReason = candidate?.get("finishReason")?.jsonPrimitive?.contentOrNull
+        val finishReason = candidate?.get("finishReason")?.jsonPrimitive?.contentOrNull?.trim()
+            ?.takeIf { SAFE_STATUS_REGEX.matches(it) }
         val usage = root["usageMetadata"] as? JsonObject
         val grounding = candidate?.get("groundingMetadata") as? JsonObject
         val domains = parseGroundingDomains(grounding)
         val queryCount = (grounding?.get("webSearchQueries") as? JsonArray)?.size ?: 0
+        val effectiveModel = modelVersion ?: model
+        // Gemini 3.5 bills per search query ($14/1,000 queries); Gemini 2.5 bills per grounded prompt ($35/1,000 prompts).
         val searches = when {
-            queryCount > 0 -> queryCount
-            domains.isNotEmpty() -> 1
-            else -> null
+            queryCount <= 0 && domains.isEmpty() -> null
+            isGemini35Model(effectiveModel) -> if (queryCount > 0) queryCount else 1
+            else -> 1
+        }
+        val totalPromptTokens = usage?.get("promptTokenCount")?.jsonPrimitive?.longOrNull?.coerceAtLeast(0L)
+        val rawCachedTokens = usage?.get("cachedContentTokenCount")?.jsonPrimitive?.longOrNull?.coerceAtLeast(0L)
+        val validCached = if (totalPromptTokens != null && rawCachedTokens != null) {
+            rawCachedTokens.coerceIn(0L, totalPromptTokens)
+        } else {
+            rawCachedTokens
+        }
+        val nonCachedInput = if (totalPromptTokens != null) {
+            (totalPromptTokens - (validCached ?: 0L)).coerceAtLeast(0L)
+        } else {
+            null
         }
         AiResponseMeta(
             provider = AiProviderId.GEMINI,
+            modelVersion = modelVersion,
             stopReason = promptBlockReason ?: finishReason,
             refusalCategory = when {
                 promptBlockReason != null -> "prompt_blocked: $promptBlockReason"
                 finishReason in REFUSAL_FINISH_REASONS -> finishReason
                 else -> null
             },
-            inputTokens = usage?.get("promptTokenCount")?.jsonPrimitive?.longOrNull,
-            outputTokens = usage?.get("candidatesTokenCount")?.jsonPrimitive?.longOrNull,
-            thoughtsTokens = usage?.get("thoughtsTokenCount")?.jsonPrimitive?.longOrNull,
+            inputTokens = nonCachedInput,
+            outputTokens = usage?.get("candidatesTokenCount")?.jsonPrimitive?.longOrNull?.coerceAtLeast(0L),
+            thoughtsTokens = usage?.get("thoughtsTokenCount")?.jsonPrimitive?.longOrNull?.coerceAtLeast(0L),
             searches = searches,
-            cacheRead = usage?.get("cachedContentTokenCount")?.jsonPrimitive?.longOrNull,
+            cacheRead = validCached,
             groundingDomains = domains,
         )
     }.getOrElse { AiResponseMeta(provider = AiProviderId.GEMINI) }
 
-    /** Extracts clean, deduplicated source domains from `groundingMetadata.groundingChunks`. */
+    /** Strict domain host validator: accepts only syntactically valid public hostnames, never arbitrary sentences. */
+    internal fun isValidDomainHost(raw: String): Boolean {
+        val host = normalizeHost(raw)
+        if (host.length !in 4..253) return false
+        if (host.any { it.isWhitespace() || it.isISOControl() || it in "/?#:@" }) return false
+        if (host == "vertexaisearch.cloud.google.com" || host == "localhost") return false
+        val labels = host.split('.')
+        if (labels.size < 2) return false
+        if (labels.any { !DOMAIN_LABEL_REGEX.matches(it) }) return false
+        val tld = labels.last()
+        return TLD_ALPHA_REGEX.matches(tld) || TLD_PUNYCODE_REGEX.matches(tld)
+    }
+
+    /** Extracts strictly validated, deduplicated source hostnames from `groundingMetadata.groundingChunks`. */
     internal fun parseGroundingDomains(grounding: JsonObject?): List<String> {
         val chunks = grounding?.get("groundingChunks") as? JsonArray ?: return emptyList()
         val domains = LinkedHashSet<String>()
@@ -363,22 +492,52 @@ object GeminiClient {
     private fun extractDomain(title: String, uri: String): String? {
         // Gemini grounding often puts the real domain in `web.title` while `web.uri`
         // points to `vertexaisearch.cloud.google.com/grounding-api-redirect/...`.
-        if (title.isNotBlank() && '.' in title && !title.any { it.isWhitespace() }) {
-            return normalizeHost(title)
-        }
-        val uriHost = runCatching { URI(uri).host }.getOrNull()?.takeIf { it.isNotBlank() }
-        if (uriHost != null && !uriHost.equals("vertexaisearch.cloud.google.com", ignoreCase = true)) {
-            return normalizeHost(uriHost)
-        }
-        return title.takeIf { it.isNotBlank() && it.length <= 60 }
+        val titleHost = normalizeHost(title)
+        if (isValidDomainHost(titleHost)) return titleHost
+        val uriHost = runCatching { URI(uri).host }.getOrNull()?.let(::normalizeHost)
+        if (uriHost != null && isValidDomainHost(uriHost)) return uriHost
+        return null
     }
 
-    private fun normalizeHost(host: String): String =
+    internal fun normalizeHost(host: String): String =
         host.trim().lowercase(Locale.ROOT).removePrefix("www.").trimEnd('/')
 
     /**
+     * True only when HTTP 400 indicates a `google_search` + `responseSchema`/`responseMimeType`
+     * incompatibility, so unrelated 400 errors (e.g. bad key or invalid payload) are not retried.
+     */
+    internal fun isSearchSchemaConflict(code: Int, errorBody: String): Boolean {
+        if (code != 400) return false
+        val error = runCatching { json.parseToJsonElement(errorBody).jsonObject["error"]?.jsonObject }.getOrNull()
+        val status = error?.get("status")?.jsonPrimitive?.contentOrNull.orEmpty()
+        if (status.isNotEmpty() && !status.equals("INVALID_ARGUMENT", ignoreCase = true)) return false
+        val message = error?.get("message")?.jsonPrimitive?.contentOrNull.orEmpty().lowercase(Locale.ROOT)
+        if (message.isBlank()) return false
+        val mentionsSchema = listOf(
+            "responseschema",
+            "response_schema",
+            "responsemimetype",
+            "response_mime_type",
+            "controlled generation",
+            "structured output",
+            "json mode",
+            "schema",
+        ).any { it in message }
+        val mentionsSearchOrTool = listOf(
+            "tool",
+            "search",
+            "grounding",
+            "not supported",
+            "unsupported",
+            "incompatible",
+            "cannot be used",
+        ).any { it in message }
+        return mentionsSchema && mentionsSearchOrTool
+    }
+
+    /**
      * Computes cooldown duration after HTTP 429:
-     * 1. `Retry-After` header (seconds or HTTP-date)
+     * 1. `Retry-After` header (strictly unsigned integer seconds or future HTTP-date)
      * 2. JSON `error.details[].retryDelay` (e.g. `"12s"`) or `error.message` retry hint
      * 3. Exponential backoff (15s -> 30s -> 60s)
      */
@@ -389,8 +548,10 @@ object GeminiClient {
         nowMs: Long = clock(),
     ): Long {
         retryAfterHeader?.trim()?.takeIf { it.isNotEmpty() }?.let { header ->
-            header.toLongOrNull()?.let { seconds ->
-                return (seconds * 1_000L).coerceIn(MIN_RETRY_DELAY_MS, MAX_RETRY_DELAY_MS)
+            // RFC 9110 delay-seconds = 1*DIGIT: reject negative or leading-sign headers ("-1", "+5").
+            if (header.all { it in '0'..'9' }) {
+                val seconds = header.toLongOrNull() ?: MAX_RETRY_DELAY_SEC
+                return seconds.coerceIn(MIN_RETRY_DELAY_SEC, MAX_RETRY_DELAY_SEC) * 1_000L
             }
             runCatching {
                 val target = ZonedDateTime.parse(header, DateTimeFormatter.RFC_1123_DATE_TIME).toInstant().toEpochMilli()
@@ -407,37 +568,48 @@ object GeminiClient {
 
     private fun parseJsonRetryDelayMs(errorBody: String): Long? = runCatching {
         val error = json.parseToJsonElement(errorBody).jsonObject["error"]?.jsonObject ?: return@runCatching null
+        fun safeSecondsToMs(seconds: Double): Long? {
+            if (!seconds.isFinite() || seconds <= 0.0) return null
+            val clamped = seconds.coerceAtMost(MAX_RETRY_DELAY_SEC.toDouble())
+            return (clamped * 1_000.0).toLong().coerceIn(MIN_RETRY_DELAY_MS, MAX_RETRY_DELAY_MS)
+        }
         val details = error["details"] as? JsonArray
         details?.forEach { item ->
             val raw = (item as? JsonObject)?.get("retryDelay")?.jsonPrimitive?.contentOrNull ?: return@forEach
             val seconds = RETRY_DURATION_REGEX.matchEntire(raw.trim())?.groupValues?.get(1)?.toDoubleOrNull()
-            if (seconds != null && seconds > 0.0) return@runCatching (seconds * 1_000.0).toLong()
+            if (seconds != null) safeSecondsToMs(seconds)?.let { return@runCatching it }
         }
         val message = error["message"]?.jsonPrimitive?.contentOrNull.orEmpty()
-        MESSAGE_RETRY_REGEX.find(message)?.groupValues?.get(1)?.toDoubleOrNull()?.takeIf { it > 0.0 }?.let {
-            return@runCatching (it * 1_000.0).toLong()
+        MESSAGE_RETRY_REGEX.find(message)?.groupValues?.get(1)?.toDoubleOrNull()?.let {
+            safeSecondsToMs(it)?.let { ms -> return@runCatching ms }
         }
         null
     }.getOrNull()
 
+    /**
+     * Returns only allowlisted status/code classification and length for diagnostics;
+     * never returns raw response body text or verbatim error messages that could
+     * reflect API keys or lyrics.
+     */
     internal fun apiErrorMessage(response: String, keyToRedact: String = ""): String {
-        val raw = runCatching {
+        val parsed = runCatching {
             val error = json.parseToJsonElement(response).jsonObject["error"]?.jsonObject
-            listOfNotNull(
-                error?.get("status")?.jsonPrimitive?.contentOrNull,
-                error?.get("message")?.jsonPrimitive?.contentOrNull,
-            ).joinToString(": ").ifBlank { null }
-        }.getOrNull() ?: response.take(200)
-        return redactKey(raw, keyToRedact)
+            val status = error?.get("status")?.jsonPrimitive?.contentOrNull?.trim()
+                ?.takeIf { SAFE_STATUS_REGEX.matches(it) }
+            val code = error?.get("code")?.jsonPrimitive?.intOrNull
+            when {
+                status != null && code != null -> "$status ($code)"
+                status != null -> status
+                code != null -> "error_code=$code"
+                else -> null
+            }
+        }.getOrNull()
+        val safe = parsed ?: "non-JSON error body (${response.length} chars)"
+        return redactKey(safe, keyToRedact)
     }
 
-    internal fun redactKey(text: String, key: String): String {
-        var clean = text
-        if (key.isNotEmpty()) clean = clean.replace(key, "[REDACTED]")
-        val active = cleanKey()
-        if (active.isNotEmpty()) clean = clean.replace(active, "[REDACTED]")
-        return clean
-    }
+    internal fun redactKey(text: String, key: String): String =
+        ClaudeDiagnostics.sanitizeDetail(text, key).orEmpty()
 
     internal fun isModelGone(code: Int, text: String): Boolean =
         code == 404 && text.contains("model", ignoreCase = true)
@@ -452,10 +624,15 @@ object GeminiClient {
             }
 
             override fun onResponse(call: Call, response: Response) {
-                response.use {
-                    val body = it.body.string()
-                    val retryAfter = it.header("Retry-After")
-                    if (continuation.isActive) continuation.resume(HttpResult(it.code, body, retryAfter))
+                try {
+                    val result = response.use {
+                        val body = it.body.string()
+                        val retryAfter = it.header("Retry-After")
+                        HttpResult(it.code, body, retryAfter)
+                    }
+                    if (continuation.isActive) continuation.resume(result)
+                } catch (error: Throwable) {
+                    if (continuation.isActive) continuation.resumeWithException(error)
                 }
             }
         })
@@ -464,7 +641,7 @@ object GeminiClient {
     internal suspend fun <T : Any> ask(
         purpose: String,
         system: String,
-        model: String = GEMINI_FLASH,
+        model: String = DEFAULT_MODEL,
         input: String,
         schema: JsonObject,
         maxTokens: Int = 16_000,
@@ -473,6 +650,9 @@ object GeminiClient {
         parse: (String, AiResponseMeta) -> LyricsTranslation.Parsed<T>,
     ): AiCallResult<T> {
         val key = cleanKey()
+        val reqKeyGen = keyGeneration.get()
+        val reqModelGen = modelGeneration.get()
+        val freeTierAtStart = LyricsTranslation.geminiFreeTier
         val safeModel = sanitizeModel(model)
         val started = System.nanoTime()
         var lastMeta: AiResponseMeta? = null
@@ -496,6 +676,7 @@ object GeminiClient {
                     purpose = purpose,
                     model = safeModel,
                     provider = AiProviderId.GEMINI.wireName,
+                    responseModel = lastMeta?.modelVersion,
                     failure = failure?.name,
                     httpCode = httpCode,
                     stopReason = stopReason,
@@ -506,7 +687,7 @@ object GeminiClient {
                     outputTokens = outputTokens,
                     searches = searches,
                     cacheRead = lastMeta?.cacheRead,
-                    detail = detail?.let { redactKey(it, key) },
+                    detail = detail?.let { ClaudeDiagnostics.sanitizeDetail(it, key) },
                 ),
             )
             return AiCallResult(value, failure, AiProviderId.GEMINI, groundingDomains)
@@ -516,10 +697,10 @@ object GeminiClient {
         if (key == rejectedKey) {
             return done(ClaudeFailure.KEY_REJECTED, detail = "not sent: Gemini key was refused earlier", sent = false)
         }
-        if (overBudget()) {
+        if (!freeTierAtStart && overBudget()) {
             return done(ClaudeFailure.BUDGET, detail = "not sent: monthly limit reached", sent = false)
         }
-        if (overDailyBudget()) {
+        if (!freeTierAtStart && overDailyBudget()) {
             return done(ClaudeFailure.DAILY_BUDGET, detail = "not sent: daily limit reached", sent = false)
         }
         val now = clock()
@@ -529,8 +710,12 @@ object GeminiClient {
         }
 
         val url = endpointUrl(safeModel)
+        val deadlineNs = started + TimeUnit.MILLISECONDS.toNanos(totalCallTimeoutMs.coerceAtLeast(1L))
+        val activeClient = testHttpClient ?: httpClient
 
-        suspend fun execute(includeSchema: Boolean, systemText: String): Pair<HttpResult?, ClaudeFailure?> {
+        suspend fun execute(includeSchema: Boolean, systemText: String): Triple<HttpResult?, ClaudeFailure?, String?> {
+            val remainingMs = TimeUnit.NANOSECONDS.toMillis(deadlineNs - System.nanoTime())
+            if (remainingMs <= 0L) return Triple(null, ClaudeFailure.TIMEOUT, "timeout: call budget exhausted")
             val requestBody = buildRequestBody(
                 purpose = purpose,
                 model = safeModel,
@@ -548,27 +733,34 @@ object GeminiClient {
                 .post(requestBody.toRequestBody(JSON_MEDIA))
                 .build()
             return try {
-                httpClient.newCall(request).awaitHttpResult() to null
+                val res = withTimeout(remainingMs) {
+                    activeClient.newCall(request).awaitHttpResult()
+                }
+                Triple(res, null, null)
+            } catch (_: TimeoutCancellationException) {
+                Triple(null, ClaudeFailure.TIMEOUT, "transport error: TimeoutCancellationException")
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: IOException) {
-                val failure = if (error is java.io.InterruptedIOException) ClaudeFailure.TIMEOUT else ClaudeFailure.NETWORK
-                null to failure
+                val failure = if (error is InterruptedIOException) ClaudeFailure.TIMEOUT else ClaudeFailure.NETWORK
+                Triple(null, failure, "transport error: ${error::class.java.simpleName}")
+            } catch (error: Throwable) {
+                Triple(null, ClaudeFailure.ERROR, "transport error: ${error::class.java.simpleName}")
             }
         }
 
-        var (http, ioFailure) = execute(includeSchema = true, systemText = system)
+        var (http, ioFailure, ioDetail) = execute(includeSchema = true, systemText = system)
         if (ioFailure != null || http == null) {
-            return done(ioFailure ?: ClaudeFailure.NETWORK, detail = "Gemini request transport error")
+            return done(ioFailure ?: ClaudeFailure.NETWORK, detail = ioDetail ?: "Gemini request transport error")
         }
 
-        // If google_search + responseSchema returns 400 INVALID_ARGUMENT, retry once
-        // without responseSchema and instruct the model to return raw JSON only.
-        if (useGoogleSearch && http.code == 400) {
+        // Retry once without responseSchema ONLY when 400 indicates a search+schema conflict,
+        // sharing the remaining overall call timeout budget.
+        if (useGoogleSearch && isSearchSchemaConflict(http.code, http.body)) {
             val retrySystem = system + "\n\nRespond ONLY with a valid JSON object matching the required fields. Do not add markdown commentary outside the JSON."
-            val (retryHttp, retryIoFailure) = execute(includeSchema = false, systemText = retrySystem)
+            val (retryHttp, retryIoFailure, retryIoDetail) = execute(includeSchema = false, systemText = retrySystem)
             if (retryIoFailure != null || retryHttp == null) {
-                return done(retryIoFailure ?: ClaudeFailure.NETWORK, detail = "Gemini search retry transport error")
+                return done(retryIoFailure ?: ClaudeFailure.NETWORK, detail = retryIoDetail ?: "Gemini search retry transport error")
             }
             http = retryHttp
         }
@@ -577,15 +769,16 @@ object GeminiClient {
         val text = http.body
 
         if (code in 200..299) {
-            consecutive429s = 0
-            val meta = parseResponseMeta(text)
+            if (keyGeneration.get() == reqKeyGen) consecutive429s = 0
+            val meta = parseResponseMeta(text, safeModel)
             lastMeta = meta
             val inTok = meta.inputTokens ?: 0L
             val outTok = meta.outputTokens ?: 0L
             val thoughtTok = meta.thoughtsTokens ?: 0L
             val cachedTok = meta.cacheRead ?: 0L
             val searches = meta.searches ?: 0
-            usageSink?.invoke(safeModel, inTok, outTok, thoughtTok, cachedTok, searches)
+            val billedModel = meta.modelVersion?.takeIf { it in ALLOWED_MODELS } ?: safeModel
+            usageSink?.invoke(billedModel, inTok, outTok, thoughtTok, cachedTok, searches, freeTierAtStart)
 
             if (meta.refusalCategory != null) {
                 return done(
@@ -623,7 +816,7 @@ object GeminiClient {
             val parsed = try {
                 parse(answer, meta)
             } catch (error: Exception) {
-                LyricsTranslation.Parsed<T>(null, ClaudeFailure.BAD_ANSWER, detail = redactKey(error.toString(), key))
+                LyricsTranslation.Parsed<T>(null, ClaudeFailure.BAD_ANSWER, detail = "parse error: ${error::class.java.simpleName}")
             }
             val failure = parsed.failure ?: if (parsed.value == null) ClaudeFailure.BAD_ANSWER else null
             return done(
@@ -643,22 +836,28 @@ object GeminiClient {
         val failure = when {
             code in 300..399 -> ClaudeFailure.NETWORK
             code == 401 || code == 403 -> {
-                rejectKey(key)
+                rejectKeyIfCurrent(key, reqKeyGen)
                 ClaudeFailure.KEY_REJECTED
             }
             code == 429 -> {
-                consecutive429s = (consecutive429s + 1).coerceAtMost(10)
-                val delayMs = parseRetryDelayMs(http.retryAfter, text, consecutive429s, now)
-                cooldownUntil = clock() + delayMs
+                if (keyGeneration.get() == reqKeyGen) {
+                    consecutive429s = (consecutive429s + 1).coerceAtMost(10)
+                    val delayMs = parseRetryDelayMs(http.retryAfter, text, consecutive429s, clock())
+                    cooldownUntil = clock() + delayMs
+                }
                 ClaudeFailure.RATE_LIMIT
             }
             code == 503 -> {
-                cooldownUntil = clock() + BACKOFF_MS[0]
+                if (keyGeneration.get() == reqKeyGen) {
+                    cooldownUntil = clock() + BACKOFF_MS[0]
+                }
                 ClaudeFailure.OVERLOADED
             }
             code >= 500 -> ClaudeFailure.SERVER_ERROR
             isModelGone(code, text) -> {
-                modelGone.value = true
+                if (modelGeneration.get() == reqModelGen && sanitizeModel(LyricsTranslation.geminiModel) == safeModel) {
+                    modelGone.value = true
+                }
                 ClaudeFailure.MODEL_GONE
             }
             code in 400..499 -> ClaudeFailure.BAD_REQUEST

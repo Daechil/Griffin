@@ -158,19 +158,28 @@ fun AiProviderSelectorRow(title: String) {
     )
 }
 
-/** Gemini free-tier switch: ON shows $0 + today's requests, OFF shows paid USD estimate + today's requests. */
+/** Gemini free-tier switch: ON shows $0 + PT-day requests, OFF shows paid-only USD estimate + PT-day requests. */
 @androidx.compose.runtime.Composable
 fun GeminiFreeTierRow(title: String) {
     val freeTier by com.music.bitchord.data.settings.AppSettings.geminiFreeTier.collectAsStateWithLifecycle()
     val todayReqs by com.music.bitchord.data.settings.AppSettings.geminiTodayRequests.collectAsStateWithLifecycle()
-    val usage by com.music.bitchord.data.settings.AppSettings.geminiUsage.collectAsStateWithLifecycle()
-    val countToday = if (todayReqs.day == java.time.LocalDate.now().toString()) todayReqs.count else 0
+    val paidUsage by com.music.bitchord.data.settings.AppSettings.geminiPaidUsage.collectAsStateWithLifecycle()
+    var quotaDayTick by androidx.compose.runtime.remember { androidx.compose.runtime.mutableIntStateOf(0) }
+    androidx.compose.runtime.LaunchedEffect(Unit) {
+        while (true) {
+            kotlinx.coroutines.delay(com.music.bitchord.data.settings.AppSettings.millisUntilNextGeminiQuotaReset())
+            quotaDayTick++
+        }
+    }
+    val countToday = androidx.compose.runtime.remember(todayReqs, quotaDayTick) {
+        com.music.bitchord.data.settings.AppSettings.geminiRequestsToday()
+    }
     val format = koFormat()
     val subtitle = if (freeTier) {
         androidx.compose.ui.res.stringResource(com.music.bitchord.R.string.gemini_free_tier_subtitle_on, countToday)
     } else {
-        // Trigger recomposition when usage changes.
-        val usd = androidx.compose.runtime.remember(usage, freeTier) {
+        // Trigger recomposition when paid usage changes.
+        val usd = androidx.compose.runtime.remember(paidUsage, freeTier) {
             com.music.bitchord.data.settings.AppSettings.geminiEstimatedUsdThisMonth()
         }
         androidx.compose.ui.res.stringResource(
@@ -190,6 +199,44 @@ fun GeminiFreeTierRow(title: String) {
             )
         },
         onClick = { com.music.bitchord.data.settings.AppSettings.setGeminiFreeTier(!freeTier) },
+    )
+}
+
+/** Gemini monthly usage row in Settings, refreshed at Pacific Time midnight and on paid usage updates. */
+@androidx.compose.runtime.Composable
+fun GeminiUsageSettingsRow(title: String, onClick: () -> Unit) {
+    val freeTier by com.music.bitchord.data.settings.AppSettings.geminiFreeTier.collectAsStateWithLifecycle()
+    val todayReqs by com.music.bitchord.data.settings.AppSettings.geminiTodayRequests.collectAsStateWithLifecycle()
+    val paidUsage by com.music.bitchord.data.settings.AppSettings.geminiPaidUsage.collectAsStateWithLifecycle()
+    var quotaDayTick by androidx.compose.runtime.remember { androidx.compose.runtime.mutableIntStateOf(0) }
+    androidx.compose.runtime.LaunchedEffect(Unit) {
+        while (true) {
+            kotlinx.coroutines.delay(com.music.bitchord.data.settings.AppSettings.millisUntilNextGeminiQuotaReset())
+            quotaDayTick++
+        }
+    }
+    val todayCount = androidx.compose.runtime.remember(todayReqs, quotaDayTick) {
+        com.music.bitchord.data.settings.AppSettings.geminiRequestsToday()
+    }
+    val geminiUsd = androidx.compose.runtime.remember(paidUsage, freeTier) {
+        com.music.bitchord.data.settings.AppSettings.geminiEstimatedUsdThisMonth()
+    }
+    com.music.bitchord.ui.screens.SettingsRow(
+        icon = com.music.bitchord.ui.icons.SfIcons.BarChart,
+        title = title,
+        subtitle = if (freeTier) {
+            androidx.compose.ui.res.stringResource(com.music.bitchord.R.string.gemini_usage_free_subtitle, todayCount)
+        } else {
+            androidx.compose.ui.res.stringResource(
+                com.music.bitchord.R.string.gemini_usage_paid_subtitle,
+                com.music.bitchord.ui.screens.compactTokens(paidUsage.inputTokens),
+                com.music.bitchord.ui.screens.compactTokens(paidUsage.outputTokens),
+                koFormat().money(geminiUsd),
+                todayCount,
+            )
+        },
+        trailing = { com.music.bitchord.ui.screens.Chevron() },
+        onClick = onClick,
     )
 }
 

@@ -32,23 +32,27 @@ internal object ClaudeKeyCheck {
     }
 
     /** Trims surrounding whitespace and common zero-width paste artifacts without silently dropping non-ASCII typos. */
-    private fun normalizePasted(key: String): String =
+    fun cleanPasted(key: String): String =
         key.trim().filterNot { it in PASTE_NOISE }
 
     /** "sk-ant-" and printable ASCII, 30..512 chars. */
     fun looksLikeClaudeKey(key: String): Boolean {
-        val cleaned = normalizePasted(key)
+        val cleaned = cleanPasted(key)
         return cleaned.startsWith("sk-ant-") &&
             cleaned.length in 30..512 &&
             cleaned.all { it in '!'..'~' }
     }
 
-    /** "AIza" prefix, printable ASCII only, 30..128 chars. */
+    /**
+     * Accepts both legacy standard Google API keys (`AIza...`, 30..128 chars) and
+     * Google AI Studio auth keys issued since 2026-05-28 (`AQ....`, 30..512 chars),
+     * printable ASCII only.
+     */
     fun looksLikeGeminiKey(key: String): Boolean {
-        val cleaned = normalizePasted(key)
-        return cleaned.startsWith("AIza") &&
-            cleaned.length in 30..128 &&
-            cleaned.all { it in '!'..'~' }
+        val cleaned = cleanPasted(key)
+        if (!cleaned.all { it in '!'..'~' }) return false
+        return (cleaned.startsWith("AIza") && cleaned.length in 30..128) ||
+            (cleaned.startsWith("AQ.") && cleaned.length in 30..512)
     }
 
     /** Validates [key] for [provider] and detects cross-provider key paste mistakes. */
@@ -117,6 +121,14 @@ internal object ClaudeKeyCheck {
 
     fun forgetGemini(context: Context) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().remove(GEMINI_TOLD).apply()
+    }
+
+    fun forgetModelGone(context: Context) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().remove(MODEL_TOLD).apply()
+    }
+
+    fun forgetGeminiModelGone(context: Context) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().remove(GEMINI_MODEL_TOLD).apply()
     }
 }
 

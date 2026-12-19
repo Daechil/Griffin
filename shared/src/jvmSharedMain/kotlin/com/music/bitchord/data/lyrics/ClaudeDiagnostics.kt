@@ -83,6 +83,8 @@ object ClaudeDiagnostics {
         val model: String,
         /** Provider wire name ("claude" or "gemini"); defaults to "claude" for legacy entries. */
         val provider: String = AiProviderId.CLAUDE.wireName,
+        /** Actual serving model version returned by the API when different/available (e.g. Gemini modelVersion). */
+        val responseModel: String? = null,
         /** A [ClaudeFailure] name, or null when the answer was used. */
         val failure: String? = null,
         val httpCode: Int? = null,
@@ -109,6 +111,55 @@ object ClaudeDiagnostics {
     private const val MAX_ENTRIES = 50
     private const val FILE_NAME = "claude_diagnostics_v1.json"
     private const val MAX_DETAIL_CHARS = 300
+    private val KEY_TOKEN_REGEX = Regex("""(?:sk-ant-|AIza|AQ\.)[A-Za-z0-9._-]{4,}""")
+
+    /**
+     * Masks API keys and key-shaped fragments BEFORE truncating or normalizing
+     * whitespace so a key sitting across the truncation boundary can never survive.
+     */
+    fun sanitizeDetail(detail: String?, vararg extraSecrets: String): String? {
+        if (detail == null) return null
+        var clean: String = detail
+        val secrets = buildList {
+            extraSecrets.forEach { raw -> raw.filter { it in '!'..'~' }.takeIf { it.isNotEmpty() }?.let(::add) }
+            LyricsTranslation.claudeApiKey.filter { it in '!'..'~' }.takeIf { it.isNotEmpty() }?.let(::add)
+            GeminiClient.cleanKey().takeIf { it.isNotEmpty() }?.let(::add)
+        }
+        secrets.forEach { secret ->
+            clean = clean.replace(secret, "[REDACTED]")
+        }
+        clean = KEY_TOKEN_REGEX.replace(clean, "[REDACTED]")
+        return clean.replace('\r', ' ').replace('\n', ' ').take(MAX_DETAIL_CHARS)
+    }
+
+    /** Formats [entries] for clipboard copy, sanitizing legacy on-disk details too. */
+    fun formatCopyText(versionName: String, entries: List<Entry>): String {
+        val raw = java.text.SimpleDateFormat("MM-dd HH:mm:ss", java.util.Locale.US)
+        val header = "Griffin $versionName · AI log (${entries.size})"
+        val copyLines = entries.map { entry ->
+            buildString {
+                append(raw.format(java.util.Date(entry.at)))
+                    .append(" · [").append(entry.provider).append("] · ")
+                    .append(entry.purpose).append(" · ").append(entry.model)
+                entry.responseModel?.takeIf { it.isNotBlank() && it != entry.model }?.let {
+                    append(" -> ").append(it)
+                }
+                append('\n').append(entry.failure ?: "ok")
+                if (entry.linesAsked != null) append(" · ").append(entry.linesGot?.toString() ?: "-").append('/').append(entry.linesAsked)
+                if (entry.elapsedMs > 0) append(" · ").append(String.format(java.util.Locale.US, "%.1fs", entry.elapsedMs / 1000.0))
+                entry.httpCode?.let { append(" · HTTP ").append(it) }
+                entry.stopReason?.let { append(" · ").append(it) }
+                if (entry.inputTokens != null || entry.outputTokens != null) {
+                    append(" · in ").append(entry.inputTokens ?: 0).append("/out ").append(entry.outputTokens ?: 0)
+                }
+                entry.searches?.takeIf { it > 0 }?.let { append(" · searches ").append(it) }
+                entry.cacheRead?.takeIf { it > 0 }?.let { append(" · cache read ").append(it) }
+                entry.cacheWrite?.takeIf { it > 0 }?.let { append(" · cache write ").append(it) }
+                sanitizeDetail(entry.detail)?.let { append('\n').append("  ").append(it) }
+            }
+        }
+        return (listOf(header) + copyLines).joinToString("\n\n")
+    }
 
     private val json = Json { ignoreUnknownKeys = true }
     private val serializer = ListSerializer(Entry.serializer())
@@ -128,7 +179,7 @@ object ClaudeDiagnostics {
     }
 
     suspend fun record(entry: Entry) {
-        val trimmed = entry.copy(detail = entry.detail?.replace('\n', ' ')?.take(MAX_DETAIL_CHARS))
+        val trimmed = entry.copy(detail = sanitizeDetail(entry.detail))
         mutex.withLock {
             ensureLoaded()
             val next = (listOf(trimmed) + _entries.value).take(MAX_ENTRIES)
