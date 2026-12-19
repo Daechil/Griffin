@@ -158,6 +158,17 @@ class BitChordApplication : Application(), SingletonImageLoader.Factory, Configu
             com.music.bitchord.data.sources.LosslessAutoVerify.install(
                 CoroutineScope(Dispatchers.Main),
                 needsPerson = { com.music.bitchord.data.sources.LosslessReminderAlarms.notifyNeedsVerify(this, it) },
+                onVerifyingChanged = { provider, active ->
+                    if (active) {
+                        com.music.bitchord.data.sources.LosslessReminderAlarms.showVerifying(
+                            context = this,
+                            provider = provider,
+                            stage = com.music.bitchord.data.sources.LosslessVerifyStage.VERIFYING,
+                        )
+                    } else {
+                        com.music.bitchord.data.sources.LosslessReminderAlarms.cancelVerifying(this, provider)
+                    }
+                },
             )
             // Renews a session before it ends even with the app closed; a failure is a notification.
             com.music.bitchord.data.sources.LosslessReminderAlarms.install(this, CoroutineScope(Dispatchers.Main))

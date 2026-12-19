@@ -28,6 +28,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -46,6 +47,9 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.music.bitchord.R
+import com.music.bitchord.data.sources.LosslessAutoVerify
+import com.music.bitchord.data.sources.LosslessReminderAlarms
+import com.music.bitchord.data.sources.LosslessVerifyStage
 import com.music.bitchord.data.sources.lossless.LosslessProvider
 import com.music.bitchord.data.sources.lossless.ZarzSession
 import kotlinx.coroutines.CancellationException
@@ -65,10 +69,14 @@ internal fun CoroutineScope.exchangeGrant(context: Context, provider: LosslessPr
     launch {
         runCatching { provider.session.completeGrant(grant) }
             .onSuccess {
+                LosslessAutoVerify.clearProgress(provider)
+                LosslessReminderAlarms.cancelVerifying(context, provider)
                 Toast.makeText(context, context.getString(R.string.lossless_verified_toast, provider.label), Toast.LENGTH_SHORT).show()
                 onDone()
             }
             .onFailure {
+                LosslessAutoVerify.clearProgress(provider)
+                LosslessReminderAlarms.cancelVerifying(context, provider)
                 if (it is CancellationException) throw it // closed meanwhile: nothing to say
                 toastVerifyFailed(context, provider, it.message)
                 onDone()
@@ -158,6 +166,25 @@ fun LosslessVerifyDialog(
     var url by remember { mutableStateOf<String?>(null) }
     var finishing by remember { mutableStateOf(false) }
     var loadError by remember { mutableStateOf<String?>(null) }
+    val finishDialog = {
+        LosslessReminderAlarms.cancelVerifying(context, provider)
+        onDone()
+    }
+
+    LaunchedEffect(provider, finishing) {
+        if (finishing) {
+            LosslessReminderAlarms.showVerifying(
+                context = context,
+                provider = provider,
+                stage = LosslessVerifyStage.EXCHANGING,
+            )
+        } else {
+            LosslessReminderAlarms.cancelVerifying(context, provider)
+        }
+    }
+    DisposableEffect(provider) {
+        onDispose { LosslessReminderAlarms.cancelVerifying(context, provider) }
+    }
 
     LaunchedEffect(provider, attempt) {
         if (attempt == 0 && !initialUrl.isNullOrBlank()) {
@@ -165,15 +192,16 @@ fun LosslessVerifyDialog(
             return@LaunchedEffect
         }
         runCatching { provider.session.verificationUrl() }
-            .onSuccess { if (it.isEmpty()) onDone() else url = it }
+            .onSuccess { if (it.isEmpty()) finishDialog() else url = it }
             .onFailure {
                 if (it is CancellationException) throw it
+                LosslessReminderAlarms.cancelVerifying(context, provider)
                 toastVerifyFailed(context, provider, it.message)
-                onDone()
+                finishDialog()
             }
     }
 
-    Dialog(onDismissRequest = onDone, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    Dialog(onDismissRequest = finishDialog, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
             Column(Modifier.fillMaxSize().systemBarsPadding()) {
                 Box(Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
@@ -182,7 +210,7 @@ fun LosslessVerifyDialog(
                         style = MaterialTheme.typography.titleMedium,
                         modifier = Modifier.align(Alignment.CenterStart).padding(start = 8.dp),
                     )
-                    TextButton(onClick = onDone, modifier = Modifier.align(Alignment.CenterEnd)) { Text(stringResource(R.string.cancel)) }
+                    TextButton(onClick = finishDialog, modifier = Modifier.align(Alignment.CenterEnd)) { Text(stringResource(R.string.cancel)) }
                 }
                 val current = url
                 when {
@@ -210,7 +238,23 @@ fun LosslessVerifyDialog(
                         }
                     }
                     current == null || finishing -> {
-                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+                        Column(
+                            modifier = Modifier.fillMaxSize().padding(horizontal = 24.dp),
+                            verticalArrangement = Arrangement.Center,
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            CircularProgressIndicator()
+                            Spacer(Modifier.height(16.dp))
+                            Text(
+                                text = stringResource(
+                                    if (finishing) R.string.lossless_verifying_exchanging else R.string.lossless_verify_preparing,
+                                    provider.label,
+                                ),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center,
+                            )
+                        }
                     }
                     else -> {
                         key(attempt, current) {
@@ -229,7 +273,7 @@ fun LosslessVerifyDialog(
                                         },
                                     ) { grant ->
                                         finishing = true
-                                        scope.exchangeGrant(context, provider, grant, onDone)
+                                        scope.exchangeGrant(context, provider, grant, finishDialog)
                                     }
                                 },
                                 onRelease = { it.destroy() },

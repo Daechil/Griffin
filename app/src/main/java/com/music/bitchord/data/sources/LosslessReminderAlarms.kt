@@ -19,8 +19,12 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Android's half of [LosslessReminders]: an alarm at each lead renews the session in the background, which needs
@@ -29,6 +33,8 @@ import kotlinx.coroutines.withTimeoutOrNull
  */
 object LosslessReminderAlarms {
     private const val CHANNEL_ID = "lossless_sessions"
+    internal const val CHANNEL_PROGRESS_ID = "lossless_verify_progress"
+    private const val PROGRESS_NOTIFICATION_ID_BASE = 200_000
     internal const val EXTRA_PROVIDER = "lossless_provider"
     internal const val EXTRA_MINUTES = "lossless_minutes"
 
@@ -120,6 +126,70 @@ object LosslessReminderAlarms {
         runCatching { NotificationManagerCompat.from(context).notify(provider.id.hashCode(), notification) }
     }
 
+    internal fun verifyProgressNotificationId(providerId: String): Int {
+        val candidate = PROGRESS_NOTIFICATION_ID_BASE + (providerId.hashCode() and 0x0FFF)
+        return if (candidate == providerId.hashCode()) candidate + 1 else candidate
+    }
+
+    /** Quiet ongoing progress notification while [provider] is verifying or renewing. */
+    internal fun showVerifying(
+        context: Context,
+        provider: LosslessProvider,
+        stage: LosslessVerifyStage = LosslessVerifyStage.VERIFYING,
+        queueIndex: Int = 1,
+        queueTotal: Int = 1,
+    ) {
+        val manager = context.getSystemService(NotificationManager::class.java)
+        val channel = NotificationChannel(
+            CHANNEL_PROGRESS_ID,
+            context.getString(R.string.lossless_verify_progress_channel),
+            NotificationManager.IMPORTANCE_LOW,
+        ).apply {
+            setShowBadge(false)
+        }
+        manager.createNotificationChannel(channel)
+        // Deliberately omit EXTRA_PROVIDER so tapping the progress notification only brings the app to front
+        // without re-triggering LosslessRenewLink.consume.
+        val open = PendingIntent.getActivity(
+            context,
+            verifyProgressNotificationId(provider.id),
+            Intent(context, MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val title = when (stage) {
+            LosslessVerifyStage.VERIFYING -> if (queueTotal > 1) {
+                context.getString(R.string.lossless_verifying_progress_multi, provider.label, queueIndex, queueTotal)
+            } else {
+                context.getString(R.string.lossless_verifying_progress, provider.label)
+            }
+            LosslessVerifyStage.EXCHANGING -> context.getString(R.string.lossless_verifying_exchanging, provider.label)
+            LosslessVerifyStage.RENEWING -> context.getString(R.string.lossless_verifying_renewing, provider.label)
+        }
+        val body = when (stage) {
+            LosslessVerifyStage.VERIFYING -> context.getString(R.string.lossless_verifying_notification_body)
+            LosslessVerifyStage.EXCHANGING -> context.getString(R.string.lossless_verifying_exchanging_body)
+            LosslessVerifyStage.RENEWING -> context.getString(R.string.lossless_verifying_renewing_body)
+        }
+        val notification = NotificationCompat.Builder(context, CHANNEL_PROGRESS_ID)
+            .setSmallIcon(R.drawable.ic_notification_logo)
+            .setContentTitle(title)
+            .setContentText(body)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setSilent(true)
+            .setProgress(0, 0, true)
+            .setCategory(NotificationCompat.CATEGORY_PROGRESS)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setContentIntent(open)
+            .build()
+        runCatching { NotificationManagerCompat.from(context).notify(verifyProgressNotificationId(provider.id), notification) }
+    }
+
+    internal fun cancelVerifying(context: Context, provider: LosslessProvider) {
+        runCatching { NotificationManagerCompat.from(context).cancel(verifyProgressNotificationId(provider.id)) }
+    }
+
     internal fun dismiss(context: Context, provider: LosslessProvider) {
         NotificationManagerCompat.from(context).cancel(provider.id.hashCode())
     }
@@ -178,13 +248,27 @@ class LosslessBootReceiver : BroadcastReceiver() {
 
 /** The failure notification, tapped: renew once more and say how it went. */
 object LosslessRenewLink {
+    private val lock = Any()
+    private val tokenCounter = AtomicLong(0L)
+    private val activeEntries = mutableListOf<Pair<Long, LosslessProvider>>()
+
+    private val _activeProgress = MutableStateFlow<LosslessVerifyProgress?>(null)
+    val activeProgress: StateFlow<LosslessVerifyProgress?> = _activeProgress.asStateFlow()
+
     fun consume(activity: MainActivity, intent: Intent?) {
         val provider = intent?.getStringExtra(LosslessReminderAlarms.EXTRA_PROVIDER)?.let(LosslessReminders::provider) ?: return
         intent.removeExtra(LosslessReminderAlarms.EXTRA_PROVIDER)
         val app = activity.applicationContext
         LosslessReminderAlarms.dismiss(app, provider)
         MainScope().launch {
-            val message = when (val outcome = LosslessReminders.renew(provider)) {
+            val outcome = runRenewing(
+                provider = provider,
+                onStart = { LosslessReminderAlarms.showVerifying(app, provider, LosslessVerifyStage.RENEWING) },
+                onEnd = { LosslessReminderAlarms.cancelVerifying(app, provider) },
+            ) {
+                LosslessReminders.renew(provider)
+            }
+            val message = when (outcome) {
                 is LosslessReminders.Outcome.Renewed -> app.getString(
                     R.string.lossless_renewed_until, provider.label, formatEnd(app, outcome.untilMs),
                 )
@@ -195,6 +279,35 @@ object LosslessRenewLink {
                 }
             }
             Toast.makeText(app, message, Toast.LENGTH_LONG).show()
+        }
+    }
+
+    internal suspend fun <T> runRenewing(
+        provider: LosslessProvider,
+        onStart: () -> Unit = {},
+        onEnd: () -> Unit = {},
+        block: suspend () -> T,
+    ): T {
+        val token = tokenCounter.incrementAndGet()
+        synchronized(lock) {
+            activeEntries.add(token to provider)
+            publishLocked()
+        }
+        onStart()
+        return try {
+            block()
+        } finally {
+            synchronized(lock) {
+                activeEntries.removeAll { it.first == token }
+                publishLocked()
+            }
+            onEnd()
+        }
+    }
+
+    private fun publishLocked() {
+        _activeProgress.value = activeEntries.lastOrNull()?.let { (_, provider) ->
+            LosslessVerifyProgress(provider = provider, stage = LosslessVerifyStage.RENEWING)
         }
     }
 

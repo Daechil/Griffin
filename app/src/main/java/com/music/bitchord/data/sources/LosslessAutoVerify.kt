@@ -12,8 +12,28 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+
+/** Stage of an in-flight lossless verification or session renewal. */
+enum class LosslessVerifyStage {
+    VERIFYING,
+    EXCHANGING,
+    RENEWING,
+}
+
+/** Position of a queued provider inside the current verification batch (1-based). */
+data class LosslessQueuePosition(
+    val index: Int,
+    val total: Int,
+)
+
+/** Active verification/renewal progress shown in the in-app banner and ongoing notification. */
+data class LosslessVerifyProgress(
+    val provider: LosslessProvider,
+    val stage: LosslessVerifyStage,
+    val queueIndex: Int = 1,
+    val queueTotal: Int = 1,
+)
 
 /**
  * KO: the listener's choice to keep Tidal and Qobuz verified without going to
@@ -27,11 +47,21 @@ object LosslessAutoVerify {
     private const val KEY = "ko_auto_verify"
     private const val TAG = "BitChord"
 
+    private val queueLock = Any()
+    private var batchCompleted = 0
+    private var batchTotal = 0
+
     private val _enabled = MutableStateFlow(false)
     val enabled: StateFlow<Boolean> = _enabled.asStateFlow()
 
     private val _pending = MutableStateFlow<List<LosslessProvider>>(emptyList())
     val pending: StateFlow<List<LosslessProvider>> = _pending.asStateFlow()
+
+    private val _queuePositions = MutableStateFlow<Map<LosslessProvider, LosslessQueuePosition>>(emptyMap())
+    val queuePositions: StateFlow<Map<LosslessProvider, LosslessQueuePosition>> = _queuePositions.asStateFlow()
+
+    private val _activeProgress = MutableStateFlow<LosslessVerifyProgress?>(null)
+    val activeProgress: StateFlow<LosslessVerifyProgress?> = _activeProgress.asStateFlow()
 
     private val foreground = MutableStateFlow(false)
 
@@ -55,6 +85,7 @@ object LosslessAutoVerify {
     fun install(
         scope: CoroutineScope,
         needsPerson: (LosslessProvider) -> Unit = {},
+        onVerifyingChanged: (LosslessProvider, Boolean) -> Unit = { _, _ -> },
         observe: (DefaultLifecycleObserver) -> Unit = { ProcessLifecycleOwner.get().lifecycle.addObserver(it) },
     ) {
         scope.launch {
@@ -76,15 +107,27 @@ object LosslessAutoVerify {
             scope.launch {
                 combine(wanted, foreground, provider.session.verified, provider.session.expired) { on, open, verified, expired ->
                     on && !open && !verified && expired
-                }.distinctUntilChanged().collect { due -> if (due) tryInBackground(provider, needsPerson) }
+                }.distinctUntilChanged().collect { due ->
+                    if (due) tryInBackground(provider, needsPerson, onVerifyingChanged)
+                }
             }
         }
     }
 
-    private suspend fun tryInBackground(provider: LosslessProvider, needsPerson: (LosslessProvider) -> Unit) {
-        val granted = runCatching { provider.session.verificationUrl().isEmpty() }
-            .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
-            .getOrDefault(false)
+    internal suspend fun tryInBackground(
+        provider: LosslessProvider,
+        needsPerson: (LosslessProvider) -> Unit,
+        onVerifyingChanged: (LosslessProvider, Boolean) -> Unit = { _, _ -> },
+        verificationUrl: suspend (LosslessProvider) -> String = { it.session.verificationUrl() },
+    ) {
+        onVerifyingChanged(provider, true)
+        val granted = try {
+            runCatching { verificationUrl(provider).isEmpty() }
+                .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
+                .getOrDefault(false)
+        } finally {
+            onVerifyingChanged(provider, false)
+        }
         TrackLog.d(TAG, "Auto verify ${provider.label} in the background: ${if (granted) "granted outright" else "needs a person"}")
         if (!granted) needsPerson(provider)
     }
@@ -93,7 +136,10 @@ object LosslessAutoVerify {
         _enabled.value = on
         LosslessStore.write(KEY, if (on) "1" else null)
         if (!on) {
-            _pending.value = emptyList()
+            synchronized(queueLock) {
+                _activeProgress.value = null
+                publishQueueLocked(emptyList())
+            }
             // Back to the usual rule: a source without a session is switched off.
             LosslessProvider.all.filterNot { it.session.verified.value }.forEach(LosslessSource::switchOffInRegistry)
         }
@@ -101,11 +147,88 @@ object LosslessAutoVerify {
 
     /** Queues [provider]'s check, once. */
     fun request(provider: LosslessProvider) {
-        _pending.update { if (provider in it) it else it + provider }
+        synchronized(queueLock) {
+            val current = _pending.value
+            if (provider in current) return
+            val updated = current + provider
+            batchTotal = maxOf(batchTotal, batchCompleted + updated.size)
+            publishQueueLocked(updated)
+        }
     }
 
     /** The check closed, passed or not; a source still unverified is asked again next time the app opens. */
     fun finished(provider: LosslessProvider) {
-        _pending.update { it - provider }
+        synchronized(queueLock) {
+            val current = _pending.value
+            if (provider !in current) {
+                if (_activeProgress.value?.provider == provider) _activeProgress.value = null
+                return
+            }
+            val wasHead = current.firstOrNull() == provider
+            val updated = current - provider
+            if (_activeProgress.value?.provider == provider) {
+                _activeProgress.value = null
+            }
+            if (updated.isEmpty()) {
+                publishQueueLocked(emptyList())
+            } else {
+                if (wasHead) {
+                    batchCompleted += 1
+                    batchTotal = maxOf(batchTotal, batchCompleted + updated.size)
+                } else {
+                    batchTotal = batchCompleted + updated.size
+                }
+                publishQueueLocked(updated)
+            }
+        }
+    }
+
+    /** Returns the 1-based position of [provider] in the current batch, or `1/1` if not queued. */
+    fun queuePosition(provider: LosslessProvider): LosslessQueuePosition =
+        _queuePositions.value[provider] ?: LosslessQueuePosition(index = 1, total = 1)
+
+    internal fun reportStage(provider: LosslessProvider, stage: LosslessVerifyStage) {
+        synchronized(queueLock) {
+            val pos = _queuePositions.value[provider] ?: LosslessQueuePosition(index = 1, total = 1)
+            _activeProgress.value = LosslessVerifyProgress(
+                provider = provider,
+                stage = stage,
+                queueIndex = pos.index,
+                queueTotal = pos.total,
+            )
+        }
+    }
+
+    internal fun clearProgress(provider: LosslessProvider? = null) {
+        synchronized(queueLock) {
+            if (provider == null || _activeProgress.value?.provider == provider) {
+                _activeProgress.value = null
+            }
+        }
+    }
+
+    private fun publishQueueLocked(list: List<LosslessProvider>) {
+        _pending.value = list
+        if (list.isEmpty()) {
+            batchCompleted = 0
+            batchTotal = 0
+            _queuePositions.value = emptyMap()
+            return
+        }
+        val total = batchTotal.coerceAtLeast(batchCompleted + list.size)
+        batchTotal = total
+        val positions = buildMap(list.size) {
+            list.forEachIndexed { offset, provider ->
+                put(provider, LosslessQueuePosition(index = batchCompleted + offset + 1, total = total))
+            }
+        }
+        _queuePositions.value = positions
+        _activeProgress.value?.let { active ->
+            positions[active.provider]?.let { pos ->
+                if (active.queueIndex != pos.index || active.queueTotal != pos.total) {
+                    _activeProgress.value = active.copy(queueIndex = pos.index, queueTotal = pos.total)
+                }
+            }
+        }
     }
 }
