@@ -6662,10 +6662,11 @@ class PlaybackService : MediaLibraryService() {
                     prepare()
                 }
             }
+            val pace = AuditionPace()
             val result = withTimeoutOrNull(UPGRADE_AUDITION_MS) {
                 while (true) {
                     val verdict = withContext(Dispatchers.Main) {
-                        auditionVerdict(candidate, at.duration, stream, meter.bytes.get())
+                        auditionVerdict(candidate, at.duration, stream, meter.bytes.get(), pace)
                     }
                     when (verdict) {
                         is Audition.Ready -> return@withTimeoutOrNull verdict.bufferedTo
@@ -6790,6 +6791,7 @@ class PlaybackService : MediaLibraryService() {
         previousDuration: Long,
         stream: SourceStream,
         bytesLoaded: Long,
+        pace: AuditionPace,
     ): Audition {
         audition.playerError?.let {
             return Audition.Rejected(
@@ -6832,34 +6834,28 @@ class PlaybackService : MediaLibraryService() {
             )
         }
         val buffered = audition.bufferedPosition
-        // Aimed at where the listener will be, not where they were when this
-        // started: the audition buffers ahead of a track that is still playing,
-        // so the window it has to cover keeps moving. On any connection worth
-        // upgrading over, buffering outruns playback and this converges in a
-        // couple of seconds; on one where it doesn't, the swap would have
-        // stalled anyway and the timeout is the right answer.
-        val wantedThrough = (player?.currentPosition ?: 0L) + UPGRADE_PREBUFFER_MS
-        // The only reason to settle for less: there is no more track to buffer.
-        //
-        // `isLoading` was tried here as a second escape — "the loader has
-        // stopped of its own accord, so this is as good as it gets" — and it
-        // was wrong every single time. [ChunkedDataSource] closes and reopens
-        // the upstream every two megabytes, and `isLoading` goes false in the
-        // gap between one range finishing and the next being asked for. A poll
-        // landing in that gap read it as a full buffer, so every upgrade was
-        // declared ready with roughly one chunk in hand and the swap then
-        // landed seconds past the end of it, back on the network:
-        //
-        // ```
-        //   upgrade to FLAC proved in 8701ms, buffered through 32496ms
-        //   upgrade landing at 39889ms, past the 32496ms warmed for it
-        // ```
-        if (buffered >= wantedThrough || audition.bufferedPercentage >= 100) {
-            // Measured: "buffered through 23466ms" with 2.7kB actually cached, and the swap then looped.
-            if (bytesLoaded < MIN_PROVEN_LOAD_BYTES) return Audition.Waiting("transferred_bytes")
-            return Audition.Ready(buffered)
+        return when (
+            val decision = evaluateAuditionBuffer(
+                bufferedMs = buffered,
+                bufferedPercentage = audition.bufferedPercentage,
+                currentPositionMs = player?.currentPosition ?: 0L,
+                bytesLoaded = bytesLoaded,
+                nowMs = SystemClock.elapsedRealtime(),
+                pace = pace,
+                prebufferMs = UPGRADE_PREBUFFER_MS,
+                cushionMs = UPGRADE_CUSHION_MS,
+                minProvenBytes = MIN_PROVEN_LOAD_BYTES,
+                minShortTrackBytes = MIN_PROVEN_SHORT_TRACK_BYTES,
+            )
+        ) {
+            is AuditionBufferDecision.Ready -> Audition.Ready(decision.bufferedTo)
+            is AuditionBufferDecision.Waiting -> Audition.Waiting(decision.reason)
+            is AuditionBufferDecision.TooSlow -> Audition.Rejected(
+                why = "server too slow for ${stream.format.summary} " +
+                    "(${"%.1f".format(Locale.US, decision.ratio)}× real time)",
+                reason = LosslessMissReason.TIMEOUT,
+            )
         }
-        return Audition.Waiting("buffer_coverage")
     }
 
     /**
@@ -12607,6 +12603,14 @@ class PlaybackService : MediaLibraryService() {
         const val UPGRADE_PREBUFFER_MS = 12_000L
 
         /**
+         * The lead an upgrade needs instead of [UPGRADE_PREBUFFER_MS] once its
+         * download is proven to outrun playback ([AuditionPace.KEEP_UP]): the
+         * real player keeps pulling ahead from there, so this only has to
+         * cover the swap itself.
+         */
+        const val UPGRADE_CUSHION_MS = 4_000L
+
+        /**
          * How much of the upgraded file's opening is fetched before the
          * audition starts — see [AudioCache.warmRange] for why the audition
          * cannot be relied on to leave it behind.
@@ -12620,6 +12624,9 @@ class PlaybackService : MediaLibraryService() {
 
         /** Loaded media bytes an audition needs before its buffered position is believed. */
         const val MIN_PROVEN_LOAD_BYTES = UPGRADE_HEADER_BYTES
+
+        /** Minimum proven audio bytes for a short track or tail that is already 100% buffered. */
+        const val MIN_PROVEN_SHORT_TRACK_BYTES = 16L * 1024
 
         /**
          * Opening fetched after an upgrade so the track stays analysable. Four

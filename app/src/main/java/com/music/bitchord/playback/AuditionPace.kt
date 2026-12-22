@@ -1,0 +1,122 @@
+package com.music.bitchord.playback
+
+/**
+ * Whether an upgrade audition's download is outrunning playback — the test a
+ * mid-song swap actually needs, rather than a fixed lead.
+ *
+ * A fixed lead ([PlaybackService.UPGRADE_PREBUFFER_MS]) has to be reached
+ * against a playhead that keeps moving, so it only gains at the rate the
+ * download beats playback: a hi-res FLAC server at 1.5x real time needs ~24s
+ * to get twelve seconds ahead, and was dropped at the 25s ceiling — while the
+ * same file started from 0:00 plays without a stall. What decides whether the
+ * real player will stall after the swap is the pace, not the lead: at
+ * [KEEP_UP] or better it keeps pulling ahead on its own, so a small cushion is
+ * enough; below [FALLS_BEHIND] it stalls mid-song however long it buffered
+ * first, and saying so after [VERDICT_MS] beats waiting out the ceiling.
+ *
+ * Pace is media-seconds buffered per wall-second, from the first sample. A
+ * sample whose buffered media isn't backed by bytes (under [MIN_KBPS]) proves
+ * nothing — DASH can report a buffered position far past what was fetched.
+ */
+internal class AuditionPace {
+
+    sealed interface Verdict {
+        data object Measuring : Verdict
+        data object KeepsUp : Verdict
+        class TooSlow(val ratio: Double) : Verdict
+    }
+
+    private var startedAt = -1L
+    private var bufferedAtStart = 0L
+    private var bytesAtStart = 0L
+
+    fun sample(nowMs: Long, bufferedMs: Long, bytes: Long): Verdict {
+        if (startedAt < 0) {
+            startedAt = nowMs
+            bufferedAtStart = bufferedMs
+            bytesAtStart = bytes
+            return Verdict.Measuring
+        }
+        val wall = nowMs - startedAt
+        if (wall < WINDOW_MS) return Verdict.Measuring
+        val media = bufferedMs - bufferedAtStart
+        if (media <= 0) return if (wall >= VERDICT_MS) Verdict.TooSlow(0.0) else Verdict.Measuring
+        // bits per millisecond of media is kbps.
+        if ((bytes - bytesAtStart) * 8 / media < MIN_KBPS) return Verdict.Measuring
+        val ratio = media.toDouble() / wall
+        return when {
+            ratio >= KEEP_UP -> Verdict.KeepsUp
+            wall >= VERDICT_MS && ratio < FALLS_BEHIND -> Verdict.TooSlow(ratio)
+            else -> Verdict.Measuring
+        }
+    }
+
+    companion object {
+        /** Shortest measurement trusted: one ranged read can land as a burst. */
+        const val WINDOW_MS = 2_000L
+
+        /** When a pace below [FALLS_BEHIND] is called final. */
+        const val VERDICT_MS = 8_000L
+
+        /** Buffering this much faster than playback keeps the swapped stream ahead. */
+        const val KEEP_UP = 1.2
+
+        /** Slower than playback: the swapped stream would stall mid-song. */
+        const val FALLS_BEHIND = 1.0
+
+        /** Below any lossless stream: buffered media this thin isn't really on disk. */
+        const val MIN_KBPS = 200L
+    }
+}
+
+/** Pure buffer-coverage and pace decision used by [PlaybackService.auditionVerdict]. */
+internal sealed interface AuditionBufferDecision {
+    data class Ready(val bufferedTo: Long) : AuditionBufferDecision
+    data class Waiting(val reason: String) : AuditionBufferDecision
+    data class TooSlow(val ratio: Double) : AuditionBufferDecision
+}
+
+/**
+ * Evaluates whether an audition player has proven enough buffered audio to swap:
+ * - Full lead ([prebufferMs]) or fully buffered track/tail (`bufferedPercentage >= 100`,
+ *   allowing genuinely short completed tracks/tails down to [minShortTrackBytes]).
+ * - Otherwise consults [pace]: ready with a smaller [cushionMs] once proven to outrun
+ *   playback ([AuditionPace.Verdict.KeepsUp]), or dropped early on [AuditionPace.Verdict.TooSlow].
+ */
+internal fun evaluateAuditionBuffer(
+    bufferedMs: Long,
+    bufferedPercentage: Int,
+    currentPositionMs: Long,
+    bytesLoaded: Long,
+    nowMs: Long,
+    pace: AuditionPace,
+    prebufferMs: Long = DEFAULT_PREBUFFER_MS,
+    cushionMs: Long = DEFAULT_CUSHION_MS,
+    minProvenBytes: Long = DEFAULT_MIN_PROVEN_LOAD_BYTES,
+    minShortTrackBytes: Long = DEFAULT_MIN_PROVEN_SHORT_TRACK_BYTES,
+): AuditionBufferDecision {
+    val wantedThrough = currentPositionMs + prebufferMs
+    if (bufferedMs >= wantedThrough || bufferedPercentage >= 100) {
+        // Measured: "buffered through 23466ms" with 2.7kB actually cached, and the swap then looped.
+        // Allow genuinely completed short tracks/tails (<1 MB) once fully buffered with real audio bytes.
+        val minBytes = if (bufferedPercentage >= 100) minShortTrackBytes else minProvenBytes
+        if (bytesLoaded < minBytes) return AuditionBufferDecision.Waiting("transferred_bytes")
+        return AuditionBufferDecision.Ready(bufferedMs)
+    }
+    return when (val verdict = pace.sample(nowMs, bufferedMs, bytesLoaded)) {
+        is AuditionPace.Verdict.TooSlow -> AuditionBufferDecision.TooSlow(verdict.ratio)
+        AuditionPace.Verdict.KeepsUp -> {
+            if (bufferedMs >= currentPositionMs + cushionMs && bytesLoaded >= minProvenBytes) {
+                AuditionBufferDecision.Ready(bufferedMs)
+            } else {
+                AuditionBufferDecision.Waiting("buffer_coverage")
+            }
+        }
+        AuditionPace.Verdict.Measuring -> AuditionBufferDecision.Waiting("buffer_coverage")
+    }
+}
+
+internal const val DEFAULT_PREBUFFER_MS = 12_000L
+internal const val DEFAULT_CUSHION_MS = 4_000L
+internal const val DEFAULT_MIN_PROVEN_LOAD_BYTES = 1L * 1024 * 1024
+internal const val DEFAULT_MIN_PROVEN_SHORT_TRACK_BYTES = 16L * 1024
