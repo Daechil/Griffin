@@ -1618,10 +1618,16 @@ object AudioCache {
                         if (addon == null) DirectSourceGate.startedOnYouTube(id, upcoming.target)
                     }
                 }
-                fetch(id, 0, PRELOAD_BYTES)
+                if (shouldPreloadChosenStream(StreamChoice.of(id))) {
+                    fetch(id, 0, PRELOAD_BYTES)
+                }
             }
         }
     }
+
+    /** Whether [chosen] points at a progressive audio file worth byte-range preloading (never DASH/HLS manifests). */
+    internal fun shouldPreloadChosenStream(chosen: SourceStream?): Boolean =
+        chosen == null || !StreamContainer.isManifest(chosen.url)
 
     /** Drops [prefetchDirect]'s work for a track the queue has moved away from. */
     fun cancelDirect() {

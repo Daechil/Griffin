@@ -23,6 +23,7 @@ import okhttp3.Request
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * One addon server, and every question this app knows how to ask it.
@@ -65,8 +66,11 @@ class AddonClient(
     /** Clock seam for deterministic cooldown unit tests. */
     internal var clockMs: () -> Long = System::currentTimeMillis
 
+    /** Sleep seam for deterministic cooldown unit tests. */
+    internal var sleeper: suspend (Long) -> Unit = { delay(it) }
+
     /** Current cooldown deadline (epoch millis), exposed for diagnostics/tests. */
-    internal val cooldownUntilMs: Long get() = quietUntilMs
+    internal val cooldownUntilMs: Long get() = quietUntilMs.get()
 
     /** Whether [url] is on this addon's own server rather than somewhere it hands off to. */
     fun ownsHost(url: String): Boolean {
@@ -99,8 +103,11 @@ class AddonClient(
      * fan-out simply re-trips the limiter with every sibling request and the
      * addon never gets the quiet it asked for.
      */
-    @Volatile
-    private var quietUntilMs = 0L
+    private val quietUntilMs = AtomicLong(0L)
+
+    private fun extendQuietUntil(deadlineMs: Long) {
+        quietUntilMs.accumulateAndGet(deadlineMs, ::maxOf)
+    }
 
     /**
      * Whether this addon only answers the genuine app, so every request has to
@@ -177,7 +184,7 @@ class AddonClient(
      */
     suspend fun probeBase(): Result<Unit> = withContext(Dispatchers.IO) {
         runCatchingCancellable {
-            if (isKeyed && quietUntilMs > clockMs()) {
+            if (isKeyed && quietUntilMs.get() > clockMs()) {
                 throw AddonUnavailable(QUOTA_SPENT, 429)
             }
             val base = baseUrl.toHttpUrlOrNull() ?: throw AddonException("That is not a usable address")
@@ -209,7 +216,7 @@ class AddonClient(
                     response.code == 404 ->
                         throw AddonException("This server has no account endpoint to check the key against")
                     response.code == 429 -> {
-                        quietUntilMs = quotaResetMs(response.header("Retry-After"))
+                        extendQuietUntil(quotaResetMs(response.header("Retry-After")))
                         throw AddonUnavailable(QUOTA_SPENT, 429)
                     }
                     response.code >= 500 ->
@@ -579,9 +586,14 @@ class AddonClient(
             if (isKeyed && !isAllowedHttpsUrl(currentUrl)) {
                 throw AddonException("Keyed addon requires HTTPS")
             }
-            (quietUntilMs - clockMs()).takeIf { it > 0 }?.let { waitMs ->
+            while (true) {
+                val waitMs = quietUntilMs.get() - clockMs()
+                if (waitMs <= 0) break
                 if (isKeyed) throw AddonUnavailable(QUOTA_SPENT, 429)
-                delay(waitMs)
+                if (waitMs > BACKOFF_CAP_MS) {
+                    throw AddonUnavailable("This addon is rate limiting Griffin", 429)
+                }
+                sleeper(waitMs)
             }
 
             val auth = if (!isKeyed && authRequired && authAllowed) authHeaders(currentUrl, rejectedToken) else emptyMap()
@@ -653,15 +665,26 @@ class AddonClient(
                             throw AddonException("HTTP ${response.code}$suffix")
                         }
                         isKeyed -> {
-                            quietUntilMs = quotaResetMs(response.header("Retry-After"))
+                            extendQuietUntil(quotaResetMs(response.header("Retry-After")))
                             TrackLog.w(
                                 TAG,
-                                "  ⏳ keyed addon's daily quota is spent; quiet for ${quietUntilMs - clockMs()}ms",
+                                "  ⏳ keyed addon's daily quota is spent; quiet for ${quietUntilMs.get() - clockMs()}ms",
                             )
                             throw AddonUnavailable(QUOTA_SPENT, 429)
                         }
-                        attempt >= MAX_RETRIES -> throw AddonUnavailable("This addon is rate limiting Griffin", 429)
-                        else -> retryAfterMs(response.header("Retry-After"), attempt)
+                        attempt >= MAX_RETRIES -> {
+                            val retryMs = retryAfterMs(response.header("Retry-After"), attempt)
+                            extendQuietUntil(clockMs() + retryMs)
+                            throw AddonUnavailable("This addon is rate limiting Griffin", 429)
+                        }
+                        else -> {
+                            val retryMs = retryAfterMs(response.header("Retry-After"), attempt)
+                            if (retryMs > BACKOFF_CAP_MS) {
+                                extendQuietUntil(clockMs() + retryMs)
+                                throw AddonUnavailable("This addon is rate limiting Griffin", 429)
+                            }
+                            retryMs
+                        }
                     }
                 }
             }
@@ -673,7 +696,7 @@ class AddonClient(
                 continue
             }
             if (wait == RETRY_NOW) continue
-            quietUntilMs = clockMs() + wait
+            extendQuietUntil(clockMs() + wait)
             attempt++
         }
         @Suppress("UNREACHABLE_CODE")
@@ -704,10 +727,22 @@ class AddonClient(
     suspend fun checkAuth(): Result<Unit> =
         runCatchingCancellable { authHeaders(baseUrl, rejectedToken = null); Unit }
 
-    /** How long to wait after a 429, from the header when it sent one. */
-    private fun retryAfterMs(header: String?, attempt: Int): Long {
-        val stated = header?.trim()?.toDoubleOrNull()?.times(1000)?.toLong()
-        return (stated ?: (BACKOFF_BASE_MS shl attempt)).coerceIn(BACKOFF_BASE_MS, BACKOFF_CAP_MS)
+    /** How long to wait after a 429, supporting delta-seconds and RFC-1123 HTTP-date headers. */
+    internal fun retryAfterMs(header: String?, attempt: Int): Long {
+        val trimmed = header?.trim().orEmpty()
+        val delta = trimmed.toDoubleOrNull()?.takeIf { it.isFinite() }?.times(1000.0)?.toLong()
+        val httpDate = if (delta == null && trimmed.isNotEmpty()) {
+            runCatching {
+                ZonedDateTime.parse(trimmed, DateTimeFormatter.RFC_1123_DATE_TIME)
+                    .toInstant()
+                    .toEpochMilli() - clockMs()
+            }.getOrNull()
+        } else {
+            null
+        }
+        val stated = delta ?: httpDate
+        if (stated != null && stated >= 0L) return stated.coerceAtMost(RETRY_AFTER_CAP_MS)
+        return (BACKOFF_BASE_MS shl attempt).coerceIn(BACKOFF_BASE_MS, BACKOFF_CAP_MS)
     }
 
     // ── Lifecycle ─────────────────────────────────────────────────────────
@@ -724,7 +759,7 @@ class AddonClient(
         searches.clear()
         streams.clear()
         calls.cancel()
-        quietUntilMs = 0L
+        quietUntilMs.set(0L)
         authRequired = false
     }
 
@@ -888,6 +923,7 @@ class AddonClient(
         private val AUTH_ERROR = Regex("""error="([^"]*)"""")
         private const val BACKOFF_BASE_MS = 500L
         private const val BACKOFF_CAP_MS = 8_000L
+        private const val RETRY_AFTER_CAP_MS = 60_000L
 
         /** What an addon is asked with when its config names no agent of its own. */
         val DEFAULT_USER_AGENT = "BitChord/v${com.music.bitchord.BuildConfig.VERSION_NAME}"
