@@ -122,6 +122,9 @@ interface MusicSource {
     /** True when every lossless stream this source can return is capped at 16-bit / 44.1 kHz. */
     val fixedLosslessCeiling: Boolean get() = false
 
+    /** True for video-id-keyed addons (e.g. Muzo) that resolve directly without a text search. */
+    val isKeyedAddon: Boolean get() = false
+
     /**
      * Lossless ceiling advertised in catalogue search metadata for [trackId], when known;
      * null means unknown and callers must not skip opening the row on quality alone.

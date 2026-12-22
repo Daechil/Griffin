@@ -13,6 +13,7 @@ import com.music.bitchord.data.settings.AudioQuality
 import com.music.bitchord.data.settings.DownloadQuality
 import com.music.bitchord.playback.StreamContainer
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -21,6 +22,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Collections
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.abs
 
 /**
@@ -1307,30 +1309,67 @@ object SourceResolver {
         // GRIFFIN: keep built-in Zarz lossless sources (Tidal/Qobuz) sequential in priority order
         // so they never fan out concurrently against api.zarz.moe, while other sources still race.
         val (zarzSources, parallelSources) = candidates.partition { it.kind.isLossless }
-        val zarzAccepted = java.util.Collections.synchronizedList(mutableListOf<Pair<MusicSource, MatchedStream>>())
+        val firstZarzRank = zarzSources.minOfOrNull { rank.getValue(it) }
+        val muzoBeforeZarz = parallelSources
+            .filter { it.isKeyedAddon && firstZarzRank != null && rank.getValue(it) < firstZarzRank }
+            .toSet()
+        val muzoAccepted = Collections.synchronizedList(mutableListOf<Pair<MusicSource, MatchedStream>>())
+        val muzoSettled = CompletableDeferred<Unit>()
+        val muzoRemaining = AtomicInteger(muzoBeforeZarz.size)
+        val zarzAccepted = Collections.synchronizedList(mutableListOf<Pair<MusicSource, MatchedStream>>())
         val running: MutableList<Deferred<Pair<MusicSource, MatchedStream?>?>> = parallelSources
             .map { source ->
                 async {
-                    source to matchAndStream(
-                        source,
-                        target,
-                        request,
-                        waitForAll,
-                        strictLength,
-                        requireSharedArtist,
-                        driftSec,
-                        lengthLater,
-                        checkFileLength,
-                        allowClaude,
-                    )?.let { matched ->
-                        refine(source, matched.stream)?.let { matched.copy(stream = it) }
+                    try {
+                        val matched = matchAndStream(
+                            source,
+                            target,
+                            request,
+                            waitForAll,
+                            strictLength,
+                            requireSharedArtist,
+                            driftSec,
+                            lengthLater,
+                            checkFileLength,
+                            allowClaude,
+                        )?.let { m ->
+                            refine(source, m.stream)?.let { m.copy(stream = it) }
+                        }
+                        if (source in muzoBeforeZarz && matched != null && accept(source, matched.stream)) {
+                            muzoAccepted += source to matched
+                            muzoSettled.complete(Unit)
+                        }
+                        source to matched
+                    } finally {
+                        if (source in muzoBeforeZarz && muzoRemaining.decrementAndGet() == 0) {
+                            muzoSettled.complete(Unit)
+                        }
                     }
                 }
             }
             .toMutableList()
+        var zarzJob: Deferred<Pair<MusicSource, MatchedStream?>?>? = null
         if (zarzSources.isNotEmpty()) {
-            running += async {
+            zarzJob = async {
+                if (muzoBeforeZarz.isNotEmpty()) {
+                    val hedgeMs = until?.let { minOf(MUZO_HEDGE_DELAY_MS, remainingMs(it)) } ?: MUZO_HEDGE_DELAY_MS
+                    if (hedgeMs > 0L) {
+                        withTimeoutOrNull(hedgeMs) { muzoSettled.await() }
+                    }
+                    // A higher-ranked keyed addon (Muzo) produces a keyedMatch whose confidence
+                    // dominates all catalogue matches in bestAcross today, so no built-in source
+                    // can beat an accepted Muzo stream under either waitForAll mode.
+                    if (synchronized(muzoAccepted) { muzoAccepted.isNotEmpty() }) {
+                        return@async null
+                    }
+                }
+                var currentBest: MatchedStream? = null
                 for (source in zarzSources) {
+                    if (synchronized(muzoAccepted) { muzoAccepted.isNotEmpty() }) break
+                    val baseline = currentBest?.takeIf { waitForAll }
+                    if (baseline != null && !providerCanPotentiallyBeat(source, baseline, target)) {
+                        continue
+                    }
                     val matched = matchAndStream(
                         source,
                         target,
@@ -1343,16 +1382,19 @@ object SourceResolver {
                         checkFileLength,
                         allowClaude,
                         cleanMissIds,
+                        baseline = baseline,
                     )?.let { candidate ->
                         refine(source, candidate.stream)?.let { candidate.copy(stream = it) }
                     }
                     if (matched != null && accept(source, matched.stream)) {
                         zarzAccepted += source to matched
                         if (!waitForAll) break
+                        currentBest = pickBetterMatched(currentBest, matched)
                     }
                 }
                 null
             }
+            running += zarzJob
         }
         val accepted = mutableListOf<Pair<MusicSource, MatchedStream>>()
         try {
@@ -1373,10 +1415,18 @@ object SourceResolver {
                 // both answered quickly.
                 val ready = listOf(first) + running.filter { it !== first && it.isCompleted }
                 running -= ready.toSet()
+                var muzoWon = false
                 for (done in ready) {
                     val result = done.await() ?: continue
                     val (source, matched) = result
-                    if (matched != null && accept(source, matched.stream)) accepted += source to matched
+                    if (matched != null && accept(source, matched.stream)) {
+                        accepted += source to matched
+                        if (source in muzoBeforeZarz) muzoWon = true
+                    }
+                }
+                if (muzoWon && zarzJob != null && zarzJob.isActive) {
+                    zarzJob.cancel()
+                    running.remove(zarzJob)
                 }
                 // Playback needs the first usable answer so sound can start.
                 // An upgrade is different: it runs while audio is already
@@ -1455,9 +1505,10 @@ object SourceResolver {
         checkFileLength: Boolean = false,
         allowClaude: Boolean = true,
         cleanMissIds: MutableSet<String>? = null,
+        baseline: MatchedStream? = null,
     ): MatchedStream? {
         // ID-keyed addons (e.g. Muzo) look up directly by YouTube videoId with no text search.
-        if (source is AddonSource && source.keyedByVideoId) {
+        if (source.isKeyedAddon) {
             val id = target.videoId?.takeIf { it.isNotBlank() } ?: return null
             val stream = attempt(source) { source.stream(id, request) } ?: return null
             val wanted = target.durationSec ?: lengthLater?.invoke()
@@ -1498,6 +1549,7 @@ object SourceResolver {
             drift,
             lengthLater?.let { later -> suspend { later().also { matchOn = matchOn.copy(durationSec = it) } } },
             checkFileLength,
+            baseline,
         )
 
         val shared = requireSharedArtist || source.kind != SourceKind.YOUTUBE
@@ -1583,6 +1635,7 @@ object SourceResolver {
         driftSec: Int,
         lengthLater: (suspend () -> Int?)?,
         checkFileLength: Boolean,
+        baseline: MatchedStream? = null,
     ): Attempt {
         var matchOn = target
         for (query in TrackMatcher.queries(target)) {
@@ -1657,6 +1710,7 @@ object SourceResolver {
                 // Only the patient lookups can afford to open more than one row.
                 compareRows = waitForAll,
                 checkFileLength = checkFileLength,
+                baseline = baseline,
             )
             // The recording was found, so another name would only find it again.
             return stream?.let { Attempt.Found(it) } ?: Attempt.Failed
@@ -1725,6 +1779,7 @@ object SourceResolver {
         sameLengthSec: Int = SAME_RECORDING_SEC,
         compareRows: Boolean = false,
         checkFileLength: Boolean = false,
+        baseline: MatchedStream? = null,
     ): MatchedStream? {
         val wantsLossless = request is StreamRequest.Lossless
         val ordered = preferredScored(matches, target, wantsLossless, sameLengthSec, source)
@@ -1739,6 +1794,9 @@ object SourceResolver {
             if (best != null || settleFor != null) {
                 if (!row.canCompareQualityWith(top)) break
                 if (best != null && (best.stream.format.isDolbyAtmos || match.sourceQuality != ModuleSource.LOSSLESS)) break
+            }
+            if (baseline != null && wantsLossless && !rowCanBeatBaseline(source, row, baseline)) {
+                continue
             }
             val trackId = SourceRegistry.parseTrackKey(match.videoId)?.second ?: match.videoId
             val opened = attempt(source) { source.stream(trackId, request) } ?: continue
@@ -1857,6 +1915,95 @@ object SourceResolver {
     }
 
     internal val TIDAL_CEILING_FORMAT = StreamFormat(codec = "flac", bitDepth = 16, sampleRateHz = 44_100)
+
+    /** Maximum time to hold built-in lossless lookups behind a higher-ranked keyed addon (Muzo). */
+    internal const val MUZO_HEDGE_DELAY_MS = 1_500L
+
+    /** Picks the winning [MatchedStream] between a higher-ranked [current] and a later [candidate]. */
+    private fun pickBetterMatched(current: MatchedStream?, candidate: MatchedStream): MatchedStream {
+        if (current == null) return candidate
+        val cmp = TrackMatcher.confidence.compare(candidate.match, current.match)
+        return when {
+            cmp < 0 -> {
+                if (current.match.canCompareQualityWith(candidate.match) &&
+                    !isBetter(candidate.stream.format, current.stream.format)
+                ) {
+                    current
+                } else {
+                    candidate
+                }
+            }
+            candidate.match.canCompareQualityWith(current.match) &&
+                isBetter(candidate.stream.format, current.stream.format) -> candidate
+            else -> current
+        }
+    }
+
+    /**
+     * True only when no catalogue row from a later provider can strictly beat [current] under
+     * [TrackMatcher.confidence]. Conservative: returns false if an alternate-name retry could
+     * add a context bonus or if the synthetic ceiling could not be scored.
+     */
+    private fun cannotBeBeatenOnConfidence(current: ScoredMatch, target: TrackMatcher.Target): Boolean {
+        if (current.score >= Int.MAX_VALUE / 4) return true
+        if (OriginalNames.worthTrying(target.title, target.artist)) return false
+        val perfect = Song(
+            videoId = "",
+            title = target.title,
+            artist = target.artist,
+            thumbnailUrl = null,
+            durationText = target.durationSec?.let { "${it / 60}:${"%02d".format(Locale.ROOT, it % 60)}" },
+            albumName = target.album,
+            isExplicit = target.isExplicit,
+        )
+        val ceiling = TrackMatcher.rankedScored(listOf(perfect), target).firstOrNull() ?: return false
+        return TrackMatcher.confidence.compare(current, ceiling) <= 0
+    }
+
+    /**
+     * Whether a later provider [source] should be searched at all when a higher-ranked [baseline]
+     * is already in hand. Skips [source] outright only when [baseline] cannot be beaten on
+     * match confidence AND [source]'s ceiling cannot beat [baseline]'s format via [isBetter].
+     */
+    private fun providerCanPotentiallyBeat(
+        source: MusicSource,
+        baseline: MatchedStream,
+        target: TrackMatcher.Target,
+    ): Boolean {
+        if (!cannotBeBeatenOnConfidence(baseline.match, target)) return true
+        val currentFormat = baseline.stream.format
+        if (currentFormat.isDolbyAtmos) return false
+        if (source.fixedLosslessCeiling) {
+            return isBetter(TIDAL_CEILING_FORMAT, currentFormat)
+        }
+        return true
+    }
+
+    /**
+     * Option A + confidence gate: whether opening [row] from a lower-ranked [source] could
+     * displace or beat the already-accepted higher-ranked [baseline] in [bestAcross].
+     */
+    private fun rowCanBeatBaseline(
+        source: MusicSource,
+        row: ScoredMatch,
+        baseline: MatchedStream,
+    ): Boolean {
+        val currentFormat = baseline.stream.format
+        val cmp = TrackMatcher.confidence.compare(row, baseline.match)
+        if (cmp < 0) {
+            // Strictly higher match confidence that excludes baseline from quality comparison
+            // wins outright even at lower quality.
+            if (!baseline.match.canCompareQualityWith(row)) return true
+        } else {
+            if (!row.canCompareQualityWith(baseline.match)) return false
+        }
+        if (currentFormat.isDolbyAtmos) return false
+        if (source.fixedLosslessCeiling) {
+            return isBetter(TIDAL_CEILING_FORMAT, currentFormat)
+        }
+        val trackId = SourceRegistry.parseTrackKey(row.song.videoId)?.second ?: row.song.videoId
+        return advertisedCouldBeat(source.advertisedLosslessFormat(trackId), currentFormat)
+    }
 
     /**
      * Whether [candidate] is a better rendition than [current], by codec first

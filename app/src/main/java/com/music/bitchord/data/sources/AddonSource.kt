@@ -47,6 +47,7 @@ class AddonSource(
 
     /** Keyed addons (e.g. Muzo) look tracks up by YouTube video id and have no `/search` or manifest. */
     val keyedByVideoId: Boolean get() = config.apiKey.isNotBlank() || SourceRegistry.isMuzo(config.baseUrl)
+    override val isKeyedAddon: Boolean get() = keyedByVideoId
 
     /**
      * Rows this addon has recently handed over, by their own track id.
