@@ -65,6 +65,11 @@ object QueueShuffle {
     internal var isCrossfadeTransitioning: (() -> Boolean)? = null
 
     fun setCanonicalContext(items: List<MediaItem>) {
+        ctx = canonicalOf(items)
+    }
+
+    /** KO: [setCanonicalContext]'s work, which a long queue does off the main thread, before it is known to start. */
+    internal fun canonicalOf(items: List<MediaItem>): CanonicalCtx {
         val byEntry = HashMap<String, Int>(items.size)
         val byMediaId = HashMap<String, Int>(items.size)
         val stamped = items.mapIndexed { idx, item ->
@@ -74,7 +79,7 @@ object QueueShuffle {
             byMediaId.putIfAbsent(item.mediaId, idx)
             stampedItem
         }
-        ctx = CanonicalCtx(stamped, byEntry, byMediaId)
+        return CanonicalCtx(stamped, byEntry, byMediaId)
     }
 
     fun clearCanonicalContext() {
@@ -198,7 +203,7 @@ object QueueShuffle {
      * arrived in is remembered, so turning shuffle off restores it.
      */
     fun startingOrder(songs: List<Song>, startIndex: Int): List<Song> {
-        original = songs.map { "${it.queueEntryId ?: it.videoId}_${it.queueTier.name}" }
+        original = orderOf(songs)
         val contextSongs = songs.filter { it.queueTier == QueueTier.CONTEXT }
         if (contextSongs.isNotEmpty()) {
             setCanonicalContext(contextSongs.mapIndexed { idx, s ->
@@ -206,6 +211,20 @@ object QueueShuffle {
                 withQueueMetadata(s.toMediaItem(), newEntryId = entryId, newCanonicalIndex = idx)
             })
         }
+        return shuffledFrom(songs, startIndex)
+    }
+
+    internal fun orderOf(songs: List<Song>): List<String> =
+        songs.map { "${it.queueEntryId ?: it.videoId}_${it.queueTier.name}" }
+
+    /** KO: what turning shuffle off goes back to, for the queue being put in the player right now. */
+    internal fun rememberStart(canonical: CanonicalCtx, order: List<String>?) {
+        ctx = canonical
+        if (order != null) original = order
+    }
+
+    /** KO: [startingOrder] without remembering anything: that queue may never start. */
+    internal fun shuffledFrom(songs: List<Song>, startIndex: Int): List<Song> {
         val rest = songs.filterIndexed { i, _ -> i != startIndex }
         val userQueue = rest.filter { it.queueTier == QueueTier.USER_QUEUE }
         val context = rest.filter { it.queueTier == QueueTier.CONTEXT }

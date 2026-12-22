@@ -283,9 +283,9 @@ object WearBridge {
         speaker?.start()
     }
 
-    /** Take the music back from the watch onto this phone, playing on if it was. Main thread. */
-    fun leaveWatchOutput() {
-        speaker?.stop(resumeHere = true)
+    /** Take the music back from the watch onto this phone, playing on if it was and [resumeHere]. Main thread. */
+    fun leaveWatchOutput(resumeHere: Boolean = true) {
+        speaker?.stop(resumeHere)
     }
 
     /** The output sheet's slider while the watch is the speaker. */

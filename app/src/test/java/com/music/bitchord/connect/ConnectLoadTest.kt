@@ -62,4 +62,26 @@ class ConnectLoadTest {
         assertEquals(calls, phone.calls.size)
         assertEquals(listOf("s0", "s1", "s2"), QueueShuffle.canonicalContext.map { it.mediaId })
     }
+
+    @Test
+    fun `a dropped queue leaves the one playing and its shuffle as they were`() = runBlocking {
+        phone.player.startSongs(songs.take(3), 1, keepOrder = true)
+        QueueShuffle.setEnabled(true)
+        var cleared = 0
+        phone.player.startSongs(songs.drop(10), 0, beforeStart = { cleared++ }, stillWanted = { false })
+        assertEquals(0, cleared)
+        assertEquals(listOf("s0", "s1", "s2"), QueueShuffle.canonicalContext.map { it.mediaId })
+    }
+
+    @Test
+    fun `the last queue is let go of before the new one goes in, on its way there`() = runBlocking {
+        var before = -1
+        phone.player.startSongs(songs, 0, beforeStart = {
+            before = phone.items.size
+            QueueShuffle.clearCanonicalContext()
+        })
+        assertEquals(0, before)
+        assertEquals(songs.size, phone.items.size)
+        assertEquals(songs.size, QueueShuffle.canonicalContext.size)
+    }
 }

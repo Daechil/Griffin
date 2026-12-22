@@ -19,8 +19,7 @@ class LateWorkTest {
     }
 
     private fun handOver() {
-        val counter = LanConnect::class.java.getDeclaredField("handOvers").apply { isAccessible = true }
-        counter.setInt(LanConnect, counter.getInt(LanConnect) + 1)
+        LanConnect.handOvers.loaded("pc")
     }
 
     @Test

@@ -185,6 +185,7 @@ suspend fun MediaController.playBoundedContext(
     continuationToken: String?,
     shuffle: Boolean = QueueShuffle.enabled.value,
 ) {
+    LanConnect.handOvers.played()
     val token = BoundedContextRequests.put(
         BoundedContextRequests.Request(
             songs = songs,
@@ -1100,17 +1101,16 @@ fun mediaIdIn(uri: Uri): String? = if (uri.authority == "source") {
  * is where Media3 requires the call to be made.
  */
 suspend fun MediaController.playSongs(songs: List<Song>, startIndex: Int) {
-    // KO: building a long queue takes a while; the music handed over meanwhile is newer.
-    val handOvers = LanConnect.handOvers
-    clearBoundedContext(songs)
-    startSongs(songs, startIndex) { handOvers == LanConnect.handOvers }
+    // KO: building a long queue takes a while; what is handed over or tapped meanwhile is newer.
+    val turn = LanConnect.handOvers.played()
+    startSongs(songs, startIndex, beforeStart = ::clearBoundedContext) { turn == LanConnect.handOvers.turn }
 }
 
 /**
  * KO: [playSongs] for a queue another device hands over: in the order it came
  * in, since that already is the order it plays in there, from [positionMs], and
  * silent unless it was playing. False when [stillWanted] says something newer
- * was handed over while this one was being built.
+ * was handed over, or tapped here, while this one was being built.
  */
 suspend fun MediaController.playHandedOver(
     songs: List<Song>,
@@ -1119,12 +1119,12 @@ suspend fun MediaController.playHandedOver(
     play: Boolean,
     stillWanted: () -> Boolean,
 ): Boolean {
-    clearBoundedContext(songs)
-    return startSongs(songs, startIndex, positionMs, play, keepOrder = true, stillWanted = stillWanted)
+    return startSongs(
+        songs, startIndex, positionMs, play, keepOrder = true, beforeStart = ::clearBoundedContext, stillWanted = stillWanted,
+    )
 }
 
-private suspend fun MediaController.clearBoundedContext(songs: List<Song>) {
-    if (songs.isEmpty()) return
+private suspend fun MediaController.clearBoundedContext() {
     sendCustomCommand(
         SessionCommand(ACTION_CLEAR_BOUNDED_CONTEXT, Bundle.EMPTY),
         Bundle.EMPTY,
@@ -1137,6 +1137,7 @@ internal suspend fun Player.startSongs(
     startPositionMs: Long = 0L,
     play: Boolean = true,
     keepOrder: Boolean = false,
+    beforeStart: suspend () -> Unit = {},
     stillWanted: () -> Boolean = { true },
 ): Boolean {
     if (songs.isEmpty()) return false
@@ -1144,7 +1145,7 @@ internal suspend fun Player.startSongs(
     // played out of order — see [QueueShuffle]. The track the user picked still
     // leads, so it ends up at the top instead of at [startIndex].
     val shuffled = !keepOrder && QueueShuffle.enabled.value
-    val items = withContext(Dispatchers.Default) {
+    val (items, canonical, order) = withContext(Dispatchers.Default) {
         val songsWithIds = songs.map { song ->
             if (song.queueEntryId == null) song.copy(queueEntryId = java.util.UUID.randomUUID().toString()) else song
         }
@@ -1152,7 +1153,7 @@ internal suspend fun Player.startSongs(
         val canonicalIndexMap = contextEntries.mapIndexed { idx, s -> s.queueEntryId!! to idx }.toMap()
 
         val queue = if (shuffled) {
-            QueueShuffle.startingOrder(songsWithIds, startIndex.coerceIn(songsWithIds.indices))
+            QueueShuffle.shuffledFrom(songsWithIds, startIndex.coerceIn(songsWithIds.indices))
         } else {
             songsWithIds
         }
@@ -1167,11 +1168,14 @@ internal suspend fun Player.startSongs(
         val canonicalMediaItems = contextEntries.mapIndexed { idx, s ->
             QueueShuffle.withQueueMetadata(s.toMediaItem(), newCanonicalIndex = idx)
         }
-        if (stillWanted()) QueueShuffle.setCanonicalContext(canonicalMediaItems)
-
-        mediaItems
+        Triple(mediaItems, QueueShuffle.canonicalOf(canonicalMediaItems), if (shuffled) QueueShuffle.orderOf(songsWithIds) else null)
     }
+    // KO: nothing of the queue playing is touched for one that is not wanted any
+    // more, and what is remembered of the new one goes in along with it.
     if (!stillWanted()) return false
+    beforeStart()
+    if (!stillWanted()) return false
+    QueueShuffle.rememberStart(canonical, order)
     if (!play) pause()
     setMediaItems(items, queueStartIndex(startIndex, items.size, shuffled), startPositionMs)
     prepare()

@@ -9,9 +9,9 @@ import com.music.bitchord.connect.LanConnect
  * was handed over.
  */
 internal class PlayRequest(private val number: Int) {
-    private val handOvers = LanConnect.handOvers
+    private val turn = LanConnect.handOvers.turn
 
-    fun stillWanted(latest: Int): Boolean = number == latest && handOvers == LanConnect.handOvers
+    fun stillWanted(latest: Int): Boolean = number == latest && turn == LanConnect.handOvers.turn
 }
 
 /** Whether [failed] is still what this phone is playing: not once the queue, or the music, has moved on. */
