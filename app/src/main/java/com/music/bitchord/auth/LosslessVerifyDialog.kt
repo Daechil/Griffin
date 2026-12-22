@@ -46,12 +46,12 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.music.bitchord.R
+import com.music.bitchord.data.sources.BootstrapResult
 import com.music.bitchord.data.sources.InFlightKind
 import com.music.bitchord.data.sources.LosslessAutoVerify
 import com.music.bitchord.data.sources.LosslessVerifyStage
 import com.music.bitchord.data.sources.lossless.LosslessProvider
 import com.music.bitchord.data.sources.lossless.ZarzSession
-import kotlinx.coroutines.CancellationException
 
 /** The only host whose page may hand over a grant through the bridge. */
 private const val BROKER_HOST = "api.zarz.moe"
@@ -179,13 +179,14 @@ fun LosslessVerifyDialog(
             url = initialUrl
             return@LaunchedEffect
         }
-        runCatching { provider.session.verificationUrl() }
-            .onSuccess { if (it.isEmpty()) finishDialog() else url = it }
-            .onFailure {
-                if (it is CancellationException) throw it
-                toastVerifyFailed(context, provider, it.message)
+        when (val result = LosslessAutoVerify.awaitBootstrap(provider)) {
+            BootstrapResult.Granted -> finishDialog()
+            is BootstrapResult.Challenge -> url = result.url
+            is BootstrapResult.Failed -> {
+                toastVerifyFailed(context, provider, result.message)
                 finishDialog()
             }
+        }
     }
 
     Dialog(onDismissRequest = finishDialog, properties = DialogProperties(usePlatformDefaultWidth = false)) {
@@ -256,6 +257,7 @@ fun LosslessVerifyDialog(
                                     }.loadVerification(
                                         url = current,
                                         onMainFrameError = { message ->
+                                            LosslessAutoVerify.clearChallengeUrl(provider, current)
                                             loadError = message ?: context.getString(R.string.lossless_verify_unreachable)
                                         },
                                     ) { grant ->

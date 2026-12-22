@@ -28,7 +28,6 @@ import com.music.bitchord.data.sources.SourceConfig
 import com.music.bitchord.data.sources.SourceKind
 import com.music.bitchord.data.sources.SourceRegistry
 import com.music.bitchord.data.sources.VerifyNotificationKind
-import com.music.bitchord.data.sources.VerifyTapAction
 import com.music.bitchord.data.sources.classifyNotificationTap
 import com.music.bitchord.data.sources.lossless.LosslessProvider
 import com.music.bitchord.data.sources.lossless.LosslessReminders
@@ -295,7 +294,6 @@ class LosslessAutoVerifyTest {
         assertTrue(single.indeterminate)
         assertEquals(LosslessReminderAlarms.PROGRESS_TIMEOUT_MS, single.timeoutMs)
         assertFalse(single.cancelProgressBeforePost)
-        assertEquals(VerifyTapAction.OPEN_APP_ONLY, single.tapAction)
 
         val multi = verifyNotificationSpec(
             kind = VerifyNotificationKind.PROGRESS,
@@ -319,7 +317,6 @@ class LosslessAutoVerifyTest {
         assertTrue(succeeded.silent)
         assertEquals(LosslessReminderAlarms.SUCCESS_TIMEOUT_MS, succeeded.timeoutMs)
         assertTrue(succeeded.cancelProgressBeforePost)
-        assertEquals(VerifyTapAction.OPEN_APP_ONLY, succeeded.tapAction)
 
         val needsFirst = verifyNotificationSpec(VerifyNotificationKind.NEEDS_PERSON, foreground = false, alreadyAlerted = false)
         val needsSecond = verifyNotificationSpec(VerifyNotificationKind.NEEDS_PERSON, foreground = false, alreadyAlerted = true)
@@ -327,9 +324,7 @@ class LosslessAutoVerifyTest {
         assertFalse(needsFirst.ongoing)
         assertFalse(needsFirst.silent)
         assertTrue(needsFirst.cancelProgressBeforePost)
-        assertEquals(VerifyTapAction.OPEN_MANUAL_VERIFY, needsFirst.tapAction)
         assertTrue(needsSecond.silent)
-        assertEquals(VerifyTapAction.OPEN_MANUAL_VERIFY, needsSecond.tapAction)
 
         val failFirst = verifyNotificationSpec(VerifyNotificationKind.FAILED, foreground = false, alreadyAlerted = false)
         val failSecond = verifyNotificationSpec(VerifyNotificationKind.FAILED, foreground = false, alreadyAlerted = true)
@@ -337,9 +332,7 @@ class LosslessAutoVerifyTest {
         assertFalse(failFirst.ongoing)
         assertFalse(failFirst.silent)
         assertTrue(failFirst.cancelProgressBeforePost)
-        assertEquals(VerifyTapAction.RETRY_VERIFY, failFirst.tapAction)
         assertTrue(failSecond.silent)
-        assertEquals(VerifyTapAction.RETRY_VERIFY, failSecond.tapAction)
     }
 
     // ---- Plan 5.2 #5: resolveProgressNotificationOps ------------------------
@@ -614,124 +607,160 @@ class LosslessAutoVerifyTest {
     fun `tryInBackground splits Granted, NeedsPerson, Failed, and rethrows CancellationException while always cleaning up`() = runTest {
         LosslessAutoVerify.setForegroundForTest(false)
 
-        // 1. Granted outright -> removes from pending and resets alert sound suppression.
+        // 1. Granted outright -> removes from pending, clears progress, and resets alert sound suppression.
         run {
             LosslessAutoVerify.request(LosslessProvider.Tidal)
             LosslessAutoVerify.markAndCheckAlreadyAlerted(LosslessProvider.Tidal)
             val events = mutableListOf<String>()
             val outcome = LosslessAutoVerify.tryInBackground(
                 provider = LosslessProvider.Tidal,
-                onVerifyingChanged = { p, active -> events += "verifying:${p.id}:$active" },
-                verificationUrl = { "" },
-                onOutcome = { p, o, alerted -> events += "outcome:${p.id}:$o:$alerted" },
+                verificationUrl = {
+                    assertEquals(LosslessVerifyStage.VERIFYING, LosslessAutoVerify.activeProgress.value?.stage)
+                    ""
+                },
+                onOutcome = { p, o, alerted ->
+                    assertNull("progress must be cleared before outcome", LosslessAutoVerify.activeProgress.value)
+                    events += "outcome:${p.id}:$o:$alerted"
+                },
             )
             assertEquals(BackgroundVerifyOutcome.Granted, outcome)
-            assertEquals(
-                listOf(
-                    "verifying:tidal:true",
-                    "verifying:tidal:false",
-                    "outcome:tidal:Granted:false",
-                ),
-                events,
-            )
+            assertEquals(listOf("outcome:tidal:Granted:false"), events)
             assertFalse(LosslessProvider.Tidal in LosslessAutoVerify.pending.value)
             assertNull(LosslessAutoVerify.activeProgress.value)
             assertFalse("granted must clear alerted state", LosslessAutoVerify.markAndCheckAlreadyAlerted(LosslessProvider.Tidal))
             LosslessAutoVerify.clearAlerted(LosslessProvider.Tidal)
         }
 
-        // 2. Challenge URL returned -> verifying cleared BEFORE NeedsPerson outcome.
+        // 2. Challenge URL returned -> progress cleared BEFORE NeedsPerson outcome.
         run {
             val events = mutableListOf<String>()
             val outcome = LosslessAutoVerify.tryInBackground(
                 provider = LosslessProvider.Qobuz,
-                onVerifyingChanged = { p, active -> events += "verifying:${p.id}:$active" },
-                verificationUrl = { "https://api.zarz.moe/verify" },
-                onOutcome = { p, o, alerted -> events += "outcome:${p.id}:$o:$alerted" },
+                verificationUrl = {
+                    assertEquals(LosslessVerifyStage.VERIFYING, LosslessAutoVerify.activeProgress.value?.stage)
+                    "https://api.zarz.moe/verify"
+                },
+                onOutcome = { p, o, alerted ->
+                    assertNull("progress must be cleared before NeedsPerson outcome", LosslessAutoVerify.activeProgress.value)
+                    events += "outcome:${p.id}:$o:$alerted"
+                },
             )
             assertEquals(BackgroundVerifyOutcome.NeedsPerson("https://api.zarz.moe/verify"), outcome)
             assertEquals(
-                listOf(
-                    "verifying:qobuz:true",
-                    "verifying:qobuz:false",
-                    "outcome:qobuz:NeedsPerson(challengeUrl=https://api.zarz.moe/verify):false",
-                ),
+                listOf("outcome:qobuz:NeedsPerson(challengeUrl=https://api.zarz.moe/verify):false"),
                 events,
             )
             assertNull(LosslessAutoVerify.activeProgress.value)
         }
 
-        // 3. Regular exception -> verifying cleared and reported as Failed (not NeedsPerson).
+        // 3. Regular exception -> progress cleared and reported as Failed (not NeedsPerson).
         run {
             LosslessAutoVerify.resetForTest()
             val events = mutableListOf<String>()
             val outcome = LosslessAutoVerify.tryInBackground(
                 provider = LosslessProvider.Tidal,
-                onVerifyingChanged = { p, active -> events += "verifying:${p.id}:$active" },
-                verificationUrl = { throw IllegalStateException("broker down") },
-                onOutcome = { p, o, alerted -> events += "outcome:${p.id}:$o:$alerted" },
+                verificationUrl = {
+                    assertEquals(LosslessVerifyStage.VERIFYING, LosslessAutoVerify.activeProgress.value?.stage)
+                    throw IllegalStateException("broker down")
+                },
+                onOutcome = { p, o, alerted ->
+                    assertNull(LosslessAutoVerify.activeProgress.value)
+                    events += "outcome:${p.id}:$o:$alerted"
+                },
             )
             assertEquals(BackgroundVerifyOutcome.Failed("broker down"), outcome)
-            assertEquals(
-                listOf(
-                    "verifying:tidal:true",
-                    "verifying:tidal:false",
-                    "outcome:tidal:Failed(message=broker down):false",
-                ),
-                events,
-            )
+            assertEquals(listOf("outcome:tidal:Failed(message=broker down):false"), events)
             assertNull(LosslessAutoVerify.activeProgress.value)
         }
 
-        // 4. Cancellation -> verifying still cleared in finally and cancellation rethrown.
+        // 4. Cancellation -> progress still cleared in finally and cancellation rethrown.
         run {
             LosslessAutoVerify.resetForTest()
             val events = mutableListOf<String>()
             val thrown = runCatching {
                 LosslessAutoVerify.tryInBackground(
                     provider = LosslessProvider.Tidal,
-                    onVerifyingChanged = { p, active -> events += "verifying:${p.id}:$active" },
-                    verificationUrl = { throw CancellationException("cancelled") },
+                    verificationUrl = {
+                        assertEquals(LosslessVerifyStage.VERIFYING, LosslessAutoVerify.activeProgress.value?.stage)
+                        throw CancellationException("cancelled")
+                    },
                     onOutcome = { p, o, alerted -> events += "outcome:${p.id}:$o:$alerted" },
                 )
             }.exceptionOrNull()
             assertTrue(thrown is CancellationException)
-            assertEquals(listOf("verifying:tidal:true", "verifying:tidal:false"), events)
+            assertTrue(events.isEmpty())
             assertNull(LosslessAutoVerify.activeProgress.value)
         }
     }
 
     @Test
-    fun `tryInBackground reuses recorded challenge URL without calling broker again`() = runTest {
+    fun `tryInBackground reuses recorded challenge URL within 3 minutes and requests fresh URL once expired, exchanged, or load-failed`() = runTest {
+        var nowMs = 10_000L
+        LosslessAutoVerify.clock = { nowMs }
         LosslessAutoVerify.setForegroundForTest(false)
         LosslessAutoVerify.recordChallengeUrl(LosslessProvider.Tidal, "https://api.zarz.moe/v2/challenge?id=cached")
         val calls = AtomicInteger(0)
         val outcomes = mutableListOf<Pair<BackgroundVerifyOutcome, Boolean>>()
 
+        // Within 3-minute TTL: reuses cached challenge without calling broker.
+        nowMs += LosslessAutoVerify.CHALLENGE_URL_TTL_MS - 1L
         val first = LosslessAutoVerify.tryInBackground(
             provider = LosslessProvider.Tidal,
             verificationUrl = { calls.incrementAndGet(); "" },
             onOutcome = { _, o, alerted -> outcomes += o to alerted },
         )
-        val second = LosslessAutoVerify.tryInBackground(
+        assertEquals(0, calls.get())
+        assertEquals(BackgroundVerifyOutcome.NeedsPerson("https://api.zarz.moe/v2/challenge?id=cached"), first)
+
+        // Past 3-minute TTL (P2-4): stale URL is dropped and broker is called afresh.
+        nowMs += 1L
+        val afterExpiry = LosslessAutoVerify.tryInBackground(
+            provider = LosslessProvider.Tidal,
+            verificationUrl = { calls.incrementAndGet(); "https://api.zarz.moe/v2/challenge?id=fresh1" },
+            onOutcome = { _, o, alerted -> outcomes += o to alerted },
+        )
+        assertEquals(1, calls.get())
+        assertEquals(BackgroundVerifyOutcome.NeedsPerson("https://api.zarz.moe/v2/challenge?id=fresh1"), afterExpiry)
+
+        // Starting exchangeGrant immediately drops the cached URL even when exchange fails (P2-4).
+        LosslessAutoVerify.install(backgroundScope) {}
+        runCurrent()
+        LosslessAutoVerify.exchangeGrant(
+            provider = LosslessProvider.Tidal,
+            grant = "gr_fail",
+            complete = { _, _ -> throw IllegalStateException("network error") },
+        )
+        runCurrent()
+        val afterFailedExchange = LosslessAutoVerify.tryInBackground(
+            provider = LosslessProvider.Tidal,
+            verificationUrl = { calls.incrementAndGet(); "https://api.zarz.moe/v2/challenge?id=fresh2" },
+            onOutcome = { _, o, alerted -> outcomes += o to alerted },
+        )
+        assertEquals("failed exchange must drop used challenge URL", 2, calls.get())
+        assertEquals(BackgroundVerifyOutcome.NeedsPerson("https://api.zarz.moe/v2/challenge?id=fresh2"), afterFailedExchange)
+
+        // Page load failure drops the cached URL too (P2-4).
+        LosslessAutoVerify.clearChallengeUrl(LosslessProvider.Tidal, "https://api.zarz.moe/v2/challenge?id=fresh2")
+        val afterPageFail = LosslessAutoVerify.tryInBackground(
             provider = LosslessProvider.Tidal,
             verificationUrl = { calls.incrementAndGet(); "" },
             onOutcome = { _, o, alerted -> outcomes += o to alerted },
         )
-
-        assertEquals(0, calls.get())
-        assertEquals(BackgroundVerifyOutcome.NeedsPerson("https://api.zarz.moe/v2/challenge?id=cached"), first)
-        assertEquals(BackgroundVerifyOutcome.NeedsPerson("https://api.zarz.moe/v2/challenge?id=cached"), second)
-        assertEquals(
-            listOf(
-                BackgroundVerifyOutcome.NeedsPerson("https://api.zarz.moe/v2/challenge?id=cached") to false,
-                BackgroundVerifyOutcome.NeedsPerson("https://api.zarz.moe/v2/challenge?id=cached") to true,
-            ),
-            outcomes,
-        )
+        assertEquals("page load failure must drop cached challenge URL", 3, calls.get())
+        assertEquals(BackgroundVerifyOutcome.Granted, afterPageFail)
     }
 
     // ---- Plan 5.2 #14: exchangeGrant result routing -------------------------
+
+    private fun markVerifiedInStore(provider: LosslessProvider, suffix: String = "1") {
+        val key = when (provider) {
+            LosslessProvider.Tidal -> "zarz_session_tidal-web"
+            LosslessProvider.Qobuz -> "zarz_session_qobuz-web"
+        }
+        store[key] =
+            """{"install_id":"i","session_id":"s$suffix","session_secret":"k$suffix","expires_at":"2999-01-01T00:00:00Z"}"""
+        provider.session.reload()
+    }
 
     @Test
     fun `exchangeGrant routes results to foreground Toast or background notification and clears inFlight`() = runTest {
@@ -744,9 +773,13 @@ class LosslessAutoVerifyTest {
         ) {}
         runCurrent()
 
-        // 1. Foreground success
+        // 1. Foreground success (complete must actually establish a verified session)
         LosslessAutoVerify.setForegroundForTest(true)
-        LosslessAutoVerify.exchangeGrant(LosslessProvider.Tidal, "gr_1", complete = { _, _ -> })
+        LosslessAutoVerify.exchangeGrant(
+            LosslessProvider.Tidal,
+            "gr_1",
+            complete = { p, _ -> markVerifiedInStore(p, "fg1") },
+        )
         runCurrent()
         assertEquals(listOf(Triple(LosslessProvider.Tidal, true, null)), fgEvents)
         assertTrue(bgEvents.isEmpty())
@@ -755,6 +788,7 @@ class LosslessAutoVerifyTest {
 
         // 2. Foreground failure
         fgEvents.clear()
+        LosslessProvider.Tidal.session.forget()
         LosslessAutoVerify.exchangeGrant(LosslessProvider.Tidal, "gr_2", complete = { _, _ -> throw IllegalStateException("bad grant") })
         runCurrent()
         assertEquals(listOf(Triple(LosslessProvider.Tidal, false, "bad grant")), fgEvents)
@@ -764,7 +798,14 @@ class LosslessAutoVerifyTest {
         fgEvents.clear()
         val gate = CompletableDeferred<Unit>()
         LosslessAutoVerify.setForegroundForTest(true)
-        LosslessAutoVerify.exchangeGrant(LosslessProvider.Qobuz, "gr_3", complete = { _, _ -> gate.await() })
+        LosslessAutoVerify.exchangeGrant(
+            LosslessProvider.Qobuz,
+            "gr_3",
+            complete = { p, _ ->
+                gate.await()
+                markVerifiedInStore(p, "bg1")
+            },
+        )
         assertEquals(InFlightKind.EXCHANGING, LosslessAutoVerify.inFlight.value[LosslessProvider.Qobuz])
         assertEquals(LosslessVerifyStage.EXCHANGING, LosslessAutoVerify.activeProgress.value?.stage)
         // User leaves app while exchange is in flight
@@ -790,6 +831,242 @@ class LosslessAutoVerifyTest {
             ),
             bgEvents,
         )
+    }
+
+    // ---- Beta.5 review regressions: P2-1, P2-5, P2-6, P3-3, P3-4, P3-5 ------
+
+    @Test
+    fun `P2-1 install with wanted initially false does not fire onSourceCancelled until a true-to-false transition`() = runTest {
+        val configsBefore = SourceRegistry.configs.value
+        SourceRegistry.configs.value = listOf(
+            SourceConfig(kind = SourceKind.TIDAL, enabled = true),
+            SourceConfig(kind = SourceKind.QOBUZ, enabled = false),
+        )
+        try {
+            // Auto verify starts disabled (default, via load()) -> wanted emits initial false for every provider.
+            LosslessAutoVerify.load()
+            assertFalse(LosslessAutoVerify.enabled.value)
+            val cancelled = mutableListOf<LosslessProvider>()
+            LosslessAutoVerify.install(
+                backgroundScope,
+                onSourceCancelled = { cancelled += it },
+            ) {}
+            runCurrent()
+            assertTrue("initial wanted=false at startup must not wipe expiry notifications", cancelled.isEmpty())
+
+            // Turning auto verify on then turning Tidal off transitions true -> false and cancels Tidal only.
+            LosslessAutoVerify.setEnabled(true)
+            runCurrent()
+            assertTrue(cancelled.isEmpty())
+
+            SourceRegistry.configs.value = listOf(
+                SourceConfig(kind = SourceKind.TIDAL, enabled = false),
+                SourceConfig(kind = SourceKind.QOBUZ, enabled = false),
+            )
+            runCurrent()
+            assertEquals(listOf(LosslessProvider.Tidal), cancelled)
+        } finally {
+            SourceRegistry.configs.value = configsBefore
+        }
+    }
+
+    @Test
+    fun `P2-5 cancelling shared bootstrap Deferred on source toggle-off does not kill background auto-verify collector`() = runTest {
+        val configsBefore = SourceRegistry.configs.value
+        LosslessProvider.Tidal.session.forget()
+        SourceRegistry.configs.value = listOf(SourceConfig(kind = SourceKind.TIDAL, enabled = true))
+        try {
+            val firstGate = CompletableDeferred<String>()
+            val calls = AtomicInteger(0)
+            val outcomes = mutableListOf<Pair<LosslessProvider, BackgroundVerifyOutcome>>()
+
+            LosslessAutoVerify.setEnabled(true)
+            LosslessAutoVerify.setForegroundForTest(false)
+            LosslessAutoVerify.request(LosslessProvider.Tidal)
+            LosslessAutoVerify.install(
+                backgroundScope,
+                onBackgroundOutcome = { p, o, _ -> outcomes += p to o },
+                verificationUrl = { provider ->
+                    val n = calls.incrementAndGet()
+                    if (n == 1) {
+                        firstGate.await()
+                    } else {
+                        markVerifiedInStore(provider, "after-cancel")
+                        ""
+                    }
+                },
+            ) {}
+            runCurrent()
+            assertEquals("first background bootstrap must be in flight", 1, calls.get())
+
+            // User switches source off while bootstrap is in flight -> cancels shared Deferred.
+            SourceRegistry.configs.value = listOf(SourceConfig(kind = SourceKind.TIDAL, enabled = false))
+            runCurrent()
+            assertNull(LosslessAutoVerify.inFlight.value[LosslessProvider.Tidal])
+
+            // User switches source back on and triggers background verification again.
+            SourceRegistry.configs.value = listOf(SourceConfig(kind = SourceKind.TIDAL, enabled = true))
+            LosslessAutoVerify.request(LosslessProvider.Tidal)
+            runCurrent()
+
+            assertEquals("collector must stay alive after Deferred cancel and run second check", 2, calls.get())
+            assertEquals(listOf(LosslessProvider.Tidal to BackgroundVerifyOutcome.Granted), outcomes)
+        } finally {
+            SourceRegistry.configs.value = configsBefore
+            LosslessProvider.Tidal.session.forget()
+        }
+    }
+
+    @Test
+    fun `P2-6 forgetting session mid-exchange suppresses fake verified toast and background success alert`() = runTest {
+        val fgEvents = mutableListOf<Triple<LosslessProvider, Boolean, String?>>()
+        val bgEvents = mutableListOf<Triple<LosslessProvider, BackgroundVerifyOutcome, Boolean>>()
+        LosslessAutoVerify.install(
+            backgroundScope,
+            onBackgroundOutcome = { p, o, alerted -> bgEvents += Triple(p, o, alerted) },
+            onForegroundResult = { p, ok, msg -> fgEvents += Triple(p, ok, msg) },
+        ) {}
+        runCurrent()
+
+        // Foreground: source turned off -> session.forget() -> complete returns normally with verified=false.
+        LosslessAutoVerify.setForegroundForTest(true)
+        val fgGate = CompletableDeferred<Unit>()
+        var completed = false
+        LosslessAutoVerify.exchangeGrant(
+            provider = LosslessProvider.Tidal,
+            grant = "gr_forgotten_fg",
+            complete = { p, _ ->
+                fgGate.await()
+                // Simulates ZarzSession.completeGrant discarding result after forget() bumped generation.
+                p.session.forget()
+            },
+            onComplete = { completed = true },
+        )
+        fgGate.complete(Unit)
+        runCurrent()
+        assertTrue("onComplete still runs so dialog closes cleanly", completed)
+        assertTrue("must not toast verified when session was forgotten mid-exchange", fgEvents.isEmpty())
+        assertTrue(bgEvents.isEmpty())
+
+        // Background: same discard must not post a background success or failure notification.
+        LosslessAutoVerify.setForegroundForTest(false)
+        LosslessAutoVerify.exchangeGrant(
+            provider = LosslessProvider.Qobuz,
+            grant = "gr_forgotten_bg",
+            complete = { p, _ -> p.session.forget() },
+        )
+        runCurrent()
+        assertTrue(fgEvents.isEmpty())
+        assertTrue("must not post background success/failure when exchange result was discarded", bgEvents.isEmpty())
+    }
+
+    @Test
+    fun `P3-3 requestManualVerify moves an already-queued tail provider to the front of pending`() {
+        LosslessAutoVerify.request(LosslessProvider.Tidal)
+        LosslessAutoVerify.request(LosslessProvider.Qobuz)
+        assertEquals(listOf(LosslessProvider.Tidal, LosslessProvider.Qobuz), LosslessAutoVerify.pending.value)
+
+        LosslessAutoVerify.requestManualVerify(LosslessProvider.Qobuz)
+        assertEquals(listOf(LosslessProvider.Qobuz, LosslessProvider.Tidal), LosslessAutoVerify.pending.value)
+        assertEquals(LosslessQueuePosition(1, 2), LosslessAutoVerify.queuePosition(LosslessProvider.Qobuz))
+        assertEquals(LosslessQueuePosition(2, 2), LosslessAutoVerify.queuePosition(LosslessProvider.Tidal))
+    }
+
+    @Test
+    fun `P3-4 second exchangeGrant while in flight still invokes its onComplete when active job finishes`() = runTest {
+        LosslessAutoVerify.install(backgroundScope) {}
+        runCurrent()
+
+        val gate = CompletableDeferred<Unit>()
+        var firstDone = false
+        var secondDone = false
+        val job1 = LosslessAutoVerify.exchangeGrant(
+            provider = LosslessProvider.Tidal,
+            grant = "gr_first",
+            complete = { p, _ ->
+                gate.await()
+                markVerifiedInStore(p, "p34")
+            },
+            onComplete = { firstDone = true },
+        )
+        val job2 = LosslessAutoVerify.exchangeGrant(
+            provider = LosslessProvider.Tidal,
+            grant = "gr_second",
+            complete = { _, _ -> error("second complete must not run while first is active") },
+            onComplete = { secondDone = true },
+        )
+        assertSame(job1, job2)
+        assertFalse(firstDone)
+        assertFalse(secondDone)
+
+        gate.complete(Unit)
+        runCurrent()
+        assertTrue(firstDone)
+        assertTrue("second caller's onComplete must also be invoked when exchange finishes", secondDone)
+    }
+
+    @Test
+    fun `P3-5 afterActiveExchange defers switch-off while exchange runs and lets exchange outcome decide`() = runTest {
+        val configsBefore = SourceRegistry.configs.value
+        val tidalCfg = SourceConfig(id = "tidal-p35", kind = SourceKind.TIDAL, enabled = true)
+        val qobuzCfg = SourceConfig(id = "qobuz-p35", kind = SourceKind.QOBUZ, enabled = true)
+        SourceRegistry.configs.value = listOf(tidalCfg, qobuzCfg)
+        try {
+            LosslessAutoVerify.install(backgroundScope) {}
+            runCurrent()
+
+            // 1. Dialog closes mid-exchange; exchange SUCCEEDS -> switch stays ON.
+            val okGate = CompletableDeferred<Unit>()
+            LosslessAutoVerify.exchangeGrant(
+                provider = LosslessProvider.Tidal,
+                grant = "gr_p35_ok",
+                complete = { p, _ ->
+                    okGate.await()
+                    markVerifiedInStore(p, "p35ok")
+                },
+            )
+            LosslessAutoVerify.afterActiveExchange(LosslessProvider.Tidal) {
+                if (!LosslessProvider.Tidal.session.verified.value) {
+                    SourceRegistry.setEnabled(tidalCfg.id, false)
+                }
+            }
+            assertTrue("switch must not turn off before exchange finishes", SourceRegistry.config(tidalCfg.id)!!.enabled)
+            okGate.complete(Unit)
+            runCurrent()
+            assertTrue("switch must stay ON when exchange verifies session", SourceRegistry.config(tidalCfg.id)!!.enabled)
+
+            // 2. Dialog closes mid-exchange; exchange FAILS -> switch turns OFF after failure.
+            val failGate = CompletableDeferred<Unit>()
+            LosslessAutoVerify.exchangeGrant(
+                provider = LosslessProvider.Qobuz,
+                grant = "gr_p35_fail",
+                complete = { _, _ ->
+                    failGate.await()
+                    throw IllegalStateException("broker rejected")
+                },
+            )
+            LosslessAutoVerify.afterActiveExchange(LosslessProvider.Qobuz) {
+                if (!LosslessProvider.Qobuz.session.verified.value) {
+                    SourceRegistry.setEnabled(qobuzCfg.id, false)
+                }
+            }
+            assertTrue("switch waits for in-flight exchange", SourceRegistry.config(qobuzCfg.id)!!.enabled)
+            failGate.complete(Unit)
+            runCurrent()
+            assertFalse("switch must turn OFF once exchange fails", SourceRegistry.config(qobuzCfg.id)!!.enabled)
+
+            // 3. No active exchange (dialog cancelled before captcha) -> turns OFF immediately.
+            SourceRegistry.setEnabled(qobuzCfg.id, true)
+            LosslessAutoVerify.afterActiveExchange(LosslessProvider.Qobuz) {
+                if (!LosslessProvider.Qobuz.session.verified.value) {
+                    SourceRegistry.setEnabled(qobuzCfg.id, false)
+                }
+            }
+            assertFalse(SourceRegistry.config(qobuzCfg.id)!!.enabled)
+        } finally {
+            SourceRegistry.configs.value = configsBefore
+            LosslessProvider.all.forEach { it.session.forget() }
+        }
     }
 
     // ---- Plan 5.2 #15: progress vs result notification IDs ------------------

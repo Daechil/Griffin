@@ -157,12 +157,15 @@ fun SourcesScreen(
     val qobuzUntil by LosslessProvider.Qobuz.session.expiresAtMs.collectAsStateWithLifecycle()
     val autoVerify by LosslessAutoVerify.enabled.collectAsStateWithLifecycle()
     // The built-in Tidal/Qobuz source being verified, and its row: closed
-    // without a session, the switch goes back off.
+    // without a session, the switch goes back off — unless a grant exchange is
+    // already in flight, in which case its result decides the switch state.
     var verifying by remember { mutableStateOf<Pair<LosslessProvider, String>?>(null) }
     verifying?.let { (provider, configId) ->
         LosslessVerifyDialog(provider) {
-            if (!provider.session.verified.value) SourceRegistry.setEnabled(configId, false)
             verifying = null
+            LosslessAutoVerify.afterActiveExchange(provider) {
+                if (!provider.session.verified.value) SourceRegistry.setEnabled(configId, false)
+            }
         }
     }
 

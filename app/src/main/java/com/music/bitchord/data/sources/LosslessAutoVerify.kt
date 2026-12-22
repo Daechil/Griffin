@@ -15,6 +15,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -171,6 +172,14 @@ object LosslessAutoVerify {
     private const val KEY = "ko_auto_verify"
     private const val TAG = "BitChord"
 
+    /** How long a broker challenge URL stays reusable before a fresh `/bootstrap` is required. */
+    internal const val CHALLENGE_URL_TTL_MS = 3 * 60_000L
+
+    private data class CachedChallenge(
+        val url: String,
+        val recordedAtMs: Long,
+    )
+
     private val queueLock = Any()
     private val bgSequenceMutex = Mutex()
     private val fallbackScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -178,11 +187,15 @@ object LosslessAutoVerify {
     private var batchCompleted = 0
     private var batchTotal = 0
 
-    private val lastChallengeUrl = mutableMapOf<LosslessProvider, String>()
+    private val lastChallengeUrl = mutableMapOf<LosslessProvider, CachedChallenge>()
     private val alertedProviders = mutableSetOf<LosslessProvider>()
     private val backgroundSuccessPosted = mutableSetOf<LosslessProvider>()
     private val activeBootstraps = mutableMapOf<LosslessProvider, Deferred<BootstrapResult>>()
     private val activeExchanges = mutableMapOf<LosslessProvider, Job>()
+    private val activeExchangeListeners = mutableMapOf<LosslessProvider, MutableList<() -> Unit>>()
+
+    /** Monotonic clock seam in milliseconds for deterministic JVM unit tests. */
+    internal var clock: () -> Long = { System.nanoTime() / 1_000_000L }
 
     @Volatile private var appScope: CoroutineScope? = null
     @Volatile private var backgroundOutcomeCallback: (LosslessProvider, BackgroundVerifyOutcome, Boolean) -> Unit =
@@ -241,21 +254,16 @@ object LosslessAutoVerify {
      */
     fun install(
         scope: CoroutineScope,
-        needsPerson: (LosslessProvider) -> Unit = {},
-        onVerifyingChanged: (LosslessProvider, Boolean) -> Unit = { _, _ -> },
-        onBackgroundOutcome: ((LosslessProvider, BackgroundVerifyOutcome, Boolean) -> Unit)? = null,
+        onBackgroundOutcome: (LosslessProvider, BackgroundVerifyOutcome, Boolean) -> Unit = { _, _, _ -> },
         onForegroundResult: (LosslessProvider, Boolean, String?) -> Unit = { _, _, _ -> },
         onProgressNotificationOps: (ProgressNotificationOps) -> Unit = {},
         onSourceCancelled: (LosslessProvider) -> Unit = {},
         onVerifiedDismissResult: (LosslessProvider) -> Unit = {},
+        verificationUrl: suspend (LosslessProvider) -> String = { it.session.verificationUrl() },
         observe: (DefaultLifecycleObserver) -> Unit = { ProcessLifecycleOwner.get().lifecycle.addObserver(it) },
     ) {
         appScope = scope
-        val resolvedBackgroundOutcome: (LosslessProvider, BackgroundVerifyOutcome, Boolean) -> Unit =
-            onBackgroundOutcome ?: { provider, outcome, _ ->
-                if (outcome is BackgroundVerifyOutcome.NeedsPerson) needsPerson(provider)
-            }
-        backgroundOutcomeCallback = resolvedBackgroundOutcome
+        backgroundOutcomeCallback = onBackgroundOutcome
         foregroundResultCallback = onForegroundResult
 
         scope.launch {
@@ -329,12 +337,16 @@ object LosslessAutoVerify {
 
             // Source switched off (or auto verify off): drop any pending or in-flight check
             // and reset alert sound suppression so the next unverified window alerts normally.
+            // Only act on a true -> false transition so an initial startup `false` never wipes
+            // pre-existing session-expiry reminder notifications sharing the same notification ID.
             scope.launch {
+                var wasWanted = false
                 wanted.collect { isWanted ->
-                    if (!isWanted) {
+                    if (wasWanted && !isWanted) {
                         cancelProviderState(provider)
                         onSourceCancelled(provider)
                     }
+                    wasWanted = isWanted
                 }
             }
 
@@ -375,12 +387,18 @@ object LosslessAutoVerify {
                                 manualDialogOpen = provider in _manualDialogOpen.value,
                             )
                             if (stillDue) {
-                                tryInBackground(
-                                    provider = provider,
-                                    needsPerson = needsPerson,
-                                    onVerifyingChanged = onVerifyingChanged,
-                                    onOutcome = resolvedBackgroundOutcome,
-                                )
+                                try {
+                                    tryInBackground(
+                                        provider = provider,
+                                        verificationUrl = verificationUrl,
+                                        onOutcome = onBackgroundOutcome,
+                                    )
+                                } catch (e: CancellationException) {
+                                    // Cancelling the shared bootstrap Deferred when a source or
+                                    // auto-verify is toggled off must not kill this collector;
+                                    // rethrow only if the collector's own scope was cancelled.
+                                    coroutineContext.ensureActive()
+                                }
                             }
                         }
                     }
@@ -475,71 +493,106 @@ object LosslessAutoVerify {
         complete: suspend (LosslessProvider, String) -> Unit = { p, g -> p.session.completeGrant(g) },
         onComplete: () -> Unit = {},
     ): Job {
-        val existing = synchronized(queueLock) {
-            activeExchanges[provider]?.takeIf { it.isActive }
-        }
-        if (existing != null) return existing
-
-        setManualDialogOpen(provider, false)
-        synchronized(queueLock) {
-            _inFlight.value = _inFlight.value + (provider to InFlightKind.EXCHANGING)
-        }
-        reportStage(provider, LosslessVerifyStage.EXCHANGING)
-
         val scope = appScope ?: fallbackScope
-        val job = scope.launch {
-            var succeeded = false
-            var errorMessage: String? = null
-            try {
-                complete(provider, grant)
-                succeeded = true
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                errorMessage = e.message
-            } finally {
-                synchronized(queueLock) {
-                    if (succeeded && !_foreground.value) {
-                        backgroundSuccessPosted.add(provider)
+        var startedHere = false
+        val job = synchronized(queueLock) {
+            activeExchanges[provider]?.takeIf { it.isActive }?.let { active ->
+                activeExchangeListeners.getOrPut(provider) { mutableListOf() }.add(onComplete)
+                return@synchronized active
+            }
+            _manualDialogOpen.value = _manualDialogOpen.value - provider
+            // Drop the one-use challenge URL as soon as exchange starts so a failed exchange
+            // never re-uses a spent URL on subsequent background checks or dialog opens.
+            lastChallengeUrl.remove(provider)
+            _inFlight.value = _inFlight.value + (provider to InFlightKind.EXCHANGING)
+            activeExchangeListeners.getOrPut(provider) { mutableListOf() }.add(onComplete)
+
+            val created = scope.launch(start = CoroutineStart.LAZY) {
+                var succeeded = false
+                var discarded = false
+                var errorMessage: String? = null
+                var completionCallbacks: List<() -> Unit> = emptyList()
+                val self = coroutineContext[Job]
+                try {
+                    complete(provider, grant)
+                    if (provider.session.verified.value) {
+                        succeeded = true
+                    } else {
+                        // Source was turned off (session.forget()) mid-exchange: completeGrant
+                        // discarded the session silently, so do not announce success or failure.
+                        discarded = true
                     }
-                    activeExchanges.remove(provider)
-                    if (_inFlight.value[provider] == InFlightKind.EXCHANGING) {
-                        _inFlight.value = _inFlight.value - provider
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    errorMessage = e.message
+                } finally {
+                    synchronized(queueLock) {
+                        if (succeeded && !_foreground.value) {
+                            backgroundSuccessPosted.add(provider)
+                        }
+                        if (activeExchanges[provider] === self) {
+                            activeExchanges.remove(provider)
+                        }
+                        completionCallbacks = activeExchangeListeners.remove(provider).orEmpty()
+                        if (_inFlight.value[provider] == InFlightKind.EXCHANGING) {
+                            _inFlight.value = _inFlight.value - provider
+                        }
+                        if (succeeded) {
+                            lastChallengeUrl.remove(provider)
+                            alertedProviders.remove(provider)
+                            _manualVerifyRequested.value = _manualVerifyRequested.value - provider
+                        }
                     }
-                    if (succeeded) {
-                        lastChallengeUrl.remove(provider)
-                        alertedProviders.remove(provider)
-                        _manualVerifyRequested.value = _manualVerifyRequested.value - provider
+                    clearProgress(provider)
+                }
+
+                if (!discarded) {
+                    if (_foreground.value) {
+                        foregroundResultCallback(provider, succeeded, errorMessage)
+                    } else if (succeeded) {
+                        backgroundOutcomeCallback(provider, BackgroundVerifyOutcome.Granted, false)
+                    } else {
+                        val alreadyAlerted = markAndCheckAlreadyAlerted(provider)
+                        backgroundOutcomeCallback(provider, BackgroundVerifyOutcome.Failed(errorMessage), alreadyAlerted)
                     }
                 }
-                clearProgress(provider)
+                finished(provider)
+                completionCallbacks.forEach { it() }
             }
-
-            if (_foreground.value) {
-                foregroundResultCallback(provider, succeeded, errorMessage)
-            } else if (succeeded) {
-                backgroundOutcomeCallback(provider, BackgroundVerifyOutcome.Granted, false)
-            } else {
-                val alreadyAlerted = markAndCheckAlreadyAlerted(provider)
-                backgroundOutcomeCallback(provider, BackgroundVerifyOutcome.Failed(errorMessage), alreadyAlerted)
-            }
-            finished(provider)
-            onComplete()
+            activeExchanges[provider] = created
+            startedHere = true
+            created
         }
-        synchronized(queueLock) {
-            if (job.isActive) activeExchanges[provider] = job
+        if (startedHere) {
+            reportStage(provider, LosslessVerifyStage.EXCHANGING)
+            job.start()
         }
         return job
     }
 
+    /**
+     * Runs [action] once any currently active grant exchange for [provider] settles,
+     * or immediately if no exchange is running. Lets the Sources screen defer turning
+     * off a switch when the user closes the captcha dialog while the exchange is in flight.
+     */
+    internal fun afterActiveExchange(provider: LosslessProvider, action: () -> Unit) {
+        val deferred = synchronized(queueLock) {
+            if (activeExchanges[provider]?.isActive == true) {
+                activeExchangeListeners.getOrPut(provider) { mutableListOf() }.add(action)
+                true
+            } else {
+                false
+            }
+        }
+        if (!deferred) action()
+    }
+
     internal suspend fun tryInBackground(
         provider: LosslessProvider,
-        needsPerson: (LosslessProvider) -> Unit = {},
-        onVerifyingChanged: (LosslessProvider, Boolean) -> Unit = { _, _ -> },
         verificationUrl: suspend (LosslessProvider) -> String = { it.session.verificationUrl() },
         onOutcome: (LosslessProvider, BackgroundVerifyOutcome, Boolean) -> Unit = { p, outcome, alreadyAlerted ->
             backgroundOutcomeCallback(p, outcome, alreadyAlerted)
-            if (outcome is BackgroundVerifyOutcome.NeedsPerson) needsPerson(p)
         },
     ): BackgroundVerifyOutcome? {
         val blocked = synchronized(queueLock) {
@@ -547,7 +600,7 @@ object LosslessAutoVerify {
         }
         if (blocked) return null
 
-        val cachedChallenge = synchronized(queueLock) { lastChallengeUrl[provider] }
+        val cachedChallenge = synchronized(queueLock) { freshChallengeUrlLocked(provider) }
         if (cachedChallenge != null) {
             TrackLog.d(TAG, "Auto verify ${provider.label} in the background: reusing cached challenge")
             if (!_foreground.value) {
@@ -561,7 +614,6 @@ object LosslessAutoVerify {
         }
 
         reportStage(provider, LosslessVerifyStage.VERIFYING)
-        onVerifyingChanged(provider, true)
         val outcome = try {
             when (val result = awaitBootstrap(provider, verificationUrl)) {
                 BootstrapResult.Granted -> BackgroundVerifyOutcome.Granted
@@ -570,7 +622,6 @@ object LosslessAutoVerify {
             }
         } finally {
             if (!_foreground.value) clearProgress(provider)
-            onVerifyingChanged(provider, false)
         }
 
         // Returned to foreground while /bootstrap was in flight: the foreground host shares
@@ -642,8 +693,8 @@ object LosslessAutoVerify {
         synchronized(queueLock) {
             _manualVerifyRequested.value = _manualVerifyRequested.value + provider
             val current = _pending.value
-            if (provider !in current) {
-                val updated = listOf(provider) + current
+            val updated = listOf(provider) + (current - provider)
+            if (updated != current) {
                 batchTotal = maxOf(batchTotal, batchCompleted + updated.size)
                 publishQueueLocked(updated)
             }
@@ -673,8 +724,24 @@ object LosslessAutoVerify {
     internal fun recordChallengeUrl(provider: LosslessProvider, url: String) {
         if (url.isBlank()) return
         synchronized(queueLock) {
-            lastChallengeUrl[provider] = url
+            lastChallengeUrl[provider] = CachedChallenge(url = url, recordedAtMs = clock())
         }
+    }
+
+    internal fun clearChallengeUrl(provider: LosslessProvider, expectedUrl: String? = null) {
+        synchronized(queueLock) {
+            if (expectedUrl == null || lastChallengeUrl[provider]?.url == expectedUrl) {
+                lastChallengeUrl.remove(provider)
+            }
+        }
+    }
+
+    private fun freshChallengeUrlLocked(provider: LosslessProvider): String? {
+        val entry = lastChallengeUrl[provider] ?: return null
+        val ageMs = clock() - entry.recordedAtMs
+        if (ageMs in 0 until CHALLENGE_URL_TTL_MS) return entry.url
+        lastChallengeUrl.remove(provider)
+        return null
     }
 
     internal fun consumeManualVerify(provider: LosslessProvider): Pair<Boolean, String?> =
@@ -683,7 +750,7 @@ object LosslessAutoVerify {
             if (direct) {
                 _manualVerifyRequested.value = _manualVerifyRequested.value - provider
             }
-            direct to lastChallengeUrl[provider]
+            direct to freshChallengeUrlLocked(provider)
         }
 
     /**
@@ -764,6 +831,7 @@ object LosslessAutoVerify {
             activeBootstraps.clear()
             exchanges = activeExchanges.values.toList()
             activeExchanges.clear()
+            activeExchangeListeners.clear()
             _inFlight.value = emptyMap()
             _manualDialogOpen.value = emptySet()
             _dialogVisible.value = emptySet()
@@ -776,6 +844,7 @@ object LosslessAutoVerify {
         }
         bootstraps.forEach { it.cancel() }
         exchanges.forEach { it.cancel() }
+        clock = { System.nanoTime() / 1_000_000L }
         _foreground.value = false
         _enabled.value = false
         appScope = null

@@ -563,7 +563,10 @@ private fun SilentLosslessVerify(provider: LosslessProvider, onDone: () -> Unit,
     }
     val gate = remember(current, tries) { SilentVerifyGate() }
     DisposableEffect(current, tries) {
-        val view = UnseenWebView(context).loadVerification(current) { grant ->
+        val view = UnseenWebView(context).loadVerification(
+            url = current,
+            onMainFrameError = { LosslessAutoVerify.clearChallengeUrl(provider, current) },
+        ) { grant ->
             if (!gate.tryClaimGrant()) return@loadVerification
             TrackLog.d(TAG, "Auto verify ${provider.label}: passed without a person")
             exchanging = true

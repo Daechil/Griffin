@@ -34,12 +34,6 @@ internal enum class VerifyNotificationKind {
     FAILED,
 }
 
-internal enum class VerifyTapAction {
-    OPEN_APP_ONLY,
-    OPEN_MANUAL_VERIFY,
-    RETRY_VERIFY,
-}
-
 internal enum class NotificationBlockReason {
     ALLOWED,
     NOTIFICATIONS_DISABLED,
@@ -56,7 +50,6 @@ internal data class VerifyNotificationSpec(
     val progressCurrent: Int,
     val timeoutMs: Long?,
     val cancelProgressBeforePost: Boolean,
-    val tapAction: VerifyTapAction,
 )
 
 internal enum class NotificationIntentAction {
@@ -87,7 +80,6 @@ internal fun verifyNotificationSpec(
                 progressCurrent = if (multi) (queueIndex - 1).coerceIn(0, queueTotal) else 0,
                 timeoutMs = LosslessReminderAlarms.PROGRESS_TIMEOUT_MS,
                 cancelProgressBeforePost = false,
-                tapAction = VerifyTapAction.OPEN_APP_ONLY,
             )
         }
         VerifyNotificationKind.SUCCEEDED -> VerifyNotificationSpec(
@@ -100,7 +92,6 @@ internal fun verifyNotificationSpec(
             progressCurrent = 0,
             timeoutMs = LosslessReminderAlarms.SUCCESS_TIMEOUT_MS,
             cancelProgressBeforePost = true,
-            tapAction = VerifyTapAction.OPEN_APP_ONLY,
         )
         VerifyNotificationKind.NEEDS_PERSON -> VerifyNotificationSpec(
             shouldPost = shouldPost,
@@ -112,7 +103,6 @@ internal fun verifyNotificationSpec(
             progressCurrent = 0,
             timeoutMs = null,
             cancelProgressBeforePost = true,
-            tapAction = VerifyTapAction.OPEN_MANUAL_VERIFY,
         )
         VerifyNotificationKind.FAILED -> VerifyNotificationSpec(
             shouldPost = shouldPost,
@@ -124,7 +114,6 @@ internal fun verifyNotificationSpec(
             progressCurrent = 0,
             timeoutMs = null,
             cancelProgressBeforePost = true,
-            tapAction = VerifyTapAction.RETRY_VERIFY,
         )
     }
 }
