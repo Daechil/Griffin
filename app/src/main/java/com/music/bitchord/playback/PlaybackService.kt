@@ -2346,15 +2346,11 @@ class PlaybackService : MediaLibraryService() {
                         AudioCache.recordServed(dataSpec, resolvedUrl)
                     }
                 }
-                object : DataSource by resolving {
-                    override fun open(dataSpec: DataSpec): Long {
-                        val bytes = resolving.open(dataSpec)
-                        if (dataSpec.uri.authority == "source" &&
-                            dataSpec.uri.getQueryParameter(DIRECT_YOUTUBE_PARAMETER) != "1"
-                        ) {
-                            SourceLinkCache.markOpened(dataSpec.uri.toString(), lastResolvedUrl)
-                        }
-                        return bytes
+                SourceOpenTrackingDataSource(resolving) { dataSpec ->
+                    if (dataSpec.uri.authority == "source" &&
+                        dataSpec.uri.getQueryParameter(DIRECT_YOUTUBE_PARAMETER) != "1"
+                    ) {
+                        SourceLinkCache.markOpened(dataSpec.uri.toString(), lastResolvedUrl)
                     }
                 }
             }

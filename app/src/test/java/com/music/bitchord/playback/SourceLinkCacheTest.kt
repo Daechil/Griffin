@@ -331,4 +331,54 @@ class SourceLinkCacheTest {
         assertNull("evicted dead link must not be served to subsequent opens", SourceLinkCache.get(uri))
         assertEquals(0, SourceLinkCache.size())
     }
+
+    @Test
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    fun openTrackingDataSourceForwardsResponseHeadersAndLifecycleCalls() {
+        val expectedHeaders = mapOf(
+            "Content-Type" to listOf("audio/flac"),
+            "icy-metaint" to listOf("16000"),
+        )
+        var listenerAdded = false
+        var closed = false
+        val delegate = object : androidx.media3.datasource.DataSource {
+            override fun addTransferListener(transferListener: androidx.media3.datasource.TransferListener) {
+                listenerAdded = true
+            }
+
+            override fun open(dataSpec: androidx.media3.datasource.DataSpec): Long = 4096L
+
+            override fun read(buffer: ByteArray, offset: Int, length: Int): Int = 128
+
+            override fun getUri(): android.net.Uri? = null
+
+            override fun getResponseHeaders(): Map<String, List<String>> = expectedHeaders
+
+            override fun close() {
+                closed = true
+            }
+        }
+        val resolving = androidx.media3.datasource.ResolvingDataSource(delegate) { it }
+        // Sanity check: plain Kotlin `by` delegation drops Java default getResponseHeaders() on Media3.
+        val brokenByDelegation: androidx.media3.datasource.DataSource =
+            object : androidx.media3.datasource.DataSource by resolving {}
+        assertEquals(emptyMap<String, List<String>>(), brokenByDelegation.responseHeaders)
+
+        val wrappedResolving: androidx.media3.datasource.DataSource = SourceOpenTrackingDataSource(resolving) {}
+        assertEquals(expectedHeaders, wrappedResolving.responseHeaders)
+
+        val wrappedDirect: androidx.media3.datasource.DataSource = SourceOpenTrackingDataSource(delegate) {}
+        assertEquals(expectedHeaders, wrappedDirect.responseHeaders)
+        wrappedDirect.addTransferListener(object : androidx.media3.datasource.TransferListener {
+            override fun onTransferInitializing(source: androidx.media3.datasource.DataSource, dataSpec: androidx.media3.datasource.DataSpec, isNetwork: Boolean) {}
+            override fun onTransferStart(source: androidx.media3.datasource.DataSource, dataSpec: androidx.media3.datasource.DataSpec, isNetwork: Boolean) {}
+            override fun onBytesTransferred(source: androidx.media3.datasource.DataSource, dataSpec: androidx.media3.datasource.DataSpec, isNetwork: Boolean, bytesTransferred: Int) {}
+            override fun onTransferEnd(source: androidx.media3.datasource.DataSource, dataSpec: androidx.media3.datasource.DataSpec, isNetwork: Boolean) {}
+        })
+        assertTrue(listenerAdded)
+        assertNull(wrappedDirect.uri)
+        assertEquals(128, wrappedDirect.read(ByteArray(16), 0, 16))
+        wrappedDirect.close()
+        assertTrue(closed)
+    }
 }

@@ -181,3 +181,36 @@ internal fun decideSourceRecovery(
         shouldRetry = canRetry,
     )
 }
+
+/**
+ * Wraps a resolving [androidx.media3.datasource.DataSource] to invoke [onOpened] once [open]
+ * succeeds while explicitly forwarding every [androidx.media3.datasource.DataSource] method —
+ * including the Java `default` method [getResponseHeaders], which Kotlin `by` delegation omits
+ * (causing callers above to observe an empty header map for Content-Type / ICY detection).
+ */
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+internal class SourceOpenTrackingDataSource(
+    private val delegate: androidx.media3.datasource.DataSource,
+    private val onOpened: (androidx.media3.datasource.DataSpec) -> Unit,
+) : androidx.media3.datasource.DataSource {
+    override fun addTransferListener(transferListener: androidx.media3.datasource.TransferListener) {
+        delegate.addTransferListener(transferListener)
+    }
+
+    override fun open(dataSpec: androidx.media3.datasource.DataSpec): Long {
+        val bytes = delegate.open(dataSpec)
+        onOpened(dataSpec)
+        return bytes
+    }
+
+    override fun read(buffer: ByteArray, offset: Int, length: Int): Int =
+        delegate.read(buffer, offset, length)
+
+    override fun getUri(): android.net.Uri? = delegate.uri
+
+    override fun getResponseHeaders(): Map<String, List<String>> = delegate.responseHeaders
+
+    override fun close() {
+        delegate.close()
+    }
+}

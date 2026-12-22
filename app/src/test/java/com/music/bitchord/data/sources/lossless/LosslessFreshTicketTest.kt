@@ -413,4 +413,148 @@ class LosslessFreshTicketTest {
         assertEquals(listOf("tkt_1", "tkt_2"), seenTickets)
         assertEquals(listOf("s_1", "s_2"), seenSessions)
     }
+
+    // ---- Silent bootstrap transient vs genuine rejection --------------------
+
+    @Test
+    fun silentBootstrapTreatsProxyHtmlCaptivePortalAnd404AsTransientWithCooldown() = runBlocking {
+        val transientReplies = listOf(
+            ZarzSession.TestReply(403, "<html><body>Cloudflare challenge</body></html>"),
+            ZarzSession.TestReply(302, "<html>Moved to captive portal</html>"),
+            ZarzSession.TestReply(404, """{"code":"NOT_FOUND"}"""),
+        )
+        for ((index, reply) in transientReplies.withIndex()) {
+            nowMs = Instant.parse("2026-12-22T12:00:00Z").toEpochMilli() + index * 60_000L
+            seed(LosslessProvider.Tidal, sessionId = "s_keep_$index", secret = "sec_keep_$index")
+            val bootstrapCalls = AtomicInteger(0)
+            LosslessProvider.Tidal.session.transportReplyForTest = { _, url, _, _ ->
+                when {
+                    url.endsWith("/tickets") -> ZarzSession.TestReply(200, """{"ticket_id":"tkt_${bootstrapCalls.get()}"}""")
+                    url.contains("/bootstrap?") -> {
+                        bootstrapCalls.incrementAndGet()
+                        reply
+                    }
+                    url.endsWith("/dl/tid") -> ZarzSession.TestReply(428, """{"code":"VERIFY_REQUIRED","origin":"gateway"}""")
+                    else -> ZarzSession.TestReply(500, "{}")
+                }
+            }
+
+            val err = runCatching { LosslessProvider.Tidal.stream("500") }.exceptionOrNull()
+            assertTrue("HTTP ${reply.code} must be transient ZarzException, got $err", err is ZarzException)
+            assertEquals(1, bootstrapCalls.get())
+            assertTrue("HTTP ${reply.code} must keep session verified", LosslessProvider.Tidal.session.verified.value)
+            assertFalse("HTTP ${reply.code} must not mark session expired", LosslessProvider.Tidal.session.expired.value)
+
+            // Cooldown must suppress an immediate second /bootstrap within BOOTSTRAP_COOLDOWN_MS.
+            nowMs += 500L
+            val cooldownErr = runCatching { LosslessProvider.Tidal.stream("500") }.exceptionOrNull()
+            assertTrue("expected cooldown ZarzException, got $cooldownErr", cooldownErr is ZarzException)
+            assertEquals("cooldown must prevent immediate /bootstrap retry", 1, bootstrapCalls.get())
+            assertTrue(LosslessProvider.Tidal.session.verified.value)
+        }
+    }
+
+    @Test
+    fun silentBootstrapExplicitBrokerRejectionDropsSessionAndThrowsVerificationRequired() = runBlocking {
+        val explicitRejections = listOf(
+            ZarzSession.TestReply(428, """{"code":"VERIFY_REQUIRED","origin":"gateway"}"""),
+            ZarzSession.TestReply(401, """{"code":"SESSION_INVALID","origin":"gateway"}"""),
+            ZarzSession.TestReply(403, """{"code":"CHALLENGE_REQUIRED","origin":"broker"}"""),
+        )
+        for ((index, reply) in explicitRejections.withIndex()) {
+            nowMs = Instant.parse("2026-12-22T13:00:00Z").toEpochMilli() + index * 60_000L
+            seed(LosslessProvider.Qobuz, sessionId = "s_rej_$index", secret = "sec_rej_$index")
+            val bootstrapCalls = AtomicInteger(0)
+            LosslessProvider.Qobuz.session.transportReplyForTest = { _, url, _, _ ->
+                when {
+                    url.endsWith("/tickets") -> ZarzSession.TestReply(200, """{"ticket_id":"tkt_rej_$index"}""")
+                    url.contains("/bootstrap?") -> {
+                        bootstrapCalls.incrementAndGet()
+                        reply
+                    }
+                    url.endsWith("/dl/qbz") -> ZarzSession.TestReply(428, """{"code":"VERIFY_REQUIRED","origin":"gateway"}""")
+                    else -> ZarzSession.TestReply(500, "{}")
+                }
+            }
+
+            val err = runCatching { LosslessProvider.Qobuz.stream("600") }.exceptionOrNull()
+            assertTrue("explicit ${reply.code} rejection must throw VerificationRequired, got $err", err is VerificationRequired)
+            assertEquals(1, bootstrapCalls.get())
+            assertFalse("explicit rejection must drop session", LosslessProvider.Qobuz.session.verified.value)
+            assertTrue("explicit rejection must mark session expired", LosslessProvider.Qobuz.session.expired.value)
+        }
+    }
+
+    // ---- Ticket + outer signature must belong to the same session -----------
+
+    @Test
+    fun remintsTicketWhenCredentialsRotateBetweenTicketAndOuterSign() = runBlocking {
+        seed(LosslessProvider.Tidal, sessionId = "s_1", secret = "sec_1")
+        val ticketSeq = AtomicInteger(0)
+        val ticketSessions = mutableMapOf<String, String>()
+        val downloadPairs = mutableListOf<Pair<String, String>>()
+        val rotatedOnce = AtomicInteger(0)
+
+        LosslessProvider.Tidal.session.transportReplyForTest = { _, url, _, headers ->
+            when {
+                url.endsWith("/tickets") -> {
+                    val mintedSession = headers["X-Zarz-Session"].orEmpty()
+                    val tkt = "tkt_${ticketSeq.incrementAndGet()}"
+                    ticketSessions[tkt] = mintedSession
+                    // Rotate credentials right as the first ticket finishes so the outer
+                    // /dl/tid call sees s_2 while tkt_1 was minted under s_1.
+                    if (rotatedOnce.compareAndSet(0, 1)) {
+                        seed(LosslessProvider.Tidal, sessionId = "s_2", secret = "sec_2")
+                    }
+                    ZarzSession.TestReply(200, """{"ticket_id":"$tkt"}""")
+                }
+                url.endsWith("/dl/tid") -> {
+                    val tkt = headers["X-Zarz-Ticket"].orEmpty()
+                    val sigSession = headers["X-Zarz-Session"].orEmpty()
+                    downloadPairs += tkt to sigSession
+                    if (ticketSessions[tkt] != sigSession) {
+                        ZarzSession.TestReply(400, """{"code":"INVALID_TICKET","origin":"gateway"}""")
+                    } else {
+                        ZarzSession.TestReply(200, successStreamBody(LosslessProvider.Tidal))
+                    }
+                }
+                else -> ZarzSession.TestReply(404, "{}")
+            }
+        }
+
+        val stream = LosslessProvider.Tidal.stream("901")
+        assertNotNull("stream should succeed after re-minting ticket under rotated session", stream)
+        assertEquals(2, ticketSeq.get())
+        assertEquals(listOf("tkt_2" to "s_2"), downloadPairs)
+        assertEquals("s_2", ticketSessions["tkt_2"])
+    }
+
+    @Test
+    fun remintingTicketOnRepeatedRotationIsBoundedAndPreservesSession() = runBlocking {
+        seed(LosslessProvider.Tidal, sessionId = "s_0", secret = "sec_0")
+        val ticketSeq = AtomicInteger(0)
+        val dlCalls = AtomicInteger(0)
+
+        LosslessProvider.Tidal.session.transportReplyForTest = { _, url, _, _ ->
+            when {
+                url.endsWith("/tickets") -> {
+                    val n = ticketSeq.incrementAndGet()
+                    // Rotate on every single ticket mint so the mismatch never settles.
+                    seed(LosslessProvider.Tidal, sessionId = "s_$n", secret = "sec_$n")
+                    ZarzSession.TestReply(200, """{"ticket_id":"tkt_$n"}""")
+                }
+                url.endsWith("/dl/tid") -> {
+                    dlCalls.incrementAndGet()
+                    ZarzSession.TestReply(200, successStreamBody(LosslessProvider.Tidal))
+                }
+                else -> ZarzSession.TestReply(404, "{}")
+            }
+        }
+
+        val err = runCatching { LosslessProvider.Tidal.stream("902") }.exceptionOrNull()
+        assertTrue("expected bounded ZarzException, got $err", err is ZarzException)
+        assertEquals(ZarzSession.MAX_TICKET_SESSION_RETRIES + 1, ticketSeq.get())
+        assertEquals("must never send mismatched /dl/tid", 0, dlCalls.get())
+        assertTrue("bounded retry failure must not drop valid session", LosslessProvider.Tidal.session.verified.value)
+    }
 }

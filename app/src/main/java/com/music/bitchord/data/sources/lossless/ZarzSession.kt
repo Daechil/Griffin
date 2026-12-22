@@ -598,7 +598,10 @@ class ZarzSession(
         }
     }
 
-    private class RateLimitBudget(var attempts: Int = 0) : AbstractCoroutineContextElement(Key) {
+    private class RateLimitBudget(
+        var attempts: Int = 0,
+        var lastSignedRecord: Record? = null,
+    ) : AbstractCoroutineContextElement(Key) {
         companion object Key : CoroutineContext.Key<RateLimitBudget>
     }
 
@@ -631,6 +634,7 @@ class ZarzSession(
         refresh(onlyIfDue = true, foreground = foreground)
         var providerRetries = 0
         var concurrentCredRetries = 0
+        var ticketSessionRetries = 0
         var recoveredOnce = false
         val cleanPath = path.substringBefore('?')
         while (true) {
@@ -643,21 +647,36 @@ class ZarzSession(
             throttle.beforeRequest(foreground)
             // Built per attempt outside [mutex] so a nested /tickets POST never
             // deadlocks, and any ticket failure surfaces without dropping a good
-            // session. Re-read [record] afterwards in case /tickets rotated it.
+            // session. Ensure the ticket and outer signature belong to the same
+            // session: if credentials rotate between minting and signing, re-mint
+            // up to [MAX_TICKET_SESSION_RETRIES] times.
+            budget.lastSignedRecord = null
             val attemptHeaders = headers()
+            val mintedFor = budget.lastSignedRecord ?: beforeHeaders
+            throttle.beforeRequest(foreground)
             val (current, startForgetGen) = synchronized(stateLock) { record to forgetGeneration }
             if (!current.usable(nowInstant())) {
                 TrackLog.w(TAG, "$appVersion: session past its end (${current.expiresAt.ifBlank { "none held" }})")
                 mutex.withLock { loseSuspend(current) }
                 throw VerificationRequired()
             }
-            throttle.beforeRequest(foreground)
+            if (attemptHeaders.isNotEmpty() && !current.sameCredentials(mintedFor)) {
+                if (ticketSessionRetries < MAX_TICKET_SESSION_RETRIES) {
+                    ticketSessionRetries++
+                    continue
+                }
+                throw ZarzException("Session credentials rotated while minting headers for $cleanPath")
+            }
             val signed = signedHeaders(
                 current, method, "/v2$cleanPath", text.orEmpty(),
                 clock(), randomHex(12),
             )
             val response = send(method, BASE + path, text, signed + attemptHeaders)
-            if (response.code in 200..299) return parse(response)
+            if (response.code in 200..299) {
+                val parsed = parse(response)
+                budget.lastSignedRecord = current
+                return parsed
+            }
             val error = runCatching { parse(response) }.getOrNull()
             val safeCode = sanitizeErrorCode(error?.str("code").orEmpty())
             val safeOrigin = sanitizeErrorOrigin(error?.str("origin").orEmpty())
@@ -844,7 +863,17 @@ class ZarzSession(
         if (response.code !in 200..299) {
             val error = runCatching { parse(response) }.getOrNull()
             val challenge = error?.challengeUrl().orEmpty()
-            return@withLock if (challenge.isNotBlank()) RecoveryResult.Challenge(challenge) else RecoveryResult.Rejected
+            if (challenge.isNotBlank()) return@withLock RecoveryResult.Challenge(challenge)
+            val safeCode = sanitizeErrorCode(error?.str("code").orEmpty())
+            val safeOrigin = sanitizeErrorOrigin(error?.str("origin").orEmpty())
+            val safeAction = sanitizeErrorAction(error?.str("action").orEmpty())
+            if (isBootstrapSessionRejection(response.code, safeCode, safeOrigin, safeAction)) {
+                return@withLock RecoveryResult.Rejected
+            }
+            synchronized(stateLock) { lastBootstrapFailureMs = clock() }
+            return@withLock RecoveryResult.Transient(
+                ZarzException(formatHttpError(response.code, "/bootstrap", error)),
+            )
         }
 
         val body = runCatching { parse(response) }.getOrNull() ?: run {
@@ -1059,6 +1088,7 @@ class ZarzSession(
         internal const val EARLY_RENEW_INTERVAL_MS = 60L * 60_000L
         internal const val BOOTSTRAP_COOLDOWN_MS = 2_000L
         internal const val MAX_PROVIDER_RETRY_SECONDS = 3L
+        internal const val MAX_TICKET_SESSION_RETRIES = 2
         private const val SCHEME = "ZARZ-HMAC-V1"
         private const val PREFIX = "X-Zarz-"
         private const val PLATFORM = "extension"
@@ -1140,11 +1170,38 @@ class ZarzSession(
             }
         }
 
+        private val BOOTSTRAP_REJECTION_CODES = setOf(
+            "SESSION_INVALID",
+            "REQUEST_AUTH_INVALID",
+            "VERIFY_REQUIRED",
+            "CHALLENGE_REQUIRED",
+            "CHALLENGE_EXPIRED",
+            "GRANT_INVALID",
+        )
+
         internal fun rejectsSession(statusCode: Int, safeCode: String, safeOrigin: String): Boolean {
             if (safeOrigin.isNotEmpty() && safeOrigin != "gateway") return false
             return (statusCode == 401 && safeCode == "SESSION_INVALID") ||
                 (statusCode == 403 && safeCode == "REQUEST_AUTH_INVALID") ||
                 (statusCode == 428 && safeCode == "VERIFY_REQUIRED")
+        }
+
+        /**
+         * Whether a non-2xx `/bootstrap` reply without a challenge URL is an explicit broker
+         * session rejection rather than an intermediary error (proxy/Cloudflare 403 HTML,
+         * 3xx captive portal, stray 404).
+         */
+        internal fun isBootstrapSessionRejection(
+            statusCode: Int,
+            safeCode: String,
+            safeOrigin: String,
+            safeAction: String = "",
+        ): Boolean {
+            if (statusCode !in 400..499) return false
+            if (safeOrigin.isNotEmpty() && safeOrigin != "gateway" && safeOrigin != "broker") return false
+            if (rejectsSession(statusCode, safeCode, if (safeOrigin == "broker") "" else safeOrigin)) return true
+            if (safeCode in BOOTSTRAP_REJECTION_CODES) return true
+            return safeAction == "reverify" && (safeOrigin == "gateway" || safeOrigin == "broker")
         }
 
         internal fun canRetryProvider(
