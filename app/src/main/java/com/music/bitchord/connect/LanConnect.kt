@@ -95,6 +95,9 @@ object LanConnect {
     /** How often the playhead is compared with what the computer was last told. */
     private const val PUBLISH_TICK_MS = 250L
 
+    /** How long queue edits are gathered before the queue is told once. */
+    private const val QUEUE_EDIT_MS = 200L
+
     /** How far the computer's idea of the playhead may stray before it is corrected. */
     private const val DRIFT_MS = 250L
 
@@ -797,6 +800,7 @@ object LanConnect {
             connecting = false
             controller = c
             c?.addListener(playerEvents)
+            c?.addListener(queueEvents)
             val pending = waiting.toList()
             waiting.clear()
             if (c != null) pending.forEach { it(c) }
@@ -820,6 +824,12 @@ object LanConnect {
         override fun onIsPlayingChanged(isPlaying: Boolean) = publishSoon()
         override fun onPlaybackStateChanged(playbackState: Int) = publishSoon()
     }
+
+    /** A queue edit goes out within a moment, and only when the ids really changed. */
+    private val queueEvents = QueueEvents(
+        later = { main.postDelayed(it, QUEUE_EDIT_MS) },
+        publish = { publish(force = false) },
+    )
 
     private var publishQueued = false
 
@@ -871,6 +881,7 @@ object LanConnect {
         autoplayWatch = null
         if (speaker?.active != true) {
             controller?.removeListener(playerEvents)
+            controller?.removeListener(queueEvents)
             controller?.release()
             controller = null
         }
@@ -913,7 +924,7 @@ object LanConnect {
         }
 
         // The queue, when its window moved or changed.
-        if (!queue && !force) return
+        if (!queueDue(queue || force, previous?.track?.id, state.track?.id)) return
         val count = c.mediaItemCount
         val current = c.currentMediaItemIndex
         if (count == 0 || current < 0 || remote) {
