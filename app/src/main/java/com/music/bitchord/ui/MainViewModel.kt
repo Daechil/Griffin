@@ -108,6 +108,7 @@ import com.music.bitchord.data.sources.TrackMatcher
 import com.music.bitchord.playback.AudioCache
 import com.music.bitchord.playback.BoundedContextRequests
 import com.music.bitchord.playback.DirectSourceGate
+import com.music.bitchord.playback.RepeatedRows
 import com.music.bitchord.playback.contextEntryKey
 import com.music.bitchord.playback.StreamChoice
 import com.music.bitchord.ui.screens.CACHE_FOLDER_BROWSE_ID
@@ -3895,10 +3896,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             fillIn(browseId, snapshot.continuationToken, page.thumbnailUrl)
         }
         val existing = (page.songs as? UiState.Success)?.data ?: return
-        val known = existing.mapTo(HashSet()) { it.contextEntryKey() }
-        val added = snapshot.songs
-            .filter { known.add(it.contextEntryKey()) }
-            .withArtwork(page.thumbnailUrl)
+        val added = RepeatedRows.notOn(existing, snapshot.songs).withArtwork(page.thumbnailUrl)
         // Never move the page's token backwards: a page whose own fill-in is
         // ahead of the service would otherwise hand a later tap a token for
         // songs it already has, which the registry rejects as a duplicate page.

@@ -161,7 +161,7 @@ import com.music.bitchord.data.model.SubscriptionState
 import com.music.bitchord.data.model.UiState
 import com.music.bitchord.data.model.artworkAt
 import com.music.bitchord.data.model.durationMillis
-import com.music.bitchord.data.model.playingRowMatcher
+import com.music.bitchord.playback.RepeatedRows
 import com.music.bitchord.data.settings.AppSettings
 import com.music.bitchord.ui.components.DownloadedBadge
 import com.music.bitchord.ui.components.ExplicitSongTitle
@@ -744,7 +744,7 @@ fun DetailScreen(
                     // it pages sideways four at a time and stops at twenty.
                     item {
                         val top = state.data.take(MAX_ARTIST_SONGS)
-                        val isCurrentRow = playingRowMatcher(top, currentSong)
+                        val isCurrentRow = RepeatedRows.playing(top, currentSong)
                         val tracksTitle = stringResource(R.string.top_songs)
                         SectionHeading(
                             title = tracksTitle,
@@ -778,22 +778,23 @@ fun DetailScreen(
                                 itemsIndexed(
                                     items = top.chunked(SONGS_PER_COLUMN),
                                     key = { index, column -> "${column.firstOrNull()?.videoId.orEmpty()}:$index" },
-                                ) { _, column ->
+                                ) { columnIndex, column ->
                                     Column(Modifier.width(columnWidth)) {
-                                        column.forEach { song ->
+                                        column.forEachIndexed { rowInColumn, song ->
+                                            val row = columnIndex * SONGS_PER_COLUMN + rowInColumn
                                             CompactSongRow(
                                                 song = song,
                                                 palette = palette,
                                                 // KO: the row lit as playing opens the player instead of starting it again.
                                                 onClick = {
-                                                    if (!(isCurrentRow(song) && com.music.bitchord.playback.PlayingRowTap.open())) {
-                                                        onSongClick(top, top.indexOf(song))
+                                                    if (!(isCurrentRow(row) && com.music.bitchord.playback.PlayingRowTap.open())) {
+                                                        onSongClick(top, row)
                                                     }
                                                 },
                                                 onLongPress = { onSongLongPress(song) },
                                                 downloadedTint = downloadedTint,
-                                                isCurrent = isCurrentRow(song),
-                                                isPlaying = isCurrentRow(song) && isPlaying,
+                                                isCurrent = isCurrentRow(row),
+                                                isPlaying = isCurrentRow(row) && isPlaying,
                                             )
                                         }
                                     }
@@ -806,7 +807,7 @@ fun DetailScreen(
                     // already the largest thing on the page — Apple Music
                     // numbers those rows instead, and so does this.
                     val numbered = page.type == BrowseType.ALBUM
-                    val isCurrentRow = playingRowMatcher(queue, currentSong)
+                    val isCurrentRow = RepeatedRows.playing(queue, currentSong)
                     if (collab.active) {
                         item(key = "ko-collab-bar") {
                             com.music.bitchord.ui.components.CollabBar(collab, textColor = palette.onBackgroundVariant)
@@ -822,7 +823,7 @@ fun DetailScreen(
                         key = { _, entry -> "${entry.index}_${entry.value.videoId}" },
                     ) { position, entry ->
                         val song = entry.value
-                        val isCurrent = isCurrentRow(song)
+                        val isCurrent = isCurrentRow(position)
                         SongRow(
                             song = if (numbered) {
                                 song
@@ -866,7 +867,7 @@ fun DetailScreen(
                 item(key = "suggested-heading") {
                     SectionHeading(stringResource(R.string.suggested), palette)
                 }
-                val isSuggestedCurrent = playingRowMatcher(suggested, currentSong)
+                val isSuggestedCurrent = RepeatedRows.playing(suggested, currentSong)
                 itemsIndexed(
                     suggested,
                     key = { _, song -> "suggested-${song.videoId}" },
@@ -878,8 +879,8 @@ fun DetailScreen(
                         onLongPress = { onSongLongPress(song) },
                         onAdd = { onAddSuggested(song) },
                         downloadedTint = downloadedTint,
-                        isCurrent = isSuggestedCurrent(song),
-                        isPlaying = isSuggestedCurrent(song) && isPlaying,
+                        isCurrent = isSuggestedCurrent(index),
+                        isPlaying = isSuggestedCurrent(index) && isPlaying,
                     )
                     if (index < suggested.lastIndex) {
                         HorizontalDivider(

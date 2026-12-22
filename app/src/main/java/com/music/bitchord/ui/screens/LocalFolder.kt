@@ -74,7 +74,7 @@ import com.music.bitchord.data.model.CARD_ART_PX
 import com.music.bitchord.data.model.ROW_ART_PX
 import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.model.artworkAt
-import com.music.bitchord.data.model.playingRowMatcher
+import com.music.bitchord.playback.RepeatedRows
 import com.music.bitchord.data.settings.LibraryViewType
 import com.music.bitchord.data.settings.LocalMusicSort
 import com.music.bitchord.download.DownloadState
@@ -319,7 +319,7 @@ internal fun LazyListScope.localFolderItems(
         when {
             state.selecting -> state.toggle(songs[index])
             // KO: the row lit as playing opens the player instead of starting it again.
-            playingRowMatcher(songs, currentSong)(songs[index]) && com.music.bitchord.playback.PlayingRowTap.open() -> Unit
+            RepeatedRows.playing(songs, currentSong)(index) && com.music.bitchord.playback.PlayingRowTap.open() -> Unit
             else -> onSongClick(songs, index)
         }
     }
@@ -333,7 +333,7 @@ internal fun LazyListScope.localFolderItems(
         if (folder.selectable && group.type != BrowseType.OTHER) state.select(group) else folder.onGroupLongPress(group)
     }
 
-    val isCurrentRow = playingRowMatcher(songs, currentSong)
+    val isCurrentRow = RepeatedRows.playing(songs, currentSong)
     when (state.tab) {
         LocalFolderTab.SONGS -> if (grid) {
             gridRows(songs.indices.toList(), columns, key = { "song-${songs[it].videoId}-$it" }) { index ->
@@ -341,8 +341,8 @@ internal fun LazyListScope.localFolderItems(
                 SongGridCard(
                     song = song,
                     selected = song.videoId in state.selectedIds,
-                    isCurrent = isCurrentRow(song),
-                    isPlaying = isCurrentRow(song) && isPlaying,
+                    isCurrent = isCurrentRow(index),
+                    isPlaying = isCurrentRow(index) && isPlaying,
                     palette = palette,
                     onClick = { songClick(index) },
                     onLongPress = { songHold(song) },
@@ -353,8 +353,8 @@ internal fun LazyListScope.localFolderItems(
                 SongRow(
                     song = song,
                     selected = song.videoId in state.selectedIds,
-                    isCurrent = isCurrentRow(song),
-                    isPlaying = isCurrentRow(song) && isPlaying,
+                    isCurrent = isCurrentRow(index),
+                    isPlaying = isCurrentRow(index) && isPlaying,
                     searchPlayingStyle = true,
                     activeTint = palette.accent,
                     subtitleColor = palette.onBackgroundVariant,

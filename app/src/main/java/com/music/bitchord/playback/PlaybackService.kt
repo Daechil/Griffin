@@ -4158,6 +4158,7 @@ class PlaybackService : MediaLibraryService() {
                 playbackSourceType = source.type,
                 playbackSourceId = source.id,
             ) }
+            .let(RepeatedRows::marked)
         if (requestedSongs.isEmpty()) return null
 
         // request.startIndex counts the unfiltered list; each unresolved row dropped

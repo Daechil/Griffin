@@ -241,6 +241,7 @@ import com.music.bitchord.playback.loadAutoplayTracks
 import com.music.bitchord.playback.playSongs
 import com.music.bitchord.playback.BoundedQueuePlanner
 import com.music.bitchord.playback.playBoundedContext
+import com.music.bitchord.playback.RepeatedRows
 import com.music.bitchord.playback.contextEntryKey
 import com.music.bitchord.playback.toMediaItem
 import com.music.bitchord.playback.toSong
@@ -1569,8 +1570,9 @@ private fun BitChordApp(
         // KO: a grey one tapped is looked for again; found, its row turns playable.
         val tapped = allSongs.getOrNull(allIndex)
         if (tapped?.isUnresolvedSpotify == true) return com.music.bitchord.ui.components.SpotifyRowTap.tap(tapped, viewModel)
-        val songs = allSongs.filterNot { it.isUnresolvedSpotify }
-        val index = songs.indexOf(allSongs.getOrNull(allIndex)).coerceAtLeast(0)
+        val rows = RepeatedRows.marked(allSongs)
+        val songs = rows.filterNot { it.isUnresolvedSpotify }
+        val index = songs.indexOf(rows.getOrNull(allIndex)).coerceAtLeast(0)
         playRequestGeneration++
         activeRadioSeed = null
         scope.launch {
@@ -3446,9 +3448,8 @@ private fun BitChordApp(
                                         ?.takeIf { it.isNotEmpty() }
                                     val queue = latestSongs ?: songs.map(withAlbum)
                                     if (queue.isEmpty()) return
-                                    val queueIndex = selected?.let { tapped ->
-                                        queue.indexOfFirst { it.contextEntryKey() == tapped.contextEntryKey() }
-                                    }?.takeIf { it >= 0 } ?: index
+                                    val queueIndex =
+                                        if (latestSongs == null) index else RepeatedRows.indexIn(latestSongs, songs, index)
                                     playFrom(
                                         queue,
                                         queueIndex.coerceIn(queue.indices),

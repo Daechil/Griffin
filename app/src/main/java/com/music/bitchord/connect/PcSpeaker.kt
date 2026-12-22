@@ -59,6 +59,9 @@ internal class PcSpeaker(
     private var shuffleMismatchSince = 0L
     private var peerQueue: Queue? = null
 
+    /** Where the phone's player was last moved after the desktop, until it reports the move. */
+    private var followedTo = -1
+
     override val playWhenReady: Boolean get() = wantsPlay
     override val isPlaying: Boolean get() = active && !loading && status?.playing == true && status?.buffering != true
 
@@ -121,6 +124,7 @@ internal class PcSpeaker(
         loading = false
         sentIds = emptyList()
         peerQueue = null
+        followedTo = -1
         localPlayer()?.let { player ->
             val index = s?.track?.id?.let { indexOf(player, it) }
             if (index != null) player.seekTo(index, position) else player.seekTo(position)
@@ -184,20 +188,24 @@ internal class PcSpeaker(
 
     override fun onLocalTransition(item: MediaItem?, reason: Int) {
         if (!active || item == null) return
-        if (item.mediaId == status?.track?.id && !loading) {
-            // The desktop moved first; this is the phone catching up.
+        val player = localPlayer() ?: return
+        val following = player.currentMediaItemIndex == followedTo
+        followedTo = -1
+        if (item.mediaId == status?.track?.id && !loading &&
+            (following || reason != Player.MEDIA_ITEM_TRANSITION_REASON_SEEK)
+        ) {
+            // The desktop moved first; this is the phone catching up. A seek of
+            // the listener's own to the same id is another copy of the song.
             sendQueue()
             return
         }
-        val player = localPlayer() ?: return
         if (!isPortable(item.mediaId)) {
             notPortable(peerId.orEmpty())
             player.seekToNextMediaItem()
             return
         }
-        val window = sentWindow()
-        val at = window.indexOf(item.mediaId)
-        if (at >= 0 && !loading) {
+        if (item.mediaId in sentWindow() && !loading) {
+            val at = placeOnDesktop(player, item.mediaId)
             requestedPositionMs = 0L
             requestedAt = SystemClock.elapsedRealtime()
             control(Control("jump", id = item.mediaId, index = at))
@@ -278,7 +286,12 @@ internal class PcSpeaker(
         }
         if (player != null && id != null && !loading && player.currentMediaItem?.mediaId != id) {
             val index = indexOf(player, id)
-            if (index != null) player.seekTo(index, 0L) else adoptPeerQueue(player)
+            if (index != null) {
+                followedTo = index
+                player.seekTo(index, 0L)
+            } else {
+                adoptPeerQueue(player)
+            }
         }
         sink?.onRemotePlaybackChanged()
         if (volumeChanged) sink?.onRemoteVolumeChanged()
@@ -390,6 +403,18 @@ internal class PcSpeaker(
             tracks += item.toSong().toConnect()
         }
         return tracks to index
+    }
+
+    /**
+     * Where the playing item is in the queue the desktop listed last, which is
+     * what it reads a jump's index against, or in the one it was sent. Of
+     * several copies of a song, the one whose neighbours are the same.
+     */
+    private fun placeOnDesktop(player: Player, mediaId: String): Int {
+        val (tracks, index) = window(player)
+        val theirs = peerQueue?.tracks?.map { it.id }?.takeIf { mediaId in it } ?: sentWindow()
+        return theirs.indices.filter { theirs[it] == mediaId }
+            .maxBy { at -> tracks.indices.count { theirs.getOrNull(at - index + it) == tracks[it].id } }
     }
 
     private fun sentWindow(): List<String> = sentIds.dropLast(1)
