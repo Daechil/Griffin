@@ -68,6 +68,8 @@ internal class PcSpeaker(
     override val playbackState: Int
         get() = when {
             loading -> Player.STATE_BUFFERING
+            // The desktop let go of the music by itself: nothing plays there.
+            status?.active == false -> Player.STATE_IDLE
             status?.ended == true -> Player.STATE_ENDED
             status?.buffering == true -> Player.STATE_BUFFERING
             else -> Player.STATE_READY
@@ -129,10 +131,11 @@ internal class PcSpeaker(
             val index = s?.track?.id?.let { indexOf(player, it) }
             if (index != null) player.seekTo(index, position) else player.seekTo(position)
             if (player.playbackState == Player.STATE_IDLE && player.mediaItemCount > 0) player.prepare()
-            if (resumeHere && wasPlaying) player.play()
+            if (resumeHere && wasPlaying && player.mediaItemCount > 0) player.play()
         }
         wantsPlay = false
         sink?.onRemoteRouteChanged()
+        sink?.onRemotePlaybackChanged()
         changed()
     }
 

@@ -1,65 +1,34 @@
 package com.music.bitchord.connect
 
-import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
-import androidx.media3.exoplayer.ExoPlayer
 import com.music.bitchord.data.model.Song
+import com.music.bitchord.playback.cast.CastSink
+import com.music.bitchord.playback.RecordingPlayer
 import com.music.bitchord.playback.toMediaItem
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Test
-import java.lang.reflect.Proxy
 
 /** The phone as the remote of a computer: what its own player's moves ask of the computer. */
 class PcSpeakerTest {
 
-    private val items = mutableListOf<MediaItem>()
-    private var current = 0
-    private var state = Player.STATE_READY
-    private var wantsPlay = true
-    private val calls = mutableListOf<String>()
-
-    private val player = Proxy.newProxyInstance(
-        ExoPlayer::class.java.classLoader,
-        arrayOf(ExoPlayer::class.java),
-    ) { _, method, args ->
-        when (method.name) {
-            "getMediaItemCount" -> items.size
-            "getMediaItemAt" -> items[args[0] as Int]
-            "getCurrentMediaItem" -> items.getOrNull(current)
-            "getCurrentMediaItemIndex" -> current
-            "getPlaybackState" -> state
-            "getPlayWhenReady" -> wantsPlay
-            "getCurrentPosition" -> 0L
-            "getRepeatMode" -> Player.REPEAT_MODE_OFF
-            "seekTo" -> {
-                if (args.size == 2) current = args[0] as Int
-                null
-            }
-            "play", "pause", "prepare", "stop", "seekToNextMediaItem" -> {
-                calls += method.name
-                if (method.name == "stop") state = Player.STATE_IDLE
-                null
-            }
-            else -> null
-        }
-    } as ExoPlayer
-
+    private val phone = RecordingPlayer().apply { state = Player.STATE_READY; playWhenReady = true }
     private val sent = mutableListOf<ConnectMessage>()
-    private val speaker = PcSpeaker({ player }, { _, message -> sent += message; true }, {}, {})
+    private val speaker = PcSpeaker({ phone.player }, { _, message -> sent += message; true }, {}, {})
 
     private fun id(name: String) = name.padEnd(11, '_')
 
     private fun queue(vararg names: String) {
-        items.clear()
-        items += names.map { Song(id(it), it, "Artist", null).toMediaItem() }
+        phone.items.clear()
+        phone.items += names.map { Song(id(it), it, "Artist", null).toMediaItem() }
     }
 
     private fun report(name: String, playing: Boolean = true) =
         speaker.onState(State(active = true, track = ConnectTrack(id(name), name, "Artist"), playing = playing))
 
     private fun moveTo(index: Int) {
-        current = index
-        speaker.onLocalTransition(items[index], Player.MEDIA_ITEM_TRANSITION_REASON_SEEK)
+        phone.index = index
+        speaker.onLocalTransition(phone.items[index], Player.MEDIA_ITEM_TRANSITION_REASON_SEEK)
     }
 
     private fun jumps() = sent.filterIsInstance<Control>().filter { it.action == "jump" }.map { it.index }
@@ -110,8 +79,47 @@ class PcSpeakerTest {
         speaker.start("pc")
         report("a")
         report("hit")
-        assertEquals(1, current)
-        speaker.onLocalTransition(items[1], Player.MEDIA_ITEM_TRANSITION_REASON_SEEK)
+        assertEquals(1, phone.index)
+        speaker.onLocalTransition(phone.items[1], Player.MEDIA_ITEM_TRANSITION_REASON_SEEK)
         assertEquals(emptyList<Int>(), jumps())
+    }
+
+    // ---- taking the music back ------------------------------------------------
+
+    @Test
+    fun `taking the music back with nothing queued starts nothing`() {
+        queue("a")
+        speaker.start("pc")
+        report("a")
+        phone.items.clear()
+        phone.calls.clear()
+        speaker.stop(resumeHere = true)
+        assertFalse("play" in phone.calls)
+    }
+
+    @Test
+    fun `the session hears that the state changed once the phone plays again`() {
+        val told = mutableListOf<String>()
+        speaker.sink = object : CastSink {
+            override fun onRemotePlaybackChanged() { told += "playback:${speaker.active}" }
+            override fun onRemoteVolumeChanged() {}
+            override fun onRemoteRouteChanged() { told += "route:${speaker.active}" }
+        }
+        queue("a")
+        speaker.start("pc")
+        told.clear()
+        speaker.stop(resumeHere = false)
+        assertEquals(listOf("route:false", "playback:false"), told)
+    }
+
+    @Test
+    fun `a computer that let go of the music reads as idle, not ready`() {
+        queue("a")
+        speaker.start("pc")
+        report("a")
+        assertEquals(Player.STATE_READY, speaker.playbackState)
+        speaker.onState(State(active = false, playing = false))
+        assertEquals(Player.STATE_IDLE, speaker.playbackState)
+        assertFalse(speaker.playWhenReady)
     }
 }
