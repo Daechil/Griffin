@@ -169,6 +169,7 @@ class BitChordApplication : Application(), SingletonImageLoader.Factory, Configu
                 },
                 onForegroundResult = { provider, succeeded, errorMessage ->
                     if (succeeded) {
+                        com.music.bitchord.data.sources.LosslessReminderAlarms.dismiss(this, provider)
                         android.widget.Toast.makeText(
                             this,
                             getString(R.string.lossless_verified_toast, provider.label),
@@ -194,6 +195,9 @@ class BitChordApplication : Application(), SingletonImageLoader.Factory, Configu
                 },
                 onSourceCancelled = { provider ->
                     com.music.bitchord.data.sources.LosslessReminderAlarms.cancelVerifying(this, provider)
+                    com.music.bitchord.data.sources.LosslessReminderAlarms.dismiss(this, provider)
+                },
+                onVerifiedDismissResult = { provider ->
                     com.music.bitchord.data.sources.LosslessReminderAlarms.dismiss(this, provider)
                 },
             )

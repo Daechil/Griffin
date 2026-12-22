@@ -140,6 +140,26 @@ internal fun resolveForegroundReturn(
 }
 
 /**
+ * Decides whether a verification or renewal transition should dismiss any stale result
+ * notification (needs-person / failure) on the result ID:
+ * - Returning to the app without verification (`!becameVerified && !renewed`) keeps still-valid alerts.
+ * - Foreground verification (automatic, dialog), renewal, or background external verification dismisses stale alerts.
+ * - Background auto-verify / grant exchange success (`!foreground && backgroundSuccessActive`) keeps
+ *   the 4-second success notification that already replaces the result ID.
+ */
+internal fun shouldDismissResultNotificationOnVerified(
+    becameVerified: Boolean,
+    renewed: Boolean,
+    foreground: Boolean,
+    backgroundSuccessActive: Boolean,
+): Boolean = when {
+    renewed -> true
+    !becameVerified -> false
+    !foreground && backgroundSuccessActive -> false
+    else -> true
+}
+
+/**
  * KO: the listener's choice to keep Tidal and Qobuz verified without going to
  * Sources. With it on, an ended session leaves the source's switch on: while
  * the app is open a theme-coloured top banner tracks silent checks (and hands
@@ -160,6 +180,7 @@ object LosslessAutoVerify {
 
     private val lastChallengeUrl = mutableMapOf<LosslessProvider, String>()
     private val alertedProviders = mutableSetOf<LosslessProvider>()
+    private val backgroundSuccessPosted = mutableSetOf<LosslessProvider>()
     private val activeBootstraps = mutableMapOf<LosslessProvider, Deferred<BootstrapResult>>()
     private val activeExchanges = mutableMapOf<LosslessProvider, Job>()
 
@@ -190,6 +211,14 @@ object LosslessAutoVerify {
     private val _manualDialogOpen = MutableStateFlow<Set<LosslessProvider>>(emptySet())
     internal val manualDialogOpen: StateFlow<Set<LosslessProvider>> = _manualDialogOpen.asStateFlow()
 
+    /**
+     * Tracks whether [com.music.bitchord.auth.LosslessVerifyDialog] is currently mounted on screen
+     * (including `finishing == true`). Kept separate from [manualDialogOpen] so background handoff
+     * rules during token exchange remain unaffected while the top banner stays hidden behind the dialog.
+     */
+    private val _dialogVisible = MutableStateFlow<Set<LosslessProvider>>(emptySet())
+    internal val dialogVisible: StateFlow<Set<LosslessProvider>> = _dialogVisible.asStateFlow()
+
     private val _manualVerifyRequested = MutableStateFlow<Set<LosslessProvider>>(emptySet())
     internal val manualVerifyRequested: StateFlow<Set<LosslessProvider>> = _manualVerifyRequested.asStateFlow()
 
@@ -218,6 +247,7 @@ object LosslessAutoVerify {
         onForegroundResult: (LosslessProvider, Boolean, String?) -> Unit = { _, _, _ -> },
         onProgressNotificationOps: (ProgressNotificationOps) -> Unit = {},
         onSourceCancelled: (LosslessProvider) -> Unit = {},
+        onVerifiedDismissResult: (LosslessProvider) -> Unit = {},
         observe: (DefaultLifecycleObserver) -> Unit = { ProcessLifecycleOwner.get().lifecycle.addObserver(it) },
     ) {
         appScope = scope
@@ -259,14 +289,39 @@ object LosslessAutoVerify {
                 }.distinctUntilChanged().collect { due -> if (due) request(provider) }
             }
 
-            // Verified again -> reset alert sound suppression and cached challenge state.
+            // Verified or renewed -> reset alert sound suppression and dismiss stale
+            // needs-person/failure result notifications (while preserving a background 4s success alert).
             scope.launch {
-                provider.session.verified.collect { verified ->
-                    if (verified) {
+                var wasVerified = provider.session.verified.value
+                var lastExpiry = provider.session.expiresAtMs.value
+                combine(provider.session.verified, provider.session.expiresAtMs) { verified, expiry ->
+                    verified to expiry
+                }.distinctUntilChanged().collect { (verified, expiry) ->
+                    val prevExpiry = lastExpiry
+                    val becameVerified = verified && !wasVerified
+                    val renewed = verified && wasVerified && expiry != null && prevExpiry != null && expiry > prevExpiry
+                    wasVerified = verified
+                    lastExpiry = expiry
+                    if (!verified) {
                         synchronized(queueLock) {
+                            backgroundSuccessPosted.remove(provider)
+                        }
+                    } else if (becameVerified || renewed) {
+                        val bgSuccessActive = synchronized(queueLock) {
                             alertedProviders.remove(provider)
                             lastChallengeUrl.remove(provider)
                             _manualVerifyRequested.value = _manualVerifyRequested.value - provider
+                            _inFlight.value[provider] != null || provider in backgroundSuccessPosted
+                        }
+                        if (
+                            shouldDismissResultNotificationOnVerified(
+                                becameVerified = becameVerified,
+                                renewed = renewed,
+                                foreground = _foreground.value,
+                                backgroundSuccessActive = bgSuccessActive,
+                            )
+                        ) {
+                            onVerifiedDismissResult(provider)
                         }
                     }
                 }
@@ -377,6 +432,7 @@ object LosslessAutoVerify {
                     onSuccess = { url ->
                         if (url.isEmpty()) {
                             synchronized(queueLock) {
+                                if (!_foreground.value) backgroundSuccessPosted.add(provider)
                                 lastChallengeUrl.remove(provider)
                                 alertedProviders.remove(provider)
                             }
@@ -443,6 +499,9 @@ object LosslessAutoVerify {
                 errorMessage = e.message
             } finally {
                 synchronized(queueLock) {
+                    if (succeeded && !_foreground.value) {
+                        backgroundSuccessPosted.add(provider)
+                    }
                     activeExchanges.remove(provider)
                     if (_inFlight.value[provider] == InFlightKind.EXCHANGING) {
                         _inFlight.value = _inFlight.value - provider
@@ -529,6 +588,7 @@ object LosslessAutoVerify {
             BackgroundVerifyOutcome.Granted -> {
                 clearAlerted(provider)
                 synchronized(queueLock) {
+                    backgroundSuccessPosted.add(provider)
                     lastChallengeUrl.remove(provider)
                     _manualVerifyRequested.value = _manualVerifyRequested.value - provider
                 }
@@ -596,6 +656,16 @@ object LosslessAutoVerify {
                 _manualDialogOpen.value + provider
             } else {
                 _manualDialogOpen.value - provider
+            }
+        }
+    }
+
+    internal fun setDialogVisible(provider: LosslessProvider, visible: Boolean) {
+        synchronized(queueLock) {
+            _dialogVisible.value = if (visible) {
+                _dialogVisible.value + provider
+            } else {
+                _dialogVisible.value - provider
             }
         }
     }
@@ -696,9 +766,11 @@ object LosslessAutoVerify {
             activeExchanges.clear()
             _inFlight.value = emptyMap()
             _manualDialogOpen.value = emptySet()
+            _dialogVisible.value = emptySet()
             _manualVerifyRequested.value = emptySet()
             lastChallengeUrl.clear()
             alertedProviders.clear()
+            backgroundSuccessPosted.clear()
             _activeProgress.value = null
             publishQueueLocked(emptyList())
         }

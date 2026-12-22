@@ -36,6 +36,7 @@ import com.music.bitchord.data.sources.lossless.LosslessStore
 import com.music.bitchord.data.sources.notificationBlockReason
 import com.music.bitchord.data.sources.resolveForegroundReturn
 import com.music.bitchord.data.sources.resolveProgressNotificationOps
+import com.music.bitchord.data.sources.shouldDismissResultNotificationOnVerified
 import com.music.bitchord.data.sources.shouldRunBackgroundVerify
 import com.music.bitchord.data.sources.verifyNotificationSpec
 import kotlinx.coroutines.CancellationException
@@ -926,6 +927,169 @@ class LosslessAutoVerifyTest {
             VerifyBannerUiState(visible = true, progress = exchanging, showQueueChip = false, determinateFraction = null),
             resolveVerifyBannerUiState(progress = exchanging, dismissed = false),
         )
+        // Dialog visible (including finishing/closing) suppresses banner even during EXCHANGING.
+        assertEquals(
+            VerifyBannerUiState(visible = false, progress = null, showQueueChip = false, determinateFraction = null),
+            resolveVerifyBannerUiState(progress = exchanging, dismissed = false, dialogVisible = true),
+        )
+        // Once the dialog is gone while exchange is still active, the banner may appear.
+        assertEquals(
+            VerifyBannerUiState(visible = true, progress = exchanging, showQueueChip = false, determinateFraction = null),
+            resolveVerifyBannerUiState(progress = exchanging, dismissed = false, dialogVisible = false),
+        )
+    }
+
+    @Test
+    fun `exchangeGrant clears manualDialogOpen for background handoff while keeping dialogVisible until dialog disposes`() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        LosslessAutoVerify.install(backgroundScope) {}
+        runCurrent()
+
+        LosslessAutoVerify.setDialogVisible(LosslessProvider.Tidal, true)
+        LosslessAutoVerify.setManualDialogOpen(LosslessProvider.Tidal, true)
+        LosslessAutoVerify.setForegroundForTest(true)
+
+        LosslessAutoVerify.exchangeGrant(LosslessProvider.Tidal, "gr_dialog", complete = { _, _ -> gate.await() })
+        assertFalse("exchangeGrant must clear manualDialogOpen so background handoff works", LosslessProvider.Tidal in LosslessAutoVerify.manualDialogOpen.value)
+        assertTrue("dialogVisible must stay true while LosslessVerifyDialog is still mounted", LosslessProvider.Tidal in LosslessAutoVerify.dialogVisible.value)
+        assertFalse(
+            "banner must remain hidden while dialog is still visible in finishing state",
+            resolveVerifyBannerUiState(
+                progress = LosslessAutoVerify.activeProgress.value,
+                dismissed = false,
+                dialogVisible = LosslessAutoVerify.dialogVisible.value.isNotEmpty(),
+            ).visible,
+        )
+
+        // If the dialog closes while exchange is still running, the banner may now appear.
+        LosslessAutoVerify.setDialogVisible(LosslessProvider.Tidal, false)
+        assertTrue(
+            "banner may appear once dialog is gone and exchange is still running",
+            resolveVerifyBannerUiState(
+                progress = LosslessAutoVerify.activeProgress.value,
+                dismissed = false,
+                dialogVisible = LosslessAutoVerify.dialogVisible.value.isNotEmpty(),
+            ).visible,
+        )
+
+        gate.complete(Unit)
+        runCurrent()
+        assertNull(LosslessAutoVerify.activeProgress.value)
+    }
+
+    @Test
+    fun `shouldDismissResultNotificationOnVerified clears stale alerts on foreground or renewal while keeping background 4s success and unverified alerts`() {
+        // Foreground automatic / dialog verification -> dismiss stale needs-person/failure alert.
+        assertTrue(
+            shouldDismissResultNotificationOnVerified(
+                becameVerified = true,
+                renewed = false,
+                foreground = true,
+                backgroundSuccessActive = false,
+            ),
+        )
+        assertTrue(
+            shouldDismissResultNotificationOnVerified(
+                becameVerified = true,
+                renewed = false,
+                foreground = true,
+                backgroundSuccessActive = true,
+            ),
+        )
+        // Session renewal -> dismiss stale failure alert in either foreground or background.
+        assertTrue(
+            shouldDismissResultNotificationOnVerified(
+                becameVerified = false,
+                renewed = true,
+                foreground = true,
+                backgroundSuccessActive = false,
+            ),
+        )
+        assertTrue(
+            shouldDismissResultNotificationOnVerified(
+                becameVerified = false,
+                renewed = true,
+                foreground = false,
+                backgroundSuccessActive = false,
+            ),
+        )
+        // Background auto-verify / exchange success -> preserve 4s success notification on result ID.
+        assertFalse(
+            shouldDismissResultNotificationOnVerified(
+                becameVerified = true,
+                renewed = false,
+                foreground = false,
+                backgroundSuccessActive = true,
+            ),
+        )
+        // External background verification (outside auto-verify) -> dismiss stale alert.
+        assertTrue(
+            shouldDismissResultNotificationOnVerified(
+                becameVerified = true,
+                renewed = false,
+                foreground = false,
+                backgroundSuccessActive = false,
+            ),
+        )
+        // Returning to app without verification -> never dismiss still-valid alert.
+        assertFalse(
+            shouldDismissResultNotificationOnVerified(
+                becameVerified = false,
+                renewed = false,
+                foreground = true,
+                backgroundSuccessActive = false,
+            ),
+        )
+    }
+
+    @Test
+    fun `install dismisses stale result notifications on foreground verify and renewal, keeps them on unverified return, and preserves background 4s success`() = runTest {
+        val dismissed = mutableListOf<LosslessProvider>()
+        val bgOutcomes = mutableListOf<Pair<LosslessProvider, BackgroundVerifyOutcome>>()
+        LosslessAutoVerify.install(
+            backgroundScope,
+            onBackgroundOutcome = { p, o, _ -> bgOutcomes += p to o },
+            onVerifiedDismissResult = { dismissed += it },
+        ) {}
+        runCurrent()
+
+        // 1. Returning to foreground while still unverified must NOT dismiss a still-valid alert.
+        LosslessAutoVerify.setForegroundForTest(true)
+        runCurrent()
+        assertTrue("unverified return must not dismiss alert", dismissed.isEmpty())
+
+        // 2. Becoming verified in foreground (auto or dialog) dismisses stale needs-person/failure alert.
+        store["zarz_session_tidal-web"] =
+            """{"install_id":"i","session_id":"s1","session_secret":"k1","expires_at":"2999-01-01T00:00:00Z"}"""
+        LosslessProvider.Tidal.session.reload()
+        runCurrent()
+        assertEquals(listOf(LosslessProvider.Tidal), dismissed)
+
+        // 3. Renewing an already-verified session (expiry extends) dismisses any stale renewal failure alert.
+        dismissed.clear()
+        store["zarz_session_tidal-web"] =
+            """{"install_id":"i","session_id":"s2","session_secret":"k2","expires_at":"2999-01-02T00:00:00Z"}"""
+        LosslessProvider.Tidal.session.reload()
+        runCurrent()
+        assertEquals(listOf(LosslessProvider.Tidal), dismissed)
+
+        // 4. Background auto-verify success must keep the 4s success notification (no dismiss call).
+        dismissed.clear()
+        LosslessAutoVerify.setForegroundForTest(false)
+        runCurrent()
+        val outcome = LosslessAutoVerify.tryInBackground(
+            provider = LosslessProvider.Qobuz,
+            verificationUrl = {
+                store["zarz_session_qobuz-web"] =
+                    """{"install_id":"i","session_id":"q1","session_secret":"qk1","expires_at":"2999-01-01T00:00:00Z"}"""
+                LosslessProvider.Qobuz.session.reload()
+                ""
+            },
+        )
+        runCurrent()
+        assertEquals(BackgroundVerifyOutcome.Granted, outcome)
+        assertEquals(listOf(LosslessProvider.Qobuz to BackgroundVerifyOutcome.Granted), bgOutcomes)
+        assertTrue("background auto-verify success must preserve 4s success notification", dismissed.isEmpty())
     }
 
     @Test

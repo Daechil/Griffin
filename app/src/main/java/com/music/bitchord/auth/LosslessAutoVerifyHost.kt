@@ -115,12 +115,15 @@ internal data class VerifyBannerUiState(
 /**
  * Resolves banner visibility, queue chip (`1/2`), and determinate progress fraction.
  * Uses `(index - 0.5f) / total` for multi-provider batches so `1/2` renders as 25% rather than 0%.
+ * Suppresses the banner whenever [LosslessVerifyDialog] is visible (including `finishing` and its
+ * closing transition).
  */
 internal fun resolveVerifyBannerUiState(
     progress: LosslessVerifyProgress?,
     dismissed: Boolean,
+    dialogVisible: Boolean = false,
 ): VerifyBannerUiState {
-    if (progress == null || dismissed) {
+    if (progress == null || dismissed || dialogVisible) {
         return VerifyBannerUiState(
             visible = false,
             progress = null,
@@ -160,6 +163,8 @@ internal fun Context.findActivity(): Activity? {
 
 /** How long the check may try without a person before it is shown. */
 private const val SILENT_MS = 12_000L
+/** Grace window matching Android Dialog's window fade-out so the banner never flashes under a closing dialog. */
+private const val DIALOG_CLOSE_SETTLE_MS = 250L
 private const val TAG = "BitChord"
 
 /**
@@ -174,6 +179,7 @@ fun LosslessAutoVerifyHost() {
     val autoProgress by LosslessAutoVerify.activeProgress.collectAsStateWithLifecycle()
     val renewProgress by LosslessRenewLink.activeProgress.collectAsStateWithLifecycle()
     val manualRequested by LosslessAutoVerify.manualVerifyRequested.collectAsStateWithLifecycle()
+    val dialogVisibleProviders by LosslessAutoVerify.dialogVisible.collectAsStateWithLifecycle()
     val provider = pending.firstOrNull()
     if (provider != null) {
         key(provider) {
@@ -206,16 +212,36 @@ fun LosslessAutoVerifyHost() {
     }
     LosslessVerifyProgressOverlay(
         progress = resolveBannerProgress(autoProgress, renewProgress),
+        dialogVisible = dialogVisibleProviders.isNotEmpty(),
     )
 }
 
 @Composable
-private fun LosslessVerifyProgressOverlay(progress: LosslessVerifyProgress?) {
+private fun LosslessVerifyProgressOverlay(
+    progress: LosslessVerifyProgress?,
+    dialogVisible: Boolean,
+) {
     var dismissed by remember { mutableStateOf(false) }
     if (progress == null && dismissed) {
         dismissed = false
     }
-    val uiState = resolveVerifyBannerUiState(progress, dismissed)
+    var dialogSettling by remember { mutableStateOf(dialogVisible) }
+    if (dialogVisible && !dialogSettling) {
+        dialogSettling = true
+    }
+    LaunchedEffect(dialogVisible) {
+        if (dialogVisible) {
+            dialogSettling = true
+        } else if (dialogSettling) {
+            delay(DIALOG_CLOSE_SETTLE_MS)
+            dialogSettling = false
+        }
+    }
+    val uiState = resolveVerifyBannerUiState(
+        progress = progress,
+        dismissed = dismissed,
+        dialogVisible = dialogVisible || dialogSettling,
+    )
     var displayed by remember { mutableStateOf<VerifyBannerUiState?>(null) }
     if (uiState.visible) {
         displayed = uiState
@@ -291,11 +317,11 @@ private fun LosslessVerifyProgressCard(
                 }
             },
         shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.secondaryContainer,
-        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-        tonalElevation = 4.dp,
-        shadowElevation = 6.dp,
-        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+        color = MaterialTheme.colorScheme.surfaceVariant,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        tonalElevation = 0.dp,
+        shadowElevation = 8.dp,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
             Row(
@@ -309,7 +335,7 @@ private fun LosslessVerifyProgressCard(
                     modifier = Modifier
                         .size(34.dp)
                         .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)),
+                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.10f)),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
@@ -323,13 +349,14 @@ private fun LosslessVerifyProgressCard(
                     Text(
                         text = title,
                         style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
                         text = subtitle,
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.82f),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -337,8 +364,8 @@ private fun LosslessVerifyProgressCard(
                 if (queueLabel != null) {
                     Surface(
                         shape = RoundedCornerShape(999.dp),
-                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
-                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.10f),
+                        contentColor = MaterialTheme.colorScheme.onSurface,
                     ) {
                         Text(
                             text = queueLabel,
@@ -352,7 +379,7 @@ private fun LosslessVerifyProgressCard(
                 Icon(
                     imageVector = SfIcons.Close,
                     contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.72f),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(16.dp),
                 )
             }
@@ -364,7 +391,7 @@ private fun LosslessVerifyProgressCard(
                         .fillMaxWidth()
                         .height(3.dp),
                     color = MaterialTheme.colorScheme.primary,
-                    trackColor = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.14f),
+                    trackColor = MaterialTheme.colorScheme.outline,
                 )
             } else {
                 LinearProgressIndicator(
@@ -372,7 +399,7 @@ private fun LosslessVerifyProgressCard(
                         .fillMaxWidth()
                         .height(3.dp),
                     color = MaterialTheme.colorScheme.primary,
-                    trackColor = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.14f),
+                    trackColor = MaterialTheme.colorScheme.outline,
                 )
             }
         }

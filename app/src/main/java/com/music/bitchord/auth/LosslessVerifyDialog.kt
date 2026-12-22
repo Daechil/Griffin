@@ -146,6 +146,15 @@ fun LosslessVerifyDialog(
         onDone()
     }
 
+    // Track dialog visibility continuously across both captcha solving and finishing so the
+    // top progress banner never renders underneath the dialog or its closing transition.
+    DisposableEffect(provider) {
+        LosslessAutoVerify.setDialogVisible(provider, true)
+        onDispose {
+            LosslessAutoVerify.setDialogVisible(provider, false)
+        }
+    }
+
     // While the user is actively solving the captcha (!finishing), keep this provider out of
     // background auto-verify so leaving briefly never drops the dialog or posts a duplicate alert.
     // Once finishing == true, release manual protection and expose EXCHANGING stage so leaving
