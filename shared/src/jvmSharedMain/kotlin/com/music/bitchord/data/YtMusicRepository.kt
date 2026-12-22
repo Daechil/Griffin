@@ -704,6 +704,14 @@ object YtMusicRepository {
             )
         }
 
+    /**
+     * Marks a failure from an anonymous `youtube.com` `WEB` fallback request so
+     * [call] does not mistake an anonymous 401/403 for an expired signed-in
+     * YouTube Music session and refresh/retry the account cookie.
+     */
+    internal class AnonymousFallbackException(cause: Throwable) :
+        RuntimeException(cause.message ?: "anonymous web fallback failed", cause)
+
     internal suspend fun radioWithWebFallback(
         videoId: String,
         preferVideo: Boolean,
@@ -712,9 +720,14 @@ object YtMusicRepository {
     ): List<Song> {
         val primary = InnertubeParser.parseWatchQueue(fetchMusic(), preferVideo = preferVideo)
         if (primary.any { it.videoId != videoId }) return primary
-        return runCatchingCancellable {
+        val fallback = try {
             InnertubeParser.parseWebWatchQueue(fetchWeb())
-        }.getOrNull()?.takeIf { it.any { song -> song.videoId != videoId } } ?: primary
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            throw AnonymousFallbackException(e)
+        }
+        return fallback.takeIf { it.any { song -> song.videoId != videoId } } ?: primary
     }
 
     /**
@@ -1292,9 +1305,14 @@ object YtMusicRepository {
         val seedId = target.videoId
             ?: target.playlistId.removePrefix("RDAMVM").takeIf { target.playlistId.startsWith("RDAMVM") && it.isNotBlank() }
         val resolved = if (target.playlistId.startsWith("RDAMVM") && seedId != null && primary.none { it.videoId != seedId }) {
-            runCatchingCancellable {
+            val fallback = try {
                 InnertubeParser.parseWebWatchQueue(fetchWeb(seedId))
-            }.getOrNull()?.takeIf { it.any { song -> song.videoId != seedId } } ?: primary
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                throw AnonymousFallbackException(e)
+            }
+            fallback.takeIf { it.any { song -> song.videoId != seedId } } ?: primary
         } else {
             primary
         }
@@ -1395,16 +1413,28 @@ object YtMusicRepository {
     private const val HISTORY_MEMO_MS = 120_000L
 
     private suspend fun <T> call(label: String, block: suspend () -> T): Result<T> =
+        callWithSessionRetry(label, block)
+
+    internal suspend fun <T> callWithSessionRetry(
+        label: String,
+        block: suspend () -> T,
+        hasCookie: () -> Boolean = { Innertube.cookie != null },
+        refreshSession: suspend () -> Unit = { Innertube.refreshSessionScope() },
+    ): Result<T> =
         withContext(Dispatchers.IO) {
             runCatchingCancellable { block() }.recoverCatching { failure ->
                 // Context cookies can rotate while a process is alive. Refresh
                 // once and retry; never loop or silently sign the listener out.
-                val rejected = failure.message?.contains("401") == true ||
-                    failure.message?.contains("403") == true ||
-                    failure.message?.contains("rejected", true) == true
-                if (!rejected || Innertube.cookie == null) throw failure
+                // Anonymous web fallbacks carry no account cookie, so a 401/403
+                // from them must never trigger an account session refresh/retry.
+                val rejected = failure !is AnonymousFallbackException && (
+                    failure.message?.contains("401") == true ||
+                        failure.message?.contains("403") == true ||
+                        failure.message?.contains("rejected", true) == true
+                    )
+                if (!rejected || !hasCookie()) throw failure
                 Log.w(TAG, "$label rejected; refreshing active session context once")
-                Innertube.refreshSessionScope()
+                refreshSession()
                 block()
             }
                 // runCatching catches Throwable, cancellation included, which

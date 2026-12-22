@@ -338,10 +338,7 @@ private const val ALIGNMENT_HEAD_TIMEOUT_MS = 20_000L
  */
 private const val ALIGNMENT_MEASURE_TIMEOUT_MS = 30_000L
 
-private fun Song.canStartStation(): Boolean =
-    videoId.isNotBlank() &&
-        !videoId.startsWith("content://") &&
-        !videoId.startsWith("file://")
+private fun Song.canStartStation(): Boolean = isRadioSeedableId(videoId)
 
 /**
  * Background playback via Media3. A [MediaLibraryService] gives us the media
@@ -1217,6 +1214,8 @@ class PlaybackService : MediaLibraryService() {
     private var favoriteActionJob: Job? = null
     private var stationActionJob: Job? = null
     private var autoplayLoadJob: Job? = null
+    /** Non-null only while [autoplayLoadJob] is sleeping in its failure backoff, not while a request is in flight. */
+    private var autoplayWaitingJob: Job? = null
     /** Rate limit for listener-requested retries; automatic upgrades do not touch it. */
     private val manualUpgradeThrottle = ManualUpgradeThrottle(MANUAL_UPGRADE_COOLDOWN_MS)
     /** The upcoming ids read-ahead was last asked to warm, so an unchanged queue isn't asked again. */
@@ -1584,7 +1583,7 @@ class PlaybackService : MediaLibraryService() {
                 // track finish before anything is appended. There will be no
                 // item transition to run the ordinary refill path, so give the
                 // still-enabled empty queue another chance here.
-                refreshAutoplayIfQueueEmpty()
+                refreshAutoplayIfQueueEmpty(fromTrackEnded = true)
             }
         }
 
@@ -2460,6 +2459,7 @@ class PlaybackService : MediaLibraryService() {
                 .distinctUntilChanged()
                 .collectLatest { (code, enabled, supplierId) ->
                     if (code != null && enabled && supplierId == ListenTogether.state.value.you?.memberId) {
+                        emptySeedCooldown.clearAll()
                         autoplayLoadJob?.cancel()
                         autoplayLoadJob = null
                         autoplaySeed = null
@@ -4493,6 +4493,7 @@ class PlaybackService : MediaLibraryService() {
             }
         }
         if (party.inParty) {
+            if (decision.autoplayEnabled) emptySeedCooldown.clearAll()
             // The party owns this setting while connected. The state frame
             // wakes whichever connected member currently won the supplier
             // election, including after the host has become unreachable.
@@ -4531,7 +4532,7 @@ class PlaybackService : MediaLibraryService() {
      * replaced by a new one appended after the ones still waiting instead of
      * everything arriving in one burst at the end of the queue.
      */
-    private fun loadAutoplayForCurrentTrack() {
+    private fun loadAutoplayForCurrentTrack(retryOnFailure: Boolean = true) {
         val exoPlayer = player ?: return
         if (isQueueUndoRestoring(exoPlayer)) return
         val party = ListenTogether.state.value
@@ -4560,9 +4561,9 @@ class PlaybackService : MediaLibraryService() {
         autoplayLoadJob = scope.launch {
             var remaining = needed
             var consecutiveFailures = 0
+            var seedFailures = 0
             // Which song seeds the radio: this one first, then — when its radio
-            // has nothing new left — the songs before it, one further back each
-            // time, as the web player's watchdog does.
+            // has nothing new left or fails twice — the songs before it.
             var seedBack = 0
             while (isActive) {
                 val activePlayer = player ?: return@launch
@@ -4579,7 +4580,7 @@ class PlaybackService : MediaLibraryService() {
                 var seedSong: Song? = null
                 while (curIndex - seedBack >= 0) {
                     val candidate = if (seedBack == 0) current else activePlayer.getMediaItemAt(curIndex - seedBack).toSong()
-                    if (!emptySeedCooldown.isCoolingDown(candidate.videoId, nowMs)) {
+                    if (isRadioSeedableId(candidate.videoId) && !emptySeedCooldown.isCoolingDown(candidate.videoId, nowMs)) {
                         seedSong = candidate
                         break
                     }
@@ -4661,14 +4662,30 @@ class PlaybackService : MediaLibraryService() {
                 if (!failed) {
                     emptySeedCooldown.markEmpty(seedSong.videoId, SystemClock.elapsedRealtime())
                     consecutiveFailures = 0
+                    seedFailures = 0
                     seedBack++
                     if (at - seedBack < 0) return@launch
                     delay(AUTOPLAY_EMPTY_REFRESH_DELAY_MS)
                 } else {
-                    consecutiveFailures++
-                    delay(autoplayFailureDelayMs(consecutiveFailures))
-                    // Paused: wait for play rather than asking on behalf of nobody.
-                    while (isActive && player?.playWhenReady == false) delay(AUTOPLAY_WATCHDOG_MS)
+                    if (!retryOnFailure || latestPlayer.playbackState == Player.STATE_ENDED) return@launch
+                    val nowAfterMs = SystemClock.elapsedRealtime()
+                    val hasEarlier = (0 until at - seedBack).any { idx ->
+                        val id = latestPlayer.getMediaItemAt(idx).mediaId
+                        isRadioSeedableId(id) && !emptySeedCooldown.isCoolingDown(id, nowAfterMs)
+                    }
+                    val step = nextAutoplayFailureStep(consecutiveFailures, seedFailures, seedBack, hasEarlier)
+                    consecutiveFailures = step.consecutiveFailures
+                    seedFailures = step.seedFailures
+                    seedBack = step.seedBack
+                    val myJob = coroutineContext[Job]
+                    autoplayWaitingJob = myJob
+                    try {
+                        delay(step.delayMs)
+                        // Paused: wait for play rather than asking on behalf of nobody.
+                        while (isActive && player?.playWhenReady == false) delay(AUTOPLAY_WATCHDOG_MS)
+                    } finally {
+                        if (autoplayWaitingJob === myJob) autoplayWaitingJob = null
+                    }
                 }
                 remaining = MAX_QUEUED_AUTOPLAY
             }
@@ -4725,7 +4742,7 @@ class PlaybackService : MediaLibraryService() {
     private var autoplayAheadSeen = 0
 
     /** Re-arms AutoPlay when an external queue edit empties or shrinks its tail. */
-    private fun refreshAutoplayIfQueueEmpty() {
+    private fun refreshAutoplayIfQueueEmpty(fromTrackEnded: Boolean = false) {
         val exoPlayer = player ?: return
         if (isQueueUndoRestoring(exoPlayer)) return
         val aheadNow = (exoPlayer.currentMediaItemIndex + 1 until exoPlayer.mediaItemCount)
@@ -4734,22 +4751,30 @@ class PlaybackService : MediaLibraryService() {
         // empty-tail check below misses; a shrunken tail needs topping up too.
         val tailShrank = aheadNow < autoplayAheadSeen
         autoplayAheadSeen = aheadNow
+        val loadActive = autoplayLoadJob?.isActive == true
+        val waitingInBackoff = loadActive && autoplayWaitingJob === autoplayLoadJob
         if (!autoplayQueueNeedsRefresh(
                 enabled = autoplayEnabled(ListenTogether.state.value),
                 repeatAll = isAutoplayPausedByRepeat(exoPlayer.repeatMode),
                 currentIndex = exoPlayer.currentMediaItemIndex,
                 itemCount = exoPlayer.mediaItemCount,
-                loadInProgress = autoplayLoadJob?.isActive == true,
+                loadInProgress = loadActive,
+                waitingInBackoff = waitingInBackoff,
+                fromTrackEnded = fromTrackEnded,
             ) && !(tailShrank && aheadNow < MAX_QUEUED_AUTOPLAY &&
                 autoplayEnabled(ListenTogether.state.value) &&
                 !isAutoplayPausedByRepeat(exoPlayer.repeatMode) &&
-                autoplayLoadJob?.isActive != true)
+                !loadActive)
         ) {
             return
         }
+        if (waitingInBackoff) {
+            autoplayLoadJob?.cancel()
+            autoplayWaitingJob = null
+        }
         autoplayLoadJob = null
         autoplaySeed = null
-        loadAutoplayForCurrentTrack()
+        loadAutoplayForCurrentTrack(retryOnFailure = !fromTrackEnded)
     }
 
     /**

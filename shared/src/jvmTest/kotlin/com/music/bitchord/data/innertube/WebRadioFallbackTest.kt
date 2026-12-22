@@ -166,26 +166,88 @@ class WebRadioFallbackTest {
     }
 
     @Test
-    fun radioWithWebFallback_returnsOriginalWhenWebFailsOrIsEmpty() = runBlocking {
+    fun radioWithWebFallback_returnsOriginalWhenWebIsEmptyAndThrowsOnWebFailure() = runBlocking {
         val seedOnly = loadFixture("next-music-seed-only.json")
+        val emptyWeb = Json.parseToJsonElement("""{"contents":{}}""").jsonObject
         var webCalls = 0
 
-        val onError = YtMusicRepository.radioWithWebFallback(
+        val onEmpty = YtMusicRepository.radioWithWebFallback(
             videoId = "gPdua5JqBgw",
             preferVideo = false,
             fetchMusic = { seedOnly },
             fetchWeb = {
                 webCalls++
-                error("web down")
+                emptyWeb
             },
         )
-
         assertEquals(1, webCalls)
-        assertEquals(listOf("gPdua5JqBgw"), onError.map { it.videoId })
+        assertEquals(listOf("gPdua5JqBgw"), onEmpty.map { it.videoId })
+
+        val error = kotlin.runCatching {
+            YtMusicRepository.radioWithWebFallback(
+                videoId = "gPdua5JqBgw",
+                preferVideo = false,
+                fetchMusic = { seedOnly },
+                fetchWeb = {
+                    webCalls++
+                    error("HTTP 403 Forbidden")
+                },
+            )
+        }.exceptionOrNull()
+        assertEquals(2, webCalls)
+        assertTrue(error is YtMusicRepository.AnonymousFallbackException)
     }
 
     @Test
-    fun watchQueueWithWebFallback_fallsBackOnlyForRdamvmAndKeepsAudioFilter() = runBlocking {
+    fun callWithSessionRetry_skipsAccountRefreshOnAnonymousFallback403ButKeepsPrimary403Retry() = runBlocking {
+        val seedOnly = loadFixture("next-music-seed-only.json")
+        var refreshes = 0
+        var musicCalls = 0
+        var webCalls = 0
+
+        val fallback403 = YtMusicRepository.callWithSessionRetry(
+            label = "radio:test",
+            block = {
+                YtMusicRepository.radioWithWebFallback(
+                    videoId = "gPdua5JqBgw",
+                    preferVideo = false,
+                    fetchMusic = {
+                        musicCalls++
+                        seedOnly
+                    },
+                    fetchWeb = {
+                        webCalls++
+                        error("HTTP 403 Forbidden")
+                    },
+                )
+            },
+            hasCookie = { true },
+            refreshSession = { refreshes++ },
+        )
+        assertTrue(fallback403.isFailure)
+        assertEquals(0, refreshes)
+        assertEquals(1, musicCalls)
+        assertEquals(1, webCalls)
+
+        // Primary YouTube Music 403 while signed in must still refresh session once and retry.
+        var primaryAttempts = 0
+        val primary403 = YtMusicRepository.callWithSessionRetry(
+            label = "radio:primary",
+            block = {
+                primaryAttempts++
+                if (primaryAttempts == 1) error("HTTP 403 Forbidden")
+                listOf("ok")
+            },
+            hasCookie = { true },
+            refreshSession = { refreshes++ },
+        )
+        assertTrue(primary403.isSuccess)
+        assertEquals(1, refreshes)
+        assertEquals(2, primaryAttempts)
+    }
+
+    @Test
+    fun watchQueueWithWebFallback_fallsBackOnlyForRdamvmAndPropagatesWebFailure() = runBlocking {
         val seedOnly = loadFixture("next-music-seed-only.json")
         val web = loadFixture("next-web-radio-trimmed.json")
         var webCalls = 0
@@ -212,5 +274,18 @@ class WebRadioFallbackTest {
         )
         assertEquals(1, webCalls)
         assertEquals(listOf("gPdua5JqBgw"), nonRdamvm.map { it.videoId })
+
+        val failed = kotlin.runCatching {
+            YtMusicRepository.watchQueueWithWebFallback(
+                target = WatchTarget(playlistId = "RDAMVMgPdua5JqBgw", videoId = "gPdua5JqBgw"),
+                fetchMusic = { seedOnly },
+                fetchWeb = {
+                    webCalls++
+                    error("HTTP 429 Too Many Requests")
+                },
+            )
+        }.exceptionOrNull()
+        assertEquals(2, webCalls)
+        assertTrue(failed is YtMusicRepository.AnonymousFallbackException)
     }
 }

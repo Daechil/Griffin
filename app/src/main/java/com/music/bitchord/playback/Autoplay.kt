@@ -22,6 +22,9 @@ const val EMPTY_SEED_COOLDOWN_MS = 10 * 60_000L
 private const val AUTOPLAY_FAILURE_BASE_DELAY_MS = 15_000L
 private const val AUTOPLAY_FAILURE_MAX_DELAY_MS = 300_000L
 
+/** Consecutive failures on one seed before stepping back to an earlier song. */
+internal const val AUTOPLAY_FAILURES_BEFORE_STEP_BACK = 2
+
 /**
  * Growing pause between AutoPlay retries after a transport/network failure:
  * 15s, 30s, 60s, 120s, 240s, capped at 5 minutes.
@@ -29,6 +32,57 @@ private const val AUTOPLAY_FAILURE_MAX_DELAY_MS = 300_000L
 fun autoplayFailureDelayMs(consecutiveFailures: Int): Long {
     val shift = (consecutiveFailures - 1).coerceIn(0, 5)
     return (AUTOPLAY_FAILURE_BASE_DELAY_MS shl shift).coerceAtMost(AUTOPLAY_FAILURE_MAX_DELAY_MS)
+}
+
+/** Next retry state after an AutoPlay fetch fails for the seed at [seedBack]. */
+internal data class AutoplayFailureStep(
+    val consecutiveFailures: Int,
+    val seedFailures: Int,
+    val seedBack: Int,
+    val delayMs: Long,
+)
+
+/**
+ * Advances failure backoff after [seedBack] fails. Every failure grows
+ * [consecutiveFailures] so the wait never shrinks; after two consecutive
+ * failures on the same seed, moves [seedBack] to the next earlier candidate
+ * (or wraps to 0 if none is earlier) while keeping the full growing pause.
+ */
+internal fun nextAutoplayFailureStep(
+    consecutiveFailures: Int,
+    seedFailures: Int,
+    seedBack: Int,
+    hasEarlierCandidate: Boolean,
+): AutoplayFailureStep {
+    val nextConsecutive = consecutiveFailures + 1
+    val nextSeedFailures = seedFailures + 1
+    val delayMs = autoplayFailureDelayMs(nextConsecutive)
+    return if (nextSeedFailures >= AUTOPLAY_FAILURES_BEFORE_STEP_BACK) {
+        AutoplayFailureStep(
+            consecutiveFailures = nextConsecutive,
+            seedFailures = 0,
+            seedBack = if (hasEarlierCandidate) seedBack + 1 else 0,
+            delayMs = delayMs,
+        )
+    } else {
+        AutoplayFailureStep(
+            consecutiveFailures = nextConsecutive,
+            seedFailures = nextSeedFailures,
+            seedBack = seedBack,
+            delayMs = delayMs,
+        )
+    }
+}
+
+/**
+ * Whether [videoId] can seed a YouTube radio directly or via addon search.
+ * Device URIs (`content:`, `file:`), `webdav:`, `disk:`, URLs and blank ids
+ * are never YouTube ids and are skipped straight to an earlier song.
+ */
+fun isRadioSeedableId(videoId: String): Boolean {
+    if (videoId.isBlank()) return false
+    if (SourceRegistry.parseTrackKey(videoId) != null) return true
+    return ':' !in videoId && '/' !in videoId
 }
 
 /**
@@ -120,9 +174,11 @@ fun autoplayQueueNeedsRefresh(
     currentIndex: Int,
     itemCount: Int,
     loadInProgress: Boolean,
+    waitingInBackoff: Boolean = false,
+    fromTrackEnded: Boolean = false,
 ): Boolean = enabled &&
     !repeatAll &&
-    !loadInProgress &&
+    (!loadInProgress || (fromTrackEnded && waitingInBackoff)) &&
     currentIndex >= 0 &&
     currentIndex == itemCount - 1
 
@@ -219,18 +275,35 @@ fun shouldRearmAutoplayAfterSwap(
 /**
  * Finds the YouTube id that should seed AutoPlay for a song. Module tracks do not
  * carry YouTube ids, so they are matched on YouTube before the radio request.
+ * A failed search returns [Result.failure]; a successful search with no match
+ * returns `Result.success(null)`. Non-YouTube ids (`content:`, `file:`,
+ * `webdav:`, ...) return `Result.success(null)` without calling YouTube.
  */
-suspend fun youtubeSeedFor(song: Song): String? {
-    if (SourceRegistry.parseTrackKey(song.videoId) == null) return song.videoId
+internal suspend fun resolveYoutubeSeedFor(
+    song: Song,
+    searchSongs: suspend (String) -> Result<List<SearchResult>> = { query ->
+        YtMusicRepository.search(query, SearchFilter.SONGS)
+    },
+): Result<String?> {
+    if (!isRadioSeedableId(song.videoId)) return Result.success(null)
+    if (SourceRegistry.parseTrackKey(song.videoId) == null) return Result.success(song.videoId)
     val target = TrackMatcher.targetOf(song)
-    val query = TrackMatcher.queries(target).firstOrNull() ?: return null
-    return YtMusicRepository.search(query, SearchFilter.SONGS)
-        .getOrNull()
-        ?.filterIsInstance<SearchResult.Track>()
-        ?.map { it.song }
-        ?.let { TrackMatcher.best(it, target) }
+    val query = TrackMatcher.queries(target).firstOrNull() ?: return Result.success(null)
+    val rows = searchSongs(query).getOrElse { return Result.failure(it) }
+    val matched = rows
+        .filterIsInstance<SearchResult.Track>()
+        .map { it.song }
+        .let { TrackMatcher.best(it, target) }
         ?.videoId
+    return Result.success(matched)
 }
+
+/**
+ * Finds the YouTube id that should seed AutoPlay for a song. Module tracks do not
+ * carry YouTube ids, so they are matched on YouTube before the radio request.
+ */
+suspend fun youtubeSeedFor(song: Song): String? =
+    resolveYoutubeSeedFor(song).getOrNull()
 
 /**
  * Loads, de-duplicates and resolves one AutoPlay batch. The playback service is
@@ -241,12 +314,26 @@ suspend fun loadAutoplayTracks(
     existing: List<Song>,
     seedSong: Song,
     limit: Int = MAX_QUEUED_AUTOPLAY,
+): Result<List<Song>> = loadAutoplayTracksWith(existing, seedSong, limit)
+
+internal suspend fun loadAutoplayTracksWith(
+    existing: List<Song>,
+    seedSong: Song,
+    limit: Int = MAX_QUEUED_AUTOPLAY,
+    searchSongs: suspend (String) -> Result<List<SearchResult>> = { query ->
+        YtMusicRepository.search(query, SearchFilter.SONGS)
+    },
+    fetchRadio: suspend (videoId: String, preferVideo: Boolean) -> Result<List<Song>> = { id, videos ->
+        YtMusicRepository.radio(id, preferVideo = videos)
+    },
 ): Result<List<Song>> {
-    val seed = youtubeSeedFor(seedSong) ?: return Result.success(emptyList())
+    val seed = resolveYoutubeSeedFor(seedSong, searchSongs)
+        .getOrElse { return Result.failure(it) }
+        ?: return Result.success(emptyList())
     // A music video plays on with music videos, as YouTube Music does — unless
     // they would only be converted again, when the station's songs are the answer.
     val videos = seedSong.isVideo && seed == seedSong.videoId && !MusicOnlyPlayback.isActive()
-    val related = YtMusicRepository.radio(seed, preferVideo = videos).getOrElse { return Result.failure(it) }
+    val related = fetchRadio(seed, videos).getOrElse { return Result.failure(it) }
     // KO: songs heard lately behind the new ones, or out, as Settings says.
     val station = RecentRadio.reorder(related)
     val extra = QueueBuilder.extend(existing, station, limit, preferVideos = videos)
