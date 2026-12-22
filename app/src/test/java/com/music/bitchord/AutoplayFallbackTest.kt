@@ -1,11 +1,15 @@
 package com.music.bitchord
 
 import androidx.media3.common.Player
+import com.music.bitchord.playback.ACTION_SET_AUTOPLAY
+import com.music.bitchord.playback.ACTION_TOGGLE_AUTOPLAY
 import com.music.bitchord.playback.AutoplayToggleDecision
 import com.music.bitchord.playback.RepeatAutoplayAction
 import com.music.bitchord.playback.autoplayQueueNeedsRefresh
 import com.music.bitchord.playback.isAutoplayPausedByRepeat
 import com.music.bitchord.playback.repeatAutoplayAction
+import com.music.bitchord.playback.resolveAutoplayCommand
+import com.music.bitchord.playback.resolveAutoplaySet
 import com.music.bitchord.playback.resolveAutoplayToggle
 import com.music.bitchord.playback.shouldRearmAutoplayAfterSwap
 import org.junit.Assert.assertEquals
@@ -124,6 +128,64 @@ class AutoplayFallbackTest {
         assertEquals(
             AutoplayToggleDecision(autoplayEnabled = true, clearRepeat = false),
             resolveAutoplayToggle(currentlyEnabled = false, repeatMode = Player.REPEAT_MODE_OFF),
+        )
+    }
+
+    @Test
+    fun `P2-3 remote set autoplay sets exact value without clearing repeat while local toggle keeps repeat-clear behavior`() {
+        // Remote "set AutoPlay to false" while REPEAT_MODE_ALL or REPEAT_MODE_ONE is active:
+        // must end with autoplayEnabled = false and clearRepeat = false (repeat untouched).
+        assertEquals(
+            AutoplayToggleDecision(autoplayEnabled = false, clearRepeat = false),
+            resolveAutoplayCommand(
+                action = ACTION_SET_AUTOPLAY,
+                requestedEnabled = false,
+                currentlyEnabled = true,
+                repeatMode = Player.REPEAT_MODE_ALL,
+            ),
+        )
+        assertEquals(
+            AutoplayToggleDecision(autoplayEnabled = false, clearRepeat = false),
+            resolveAutoplayCommand(
+                action = ACTION_SET_AUTOPLAY,
+                requestedEnabled = false,
+                currentlyEnabled = true,
+                repeatMode = Player.REPEAT_MODE_ONE,
+            ),
+        )
+        // Remote "set AutoPlay to true" while repeat is active: enables AutoPlay without clearing repeat.
+        assertEquals(
+            AutoplayToggleDecision(autoplayEnabled = true, clearRepeat = false),
+            resolveAutoplayCommand(
+                action = ACTION_SET_AUTOPLAY,
+                requestedEnabled = true,
+                currentlyEnabled = false,
+                repeatMode = Player.REPEAT_MODE_ALL,
+            ),
+        )
+        assertEquals(
+            AutoplayToggleDecision(autoplayEnabled = false, clearRepeat = false),
+            resolveAutoplaySet(false),
+        )
+
+        // Local player tap (ACTION_TOGGLE_AUTOPLAY) still clears repeat and leaves AutoPlay enabled.
+        assertEquals(
+            AutoplayToggleDecision(autoplayEnabled = true, clearRepeat = true),
+            resolveAutoplayCommand(
+                action = ACTION_TOGGLE_AUTOPLAY,
+                requestedEnabled = null,
+                currentlyEnabled = true,
+                repeatMode = Player.REPEAT_MODE_ALL,
+            ),
+        )
+        assertEquals(
+            AutoplayToggleDecision(autoplayEnabled = true, clearRepeat = true),
+            resolveAutoplayCommand(
+                action = ACTION_TOGGLE_AUTOPLAY,
+                requestedEnabled = null,
+                currentlyEnabled = true,
+                repeatMode = Player.REPEAT_MODE_ONE,
+            ),
         )
     }
 

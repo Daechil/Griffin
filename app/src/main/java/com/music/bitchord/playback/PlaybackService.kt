@@ -222,6 +222,10 @@ import java.util.UUID
 /** Session command used by both the player UI and the media notification. */
 const val ACTION_TOGGLE_AUTOPLAY = "com.music.bitchord.action.TOGGLE_AUTOPLAY"
 
+/** Session command used by remote controllers (LAN Connect) to set AutoPlay explicitly without clearing repeat. */
+const val ACTION_SET_AUTOPLAY = "com.music.bitchord.action.SET_AUTOPLAY"
+const val EXTRA_AUTOPLAY_ENABLED = "bitchord.autoplay.enabled"
+
 /** Backoff before each retry of a failed bounded continuation page. */
 private val BOUNDED_CONTINUATION_RETRIES_MS = longArrayOf(2_000L, 5_000L, 15_000L)
 
@@ -1140,6 +1144,7 @@ class PlaybackService : MediaLibraryService() {
     private val clearBoundedContextCommand = SessionCommand(ACTION_CLEAR_BOUNDED_CONTEXT, Bundle.EMPTY)
     private val favoriteCommand = SessionCommand(ACTION_TOGGLE_FAVORITE, Bundle.EMPTY)
     private val autoplayCommand = SessionCommand(ACTION_TOGGLE_AUTOPLAY, Bundle.EMPTY)
+    private val setAutoplayCommand = SessionCommand(ACTION_SET_AUTOPLAY, Bundle.EMPTY)
     private val shuffleCommand = SessionCommand(ACTION_TOGGLE_SHUFFLE, Bundle.EMPTY)
     private val startStationCommand = SessionCommand(ACTION_START_STATION, Bundle.EMPTY)
     private val partyStartCommand = SessionCommand(ACTION_PARTY_START, Bundle.EMPTY)
@@ -1961,6 +1966,7 @@ class PlaybackService : MediaLibraryService() {
                             .build()
                     }
                 }
+                val linkCacheGeneration = SourceLinkCache.generation()
                 val sourceLabel = dataSpec.uri.getQueryParameter("n") ?: mediaIdIn(dataSpec.uri)
                 val stream = runBlockingIo(
                     context = about,
@@ -1982,7 +1988,7 @@ class PlaybackService : MediaLibraryService() {
                     },
                 )
                 if (!directYouTube) {
-                    SourceLinkCache.put(linkKey, stream)
+                    SourceLinkCache.put(linkKey, stream, expectedGeneration = linkCacheGeneration)
                 }
                 val configId = dataSpec.uri.getQueryParameter("s")
                 val sourceName = if (directYouTube) {
@@ -4439,6 +4445,24 @@ class PlaybackService : MediaLibraryService() {
     }
 
     private fun toggleAutoplayFromNotification() {
+        handleAutoplayCommand(ACTION_TOGGLE_AUTOPLAY, requestedEnabled = null)
+    }
+
+    private fun setAutoplayFromRemote(args: Bundle) {
+        if (!args.containsKey(EXTRA_AUTOPLAY_ENABLED)) return
+        val enabled = args.getBoolean(EXTRA_AUTOPLAY_ENABLED)
+        val party = ListenTogether.state.value
+        if (party.controlsLocked) {
+            reportPartyLocked()
+            return
+        }
+        if (autoplayEnabled(party) == enabled && AppSettings.autoplay.value == enabled) {
+            return
+        }
+        handleAutoplayCommand(ACTION_SET_AUTOPLAY, requestedEnabled = enabled)
+    }
+
+    private fun handleAutoplayCommand(action: String, requestedEnabled: Boolean?) {
         val exoPlayer = player
         val party = ListenTogether.state.value
         // A locked guest's toggle would flip their own saved AutoPlay and then be refused
@@ -4449,7 +4473,12 @@ class PlaybackService : MediaLibraryService() {
         }
         val currentlyEnabled = autoplayEnabled(party)
         val repeatMode = exoPlayer?.repeatMode ?: Player.REPEAT_MODE_OFF
-        val decision = resolveAutoplayToggle(currentlyEnabled, repeatMode)
+        val decision = resolveAutoplayCommand(
+            action = action,
+            requestedEnabled = requestedEnabled,
+            currentlyEnabled = currentlyEnabled,
+            repeatMode = repeatMode,
+        ) ?: return
         AppSettings.setAutoplay(decision.autoplayEnabled)
         if (decision.clearRepeat) {
             AppSettings.setRepeatMode(Player.REPEAT_MODE_OFF)
@@ -5149,10 +5178,9 @@ class PlaybackService : MediaLibraryService() {
         // failure and rollback paths, where a previous "no" is exactly what
         // should be kept.
         mediaItem?.mediaId?.let {
-            QualityUpgrade.onPlaybackStarted(
-                it,
-                mediaItem.localConfiguration?.uri?.let(QualityUpgrade::cacheTag),
-            )
+            val cacheTag = mediaItem.localConfiguration?.uri?.let(QualityUpgrade::cacheTag)
+            if (cacheTag == null) timedOutUpgradeFor = null
+            QualityUpgrade.onPlaybackStarted(it, cacheTag)
         }
         TrackLog.d(
             "BitChord",
@@ -5246,6 +5274,14 @@ class PlaybackService : MediaLibraryService() {
 
     /** Which track [upgradeJob] is hunting for — see [lookForBetterCopy]. */
     private var upgradeFor: String? = null
+
+    /**
+     * Track whose upgrade audition was dropped for being too slow during the current play.
+     * Prevents retrying the slow source in a loop during the same play without blacklisting
+     * the source in [SourceResolver] for future plays.
+     */
+    @Volatile
+    private var timedOutUpgradeFor: String? = null
 
     /**
      * Ends [upgradeJob] because the queue has moved on — unless it has already
@@ -6110,6 +6146,7 @@ class PlaybackService : MediaLibraryService() {
     private fun lookForBetterCopy(player: ExoPlayer) {
         val item = player.currentMediaItem ?: return
         val mediaId = item.mediaId
+        if (mediaId == timedOutUpgradeFor) return
         val uri = item.localConfiguration?.uri
         val alreadyPending = QualityUpgrade.isPending(mediaId)
         val shelved = QualityUpgrade.shelvedFor(mediaId)
@@ -6253,6 +6290,7 @@ class PlaybackService : MediaLibraryService() {
             return
         }
         OriginalVersion.unpin(mediaId)
+        timedOutUpgradeFor = null
         // A manual retry is a request for the addon's state *now*. In
         // particular, do not replay a successful empty search cached while one
         // of the addon's upstreams was unavailable or reuse an earlier stream
@@ -6753,8 +6791,12 @@ class PlaybackService : MediaLibraryService() {
                         is Audition.Rejected -> {
                             rejected = true
                             TrackLog.w("BitChord", "upgrade dropped before it was heard: ${verdict.why}")
-                            stream.sourceConfigId?.let { failedId ->
-                                SourceResolver.notePlaybackFailed(TrackMatcher.targetOf(at.item.toSong()), failedId)
+                            if (shouldRecordAuditionSourceFailure(verdict.reason)) {
+                                stream.sourceConfigId?.let { failedId ->
+                                    SourceResolver.notePlaybackFailed(TrackMatcher.targetOf(at.item.toSong()), failedId)
+                                }
+                            } else {
+                                timedOutUpgradeFor = mediaId
                             }
                             NerdStats.noteUpgradeMiss(mediaId, verdict.toUpgradeMiss(auditionSourceName))
                             return@withTimeoutOrNull null
@@ -6768,6 +6810,7 @@ class PlaybackService : MediaLibraryService() {
                 @Suppress("UNREACHABLE_CODE") null
             }
             if (result == null && !rejected) withContext(Dispatchers.Main) {
+                timedOutUpgradeFor = mediaId
                 TrackLog.w(
                     "BitChord",
                     "upgrade timeout for $mediaId: source=${manifestMime ?: "progressive"} " +
@@ -10840,6 +10883,7 @@ class PlaybackService : MediaLibraryService() {
                 .add(boundedContextCommand)
                 .add(clearBoundedContextCommand)
                 .add(autoplayCommand)
+                .add(setAutoplayCommand)
                 .add(shuffleCommand)
                 .add(startStationCommand)
                 .add(partyStartCommand)
@@ -10914,6 +10958,7 @@ class PlaybackService : MediaLibraryService() {
                 ACTION_START_BOUNDED_CONTEXT -> startBoundedContext(args)
                 ACTION_CLEAR_BOUNDED_CONTEXT -> clearBoundedContext()
                 ACTION_TOGGLE_AUTOPLAY -> toggleAutoplayFromNotification()
+                ACTION_SET_AUTOPLAY -> setAutoplayFromRemote(args)
                 ACTION_TOGGLE_SHUFFLE -> toggleShuffleFromSession()
                 ACTION_START_STATION -> startStationFromSession()
                 ACTION_PARTY_START -> startPartyFromCar()

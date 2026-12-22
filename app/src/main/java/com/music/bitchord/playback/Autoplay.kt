@@ -128,6 +128,29 @@ fun resolveAutoplayToggle(
     }
 
 /**
+ * Resolves an explicit remote "set AutoPlay to [enabled]" command (e.g. from LAN
+ * Connect). Ends with AutoPlay at [enabled] and leaves repeat mode untouched.
+ */
+fun resolveAutoplaySet(enabled: Boolean): AutoplayToggleDecision =
+    AutoplayToggleDecision(autoplayEnabled = enabled, clearRepeat = false)
+
+/**
+ * Routes a playback session AutoPlay command ([ACTION_TOGGLE_AUTOPLAY] or
+ * [ACTION_SET_AUTOPLAY]) to the exact [AutoplayToggleDecision] that
+ * [PlaybackService] applies.
+ */
+fun resolveAutoplayCommand(
+    action: String,
+    requestedEnabled: Boolean?,
+    currentlyEnabled: Boolean,
+    repeatMode: Int,
+): AutoplayToggleDecision? = when (action) {
+    ACTION_TOGGLE_AUTOPLAY -> resolveAutoplayToggle(currentlyEnabled, repeatMode)
+    ACTION_SET_AUTOPLAY -> requestedEnabled?.let(::resolveAutoplaySet)
+    else -> null
+}
+
+/**
  * Whether a swallowed in-place swap (such as a music-video to audio-only switch)
  * should re-arm AutoPlay for [currentMediaId]. A same-id quality upgrade whose
  * seed already matches keeps its in-flight load; a version swap changes the id

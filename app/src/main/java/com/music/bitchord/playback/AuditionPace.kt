@@ -1,5 +1,7 @@
 package com.music.bitchord.playback
 
+import com.music.bitchord.data.LosslessMissReason
+
 /**
  * Whether an upgrade audition's download is outrunning playback — the test a
  * mid-song swap actually needs, rather than a fixed lead.
@@ -120,3 +122,13 @@ internal const val DEFAULT_PREBUFFER_MS = 12_000L
 internal const val DEFAULT_CUSHION_MS = 4_000L
 internal const val DEFAULT_MIN_PROVEN_LOAD_BYTES = 1L * 1024 * 1024
 internal const val DEFAULT_MIN_PROVEN_SHORT_TRACK_BYTES = 16L * 1024
+
+/**
+ * Whether an upgrade audition rejection should record the source as failed for this
+ * track across the rest of the session. Only genuine rejections (duration mismatch,
+ * fake lossless, refused stream, source error) blacklist the source; transient
+ * slowness ([LosslessMissReason.TIMEOUT]) must not, so a later play on a faster
+ * network can still upgrade from that source.
+ */
+internal fun shouldRecordAuditionSourceFailure(reason: LosslessMissReason): Boolean =
+    reason != LosslessMissReason.TIMEOUT

@@ -10,10 +10,12 @@ import com.music.bitchord.R
 import com.music.bitchord.data.TrackLog
 import com.music.bitchord.playback.smart.AutomixAnalysisSource
 import androidx.media3.common.C
+import androidx.media3.common.PriorityTaskManager
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.TransferListener
 import androidx.media3.datasource.cache.Cache
 import androidx.media3.datasource.cache.CacheDataSource
@@ -25,6 +27,8 @@ import androidx.media3.datasource.cache.ContentMetadata
 import androidx.media3.datasource.cache.ContentMetadataMutations
 import androidx.media3.datasource.cache.SimpleCache
 import java.io.IOException
+import java.io.InterruptedIOException
+import java.net.SocketTimeoutException
 import com.music.bitchord.data.runCatchingCancellable
 import com.music.bitchord.data.innertube.StreamResolver
 import com.music.bitchord.data.model.Song
@@ -2510,10 +2514,11 @@ object AudioCache {
                 }
             }
         }.onFailure {
-            // Drop any cached source link that failed during read-ahead / warmRange so a
-            // dead URL cannot sit in [SourceLinkCache] for 30 minutes (cancellations on skip
-            // are rethrown by [runCatchingCancellable] and never reach this block).
-            if (uri.authority == "source") SourceLinkCache.remove(uri.toString())
+            // Drop any cached source link only on an actual upstream HTTP/I/O error so a
+            // dead URL cannot sit in [SourceLinkCache] for 30 minutes, while losing the
+            // cache-lock race to the player (CacheException / InterruptedIOException)
+            // leaves the playing track's healthy link intact.
+            evictSourceLinkOnReadAheadFailure(uri.authority, uri.toString(), it)
             // Expected on a skip, and never worth failing playback over — see
             // [readAheadCacheFactory] for why this is now also the ordinary
             // shape of losing the race to the player.
@@ -2527,6 +2532,41 @@ object AudioCache {
             )
         }
     }
+}
+
+/**
+ * Whether a read-ahead failure indicates an upstream HTTP/I/O error on the stream URL
+ * rather than losing the cache-lock race to the player, priority yielding, or writer
+ * cancellation.
+ */
+@UnstableApi
+internal fun shouldEvictSourceLinkOnReadAheadFailure(error: Throwable): Boolean {
+    var current: Throwable? = error
+    while (current != null) {
+        if (current is Cache.CacheException ||
+            current is PriorityTaskManager.PriorityTooLowException ||
+            (current is InterruptedIOException && current !is SocketTimeoutException)
+        ) {
+            return false
+        }
+        if (current is HttpDataSource.HttpDataSourceException) {
+            return true
+        }
+        current = current.cause
+    }
+    return error is IOException
+}
+
+/** Evicts [uriString] from [SourceLinkCache] only when [error] is an upstream HTTP/I/O error. */
+@UnstableApi
+internal fun evictSourceLinkOnReadAheadFailure(
+    authority: String?,
+    uriString: String,
+    error: Throwable,
+): Boolean {
+    if (authority != "source") return false
+    if (!shouldEvictSourceLinkOnReadAheadFailure(error)) return false
+    return SourceLinkCache.remove(uriString)
 }
 
 /**

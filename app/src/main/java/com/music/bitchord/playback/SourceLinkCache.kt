@@ -38,6 +38,7 @@ object SourceLinkCache {
     )
 
     private val lock = Any()
+    private var generation = 0L
     private val entries = object : LinkedHashMap<String, Entry>(MAX_ENTRIES, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Entry>): Boolean =
             size > MAX_ENTRIES
@@ -45,6 +46,9 @@ object SourceLinkCache {
 
     /** Clock seam for deterministic JVM unit tests. */
     internal var clock: () -> Long = SystemClock::elapsedRealtime
+
+    /** Current invalidation generation, incremented by every [clear]. */
+    fun generation(): Long = synchronized(lock) { generation }
 
     /**
      * Returns the cached stream link for [linkKey] if still inside [TTL_MS], else null.
@@ -65,11 +69,19 @@ object SourceLinkCache {
         }
     }
 
-    /** Remembers a freshly resolved [stream] for [linkKey] with [reused] initially false. */
-    fun put(linkKey: String, stream: SourceStream) {
-        synchronized(lock) {
-            entries[linkKey] = Entry(stream, clock(), opened = false, reused = false)
-        }
+    /**
+     * Remembers a freshly resolved [stream] for [linkKey] with [reused] initially false.
+     * When [expectedGeneration] is provided, refuses to cache if [clear] ran while the
+     * stream was being resolved.
+     */
+    fun put(
+        linkKey: String,
+        stream: SourceStream,
+        expectedGeneration: Long? = null,
+    ): Boolean = synchronized(lock) {
+        if (expectedGeneration != null && expectedGeneration != generation) return false
+        entries[linkKey] = Entry(stream, clock(), opened = false, reused = false)
+        true
     }
 
     /**
@@ -102,7 +114,10 @@ object SourceLinkCache {
 
     /** Drops every cached link (on quality/source change, sign-out, session forget, or shutdown). */
     fun clear() {
-        synchronized(lock) { entries.clear() }
+        synchronized(lock) {
+            entries.clear()
+            generation++
+        }
     }
 
     /** Current number of cached links, for unit tests. */
@@ -124,26 +139,22 @@ object SourceLinkCache {
 
 /** Pure decision for how [PlaybackService.recoverFrom] handles a failed `bitchord://source` URI. */
 internal data class SourceRecoveryDecision(
-    /** True when the source can no longer serve and playback should fall back to YouTube. */
-    val fallbackToYouTube: Boolean,
     /** True when [com.music.bitchord.data.sources.SourceResolver.notePlaybackFailed] must record this source as broken. */
     val markSourceFailed: Boolean,
     /** True when this failure consumes the single allowed fresh-link retry for a reused cached link. */
     val consumeReusedLinkRetry: Boolean,
-    /** True when recovery should retry from the current position within [maxRecoveries]. */
-    val shouldRetry: Boolean,
 )
 
 /**
  * Pure recovery policy for a non-`direct_youtube` `bitchord://source` failure:
  * 1. If the source can no longer serve (disabled or lossless verification expired),
- *    fall back to YouTube at the current position instead of retrying a dead source.
+ *    mark the source failed without consuming a reused-link retry.
  * 2. If the failure hit a link that was genuinely reused from [SourceLinkCache], we have
  *    not already spent a reused-link retry for this track, and retrying still leaves at
  *    least one attempt inside [maxRecoveries] for the next source ([attempts] < [maxRecoveries]),
  *    drop the stale link without marking the source failed and retry once with a fresh link.
  * 3. Otherwise (fresh link failed, reused-link retry already spent, or final recovery attempt),
- *    mark the source failed and retry the next source if [attempts] <= [maxRecoveries].
+ *    mark the source failed.
  */
 internal fun decideSourceRecovery(
     sourceStillServes: Boolean,
@@ -155,10 +166,8 @@ internal fun decideSourceRecovery(
 ): SourceRecoveryDecision {
     if (!sourceStillServes) {
         return SourceRecoveryDecision(
-            fallbackToYouTube = true,
             markSourceFailed = true,
             consumeReusedLinkRetry = false,
-            shouldRetry = false,
         )
     }
     val canRetry = !permanentVerdict && attempts <= maxRecoveries
@@ -168,17 +177,13 @@ internal fun decideSourceRecovery(
         attempts < maxRecoveries
     if (retrySameSourceFresh) {
         return SourceRecoveryDecision(
-            fallbackToYouTube = false,
             markSourceFailed = false,
             consumeReusedLinkRetry = true,
-            shouldRetry = true,
         )
     }
     return SourceRecoveryDecision(
-        fallbackToYouTube = false,
         markSourceFailed = true,
         consumeReusedLinkRetry = false,
-        shouldRetry = canRetry,
     )
 }
 

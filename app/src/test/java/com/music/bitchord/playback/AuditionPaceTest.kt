@@ -1,10 +1,28 @@
 package com.music.bitchord.playback
 
+import com.music.bitchord.data.LosslessMissReason
+import com.music.bitchord.data.sources.SourceResolver
+import com.music.bitchord.data.sources.TrackMatcher
+import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Test
 
 class AuditionPaceTest {
+
+    @Before
+    fun setUp() {
+        SourceResolver.clearPlaybackFailures()
+        QualityUpgrade.forgetLastSession()
+    }
+
+    @After
+    fun tearDown() {
+        SourceResolver.clearPlaybackFailures()
+        QualityUpgrade.forgetLastSession()
+    }
 
     /** ~4 Mbps 24-bit FLAC: 500 bytes per millisecond of media. */
     private val bytesPerMediaMs = 500L
@@ -112,5 +130,54 @@ class AuditionPaceTest {
             pace = pace,
         )
         assertEquals(AuditionBufferDecision.Waiting("transferred_bytes"), bogus)
+    }
+
+    @Test
+    fun `P2-2 slow audition does not blacklist source for future plays while genuine rejections do`() {
+        val target = TrackMatcher.Target(title = "Slow Train", artist = "Test Artist", durationSec = 210)
+        val sourceId = "tidal-builtin"
+
+        // Simulate TooSlow audition verdict (TIMEOUT): must NOT record playback failure in SourceResolver.
+        val pace = AuditionPace()
+        pace.sample(0L, 10_000L, 0L)
+        val slowDecision = evaluateAuditionBuffer(
+            bufferedMs = 15_000L,
+            bufferedPercentage = 10,
+            currentPositionMs = 18_000L,
+            bytesLoaded = 2_500_000L,
+            nowMs = 8_000L,
+            pace = pace,
+        )
+        assertTrue(slowDecision is AuditionBufferDecision.TooSlow)
+        assertFalse(
+            "TIMEOUT (TooSlow) must not mark source failed across plays",
+            shouldRecordAuditionSourceFailure(LosslessMissReason.TIMEOUT),
+        )
+        if (shouldRecordAuditionSourceFailure(LosslessMissReason.TIMEOUT)) {
+            SourceResolver.notePlaybackFailed(target, sourceId)
+        }
+        assertTrue("source remains eligible for future plays", SourceResolver.failedSourcesFor(target).isEmpty())
+
+        // During the same play, QualityUpgrade has already marked the track answered so it won't loop;
+        // starting a fresh play re-opens eligibility without the source being blacklisted.
+        QualityUpgrade.markAnsweredForTest("vid_slow_1")
+        assertTrue(QualityUpgrade.hasAnsweredFor("vid_slow_1"))
+        QualityUpgrade.onPlaybackStarted("vid_slow_1", rendition = null)
+        assertFalse(QualityUpgrade.hasAnsweredFor("vid_slow_1"))
+        assertTrue(SourceResolver.failedSourcesFor(target).isEmpty())
+
+        // Genuine rejections (wrong duration, fake lossless, refused stream, source error) DO blacklist.
+        for (reason in listOf(
+            LosslessMissReason.DURATION_MISMATCH,
+            LosslessMissReason.FAKE_LOSSLESS,
+            LosslessMissReason.STREAM_REFUSED,
+            LosslessMissReason.SOURCE_ERROR,
+        )) {
+            assertTrue("$reason must blacklist source", shouldRecordAuditionSourceFailure(reason))
+        }
+        if (shouldRecordAuditionSourceFailure(LosslessMissReason.FAKE_LOSSLESS)) {
+            SourceResolver.notePlaybackFailed(target, sourceId)
+        }
+        assertEquals(setOf(sourceId), SourceResolver.failedSourcesFor(target))
     }
 }

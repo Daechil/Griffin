@@ -44,6 +44,9 @@ class SourceLinkCacheTest {
         LosslessStore.write = { _, _ -> }
     }
 
+    @Suppress("UNCHECKED_CAST")
+    private fun <T> nullOf(): T = null as T
+
     private fun stream(id: String) = SourceStream(
         url = "https://cdn.example/$id.flac",
         headers = mapOf("X-Test" to id),
@@ -153,10 +156,8 @@ class SourceLinkCacheTest {
         )
         assertEquals(
             SourceRecoveryDecision(
-                fallbackToYouTube = false,
                 markSourceFailed = true,
                 consumeReusedLinkRetry = false,
-                shouldRetry = true,
             ),
             decision,
         )
@@ -213,10 +214,8 @@ class SourceLinkCacheTest {
         )
         assertEquals(
             SourceRecoveryDecision(
-                fallbackToYouTube = false,
                 markSourceFailed = false,
                 consumeReusedLinkRetry = true,
-                shouldRetry = true,
             ),
             decision,
         )
@@ -243,7 +242,6 @@ class SourceLinkCacheTest {
         )
         assertFalse(first.markSourceFailed)
         assertTrue(first.consumeReusedLinkRetry)
-        assertTrue(first.shouldRetry)
 
         // Retry mints fresh link from the same source, which also fails.
         val minted = stream("fresh-retry")
@@ -251,7 +249,7 @@ class SourceLinkCacheTest {
         val secondWasReused = SourceLinkCache.removeOnFailure(uri)
         assertFalse(secondWasReused)
 
-        // Failure 2: fresh retry failed -> mark source failed AND still retry next source (attempt 2 of 2).
+        // Failure 2: fresh retry failed -> mark source failed (attempt 2 of 2).
         val second = decideSourceRecovery(
             sourceStillServes = true,
             wasReusedFromCache = secondWasReused,
@@ -261,10 +259,8 @@ class SourceLinkCacheTest {
         )
         assertEquals(
             SourceRecoveryDecision(
-                fallbackToYouTube = false,
                 markSourceFailed = true,
                 consumeReusedLinkRetry = false,
-                shouldRetry = true,
             ),
             second,
         )
@@ -280,9 +276,8 @@ class SourceLinkCacheTest {
         )
         assertTrue(secondEvenIfReused.markSourceFailed)
         assertFalse(secondEvenIfReused.consumeReusedLinkRetry)
-        assertTrue(secondEvenIfReused.shouldRetry)
 
-        // Failure 3: next source failed -> budget exhausted (> maxRecoveries), give up cleanly.
+        // Failure 3: next source failed -> budget exhausted (> maxRecoveries), still marks source failed.
         val third = decideSourceRecovery(
             sourceStillServes = true,
             wasReusedFromCache = false,
@@ -291,11 +286,11 @@ class SourceLinkCacheTest {
             maxRecoveries = maxRecoveries,
         )
         assertTrue(third.markSourceFailed)
-        assertFalse(third.shouldRetry)
+        assertFalse(third.consumeReusedLinkRetry)
     }
 
     @Test
-    fun sourceStoppedServingFallsBackToYouTubeImmediately() {
+    fun sourceStoppedServingMarksSourceFailedWithoutReusedRetry() {
         val decision = decideSourceRecovery(
             sourceStillServes = false,
             wasReusedFromCache = true,
@@ -305,31 +300,130 @@ class SourceLinkCacheTest {
         )
         assertEquals(
             SourceRecoveryDecision(
-                fallbackToYouTube = true,
                 markSourceFailed = true,
                 consumeReusedLinkRetry = false,
-                shouldRetry = false,
             ),
             decision,
         )
     }
 
-    // ---- Dead link eviction on non-main paths -------------------------------
+    // ---- P3-2: generation guard prevents stale put after clear() ------------
 
     @Test
-    fun deadLinkEvictedByStandbyOrPrefetchDoesNotSurvive30Minutes() {
-        val uri = "bitchord://source?s=tidal-1&t=dead-1"
-        val dead = stream("dead-1")
-        SourceLinkCache.put(uri, dead)
-        SourceLinkCache.markOpened(uri, dead.url)
+    fun staleResolvePutAfterClearIsIgnored() {
+        val uri = "bitchord://source?s=tidal-1&t=race-1"
+        val startGeneration = SourceLinkCache.generation()
 
-        // Standby crossfade deck / upgrade audition / prefetch encounters an error and evicts it.
-        assertTrue(SourceLinkCache.remove(uri))
+        // Quality ceiling or source settings change clears the cache while resolve is in flight.
+        SourceLinkCache.clear()
 
-        // Main player opening the same URI seconds later must miss and mint a fresh link.
-        nowMs += 5_000L
-        assertNull("evicted dead link must not be served to subsequent opens", SourceLinkCache.get(uri))
+        val stored = SourceLinkCache.put(uri, stream("stale"), expectedGeneration = startGeneration)
+        assertFalse("put with stale generation must be rejected", stored)
+        assertNull(SourceLinkCache.get(uri))
         assertEquals(0, SourceLinkCache.size())
+
+        // A resolve started after clear() succeeds with the current generation.
+        val freshGeneration = SourceLinkCache.generation()
+        assertTrue(SourceLinkCache.put(uri, stream("fresh"), expectedGeneration = freshGeneration))
+        assertEquals(stream("fresh"), SourceLinkCache.get(uri))
+    }
+
+    // ---- P3-1 & Section 2 #1: real read-ahead & crossfade eviction paths ----
+
+    @Test
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    fun readAheadFailureEvictsOnlyOnUpstreamHttpOrIoErrorsAndKeepsLinkOnPlayerLockRace() {
+        val uri = "bitchord://source?s=tidal-1&t=prefetch-1"
+        val healthy = stream("prefetch-1")
+        SourceLinkCache.put(uri, healthy)
+        SourceLinkCache.markOpened(uri, healthy.url)
+
+        // Losing the cache-lock race to the player (CacheException), priority yield, or writer
+        // cancel (InterruptedIOException) must NOT evict the playing track's healthy link.
+        assertFalse(
+            evictSourceLinkOnReadAheadFailure(
+                authority = "source",
+                uriString = uri,
+                error = androidx.media3.datasource.cache.Cache.CacheException("locked by player"),
+            ),
+        )
+        assertFalse(
+            evictSourceLinkOnReadAheadFailure(
+                authority = "source",
+                uriString = uri,
+                error = androidx.media3.common.PriorityTaskManager.PriorityTooLowException(0, 1),
+            ),
+        )
+        assertFalse(
+            evictSourceLinkOnReadAheadFailure(
+                authority = "source",
+                uriString = uri,
+                error = java.io.InterruptedIOException("writer cancelled"),
+            ),
+        )
+        assertEquals("healthy link must survive cache race", healthy, SourceLinkCache.get(uri))
+
+        // Upstream HTTP error DOES evict the dead link immediately.
+        val httpError = androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException(
+            403,
+            "Forbidden",
+            null,
+            emptyMap(),
+            nullOf(),
+            ByteArray(0),
+        )
+        assertTrue(
+            evictSourceLinkOnReadAheadFailure(
+                authority = "source",
+                uriString = uri,
+                error = httpError,
+            ),
+        )
+        assertNull("dead URL must be evicted after HTTP error", SourceLinkCache.get(uri))
+
+        // Network SocketTimeoutException (subclass of InterruptedIOException) also counts as I/O failure.
+        SourceLinkCache.put(uri, healthy)
+        assertTrue(
+            evictSourceLinkOnReadAheadFailure(
+                authority = "source",
+                uriString = uri,
+                error = java.net.SocketTimeoutException("timed out"),
+            ),
+        )
+        assertNull("dead URL must be evicted after network timeout", SourceLinkCache.get(uri))
+    }
+
+    @Test
+    fun crossfadeEvictionDropsStandbyDeadLinkWithoutStealingActiveDeckReusedState() {
+        val activeDeck = Any()
+        val standbyDeck = Any()
+        val activeUri = "bitchord://source?s=tidal-1&t=active-reused"
+        val standbyUri = "bitchord://source?s=tidal-1&t=standby-dead"
+
+        val activeStream = stream("active-reused")
+        SourceLinkCache.put(activeUri, activeStream)
+        SourceLinkCache.markOpened(activeUri, activeStream.url)
+        assertEquals(activeStream, SourceLinkCache.get(activeUri)) // marks reused = true
+
+        val standbyStream = stream("standby-dead")
+        SourceLinkCache.put(standbyUri, standbyStream)
+
+        // Both decks report errors during a post-handoff fade: CrossfadeController must evict
+        // only the non-active deck so PlaybackService.recoverFrom still sees wasReused = true
+        // on the active session player regardless of listener registration order.
+        val evicted = evictErroredStandbySourceLinks(
+            activeDeck = activeDeck,
+            decks = listOf(
+                CrossfadeDeckErrorSnapshot(activeDeck, hasError = true, uriAuthority = "source", uriString = activeUri),
+                CrossfadeDeckErrorSnapshot(standbyDeck, hasError = true, uriAuthority = "source", uriString = standbyUri),
+            ),
+        )
+        assertEquals(1, evicted)
+        assertNull("standby deck's dead link must be evicted", SourceLinkCache.get(standbyUri))
+        assertTrue(
+            "active deck's reused flag must stay intact for PlaybackService.recoverFrom",
+            SourceLinkCache.removeOnFailure(activeUri),
+        )
     }
 
     @Test

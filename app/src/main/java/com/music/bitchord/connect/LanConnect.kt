@@ -30,8 +30,8 @@ import com.music.bitchord.playback.QueueShuffle
 import com.music.bitchord.playback.cast.CastController
 import com.music.bitchord.playback.cast.RemoteSpeaker
 import com.music.bitchord.playback.playSongs
+import com.music.bitchord.playback.setAutoplay
 import com.music.bitchord.playback.toSong
-import com.music.bitchord.playback.toggleAutoplay
 import com.music.bitchord.playback.toggleShuffle
 import com.music.bitchord.wear.WearBridge
 import io.ktor.server.application.Application
@@ -716,10 +716,10 @@ object LanConnect {
             return
         }
         if (control.action == "autoplay") {
-            // Through the service, as the phone's own toggle goes: it adds or
-            // drops the suggested tracks along with the setting.
+            // Through the service with the explicit target value: adds or drops
+            // suggested tracks along with the setting without clearing repeat.
             val on = control.autoplay ?: return
-            if (AppSettings.autoplay.value != on) withController { it.toggleAutoplay() }
+            withController { it.setAutoplay(on) }
             return
         }
         withController { c ->

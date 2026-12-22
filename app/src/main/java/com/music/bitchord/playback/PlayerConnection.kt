@@ -155,6 +155,17 @@ fun MediaController.toggleAutoplay() {
 }
 
 /**
+ * Applies an explicit AutoPlay state from a remote controller (e.g. LAN Connect)
+ * without altering the active repeat mode.
+ */
+fun MediaController.setAutoplay(enabled: Boolean) {
+    sendCustomCommand(
+        SessionCommand(ACTION_SET_AUTOPLAY, Bundle.EMPTY),
+        bundleOf(EXTRA_AUTOPLAY_ENABLED to enabled),
+    )
+}
+
+/**
  * Routes Shuffle through the playback service so changing its state and
  * reordering the service-owned queue happen as one operation.
  */

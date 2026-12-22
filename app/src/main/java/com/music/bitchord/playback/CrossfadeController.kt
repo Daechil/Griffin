@@ -689,12 +689,19 @@ class CrossfadeController(
     }
 
     private fun evictErroredSourceLinks() {
-        listOfNotNull(outgoing, incoming).forEach { deck ->
-            if (deck.playerError != null) {
+        val currentActive = active()
+        evictErroredStandbySourceLinks(
+            activeDeck = currentActive,
+            decks = listOfNotNull(outgoing, incoming).map { deck ->
                 val uri = deck.currentMediaItem?.localConfiguration?.uri
-                if (uri?.authority == "source") SourceLinkCache.remove(uri.toString())
-            }
-        }
+                CrossfadeDeckErrorSnapshot(
+                    deck = deck,
+                    hasError = deck.playerError != null,
+                    uriAuthority = uri?.authority,
+                    uriString = uri?.toString(),
+                )
+            },
+        )
     }
 
     fun cancelAutoMixVisual() = AutoMixVisualFeed.cancel(visualGeneration)
@@ -4580,4 +4587,35 @@ internal fun closeLoopRendererLater(scope: CoroutineScope, delayMs: Long, render
         delay(delayMs)
         renderer.close()
     }
+}
+
+/** Snapshot of one crossfade deck's error state for [evictErroredStandbySourceLinks]. */
+internal data class CrossfadeDeckErrorSnapshot(
+    val deck: Any,
+    val hasError: Boolean,
+    val uriAuthority: String?,
+    val uriString: String?,
+)
+
+/**
+ * Evicts cached `bitchord://source` links for errored **non-active** (standby or retiring)
+ * crossfade decks while leaving the active session player's link untouched so
+ * [PlaybackService.recoverFrom] observes its true `reused` state via
+ * [SourceLinkCache.removeOnFailure] regardless of ExoPlayer listener order.
+ */
+internal fun evictErroredStandbySourceLinks(
+    activeDeck: Any?,
+    decks: List<CrossfadeDeckErrorSnapshot>,
+): Int {
+    var evicted = 0
+    for (entry in decks) {
+        if (entry.deck !== activeDeck &&
+            entry.hasError &&
+            entry.uriAuthority == "source" &&
+            entry.uriString != null
+        ) {
+            if (SourceLinkCache.remove(entry.uriString)) evicted++
+        }
+    }
+    return evicted
 }
