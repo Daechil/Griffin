@@ -134,4 +134,27 @@ class PcSpeakerTest {
         speaker.onLocalQueueChanged()
         assertFalse(speaker.active)
     }
+
+    @Test
+    fun `a queue with nothing the computer can play is not skipped through forever`() {
+        queue("a")
+        speaker.start("pc")
+        report("a")
+        phone.items.clear()
+        phone.items += List(3) { Song("content://media/$it", "$it", "Artist", null).toMediaItem() }
+        phone.calls.clear()
+        moveTo(0)
+        assertFalse("seekToNextMediaItem" in phone.calls)
+    }
+
+    @Test
+    fun `a song the computer can't play is skipped for one it can`() {
+        queue("a", "b")
+        speaker.start("pc")
+        report("a")
+        phone.items.add(1, Song("content://media/1", "1", "Artist", null).toMediaItem())
+        phone.calls.clear()
+        moveTo(1)
+        assertEquals(1, phone.calls.count { it == "seekToNextMediaItem" })
+    }
 }

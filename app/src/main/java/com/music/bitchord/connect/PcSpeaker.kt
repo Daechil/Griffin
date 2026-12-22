@@ -204,7 +204,8 @@ internal class PcSpeaker(
         }
         if (!isPortable(item.mediaId)) {
             notPortable(peerId.orEmpty())
-            player.seekToNextMediaItem()
+            // With nothing it can play in the queue, repeat-all would go round it without end.
+            if ((0 until player.mediaItemCount).any { isPortable(player.getMediaItemAt(it).mediaId) }) player.seekToNextMediaItem()
             return
         }
         if (item.mediaId in sentWindow() && !loading) {
