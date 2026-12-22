@@ -1069,6 +1069,121 @@ class LosslessAutoVerifyTest {
         }
     }
 
+    @Test
+    fun `exchangeGrant coalesces second call and afterActiveExchange while LAZY job has not yet started`() = runTest {
+        LosslessAutoVerify.install(backgroundScope) {}
+        runCurrent()
+
+        val completeCalls = AtomicInteger(0)
+        val firstDone = AtomicInteger(0)
+        val secondDone = AtomicInteger(0)
+        val afterDone = AtomicInteger(0)
+
+        val job1 = LosslessAutoVerify.exchangeGrant(
+            provider = LosslessProvider.Tidal,
+            grant = "gr_lazy_1",
+            complete = { p, _ ->
+                completeCalls.incrementAndGet()
+                markVerifiedInStore(p, "lazy")
+            },
+            onComplete = { firstDone.incrementAndGet() },
+            startImmediately = false,
+        )
+        assertFalse("LAZY job is not active before start()", job1.isActive)
+        assertFalse("LAZY job is not completed before start()", job1.isCompleted)
+
+        // Second exchangeGrant and afterActiveExchange arrive in the gap before start():
+        // must reuse job1 instead of launching a second exchange for the one-use grant.
+        val job2 = LosslessAutoVerify.exchangeGrant(
+            provider = LosslessProvider.Tidal,
+            grant = "gr_lazy_1",
+            complete = { _, _ -> error("duplicate exchange must not launch") },
+            onComplete = { secondDone.incrementAndGet() },
+        )
+        assertSame(job1, job2)
+        LosslessAutoVerify.afterActiveExchange(LosslessProvider.Tidal) {
+            afterDone.incrementAndGet()
+        }
+        assertEquals(0, completeCalls.get())
+        assertEquals(0, firstDone.get())
+        assertEquals(0, secondDone.get())
+        assertEquals(0, afterDone.get())
+
+        job1.start()
+        runCurrent()
+        assertEquals(1, completeCalls.get())
+        assertEquals(1, firstDone.get())
+        assertEquals(1, secondDone.get())
+        assertEquals(1, afterDone.get())
+        assertNull(LosslessAutoVerify.inFlight.value[LosslessProvider.Tidal])
+    }
+
+    @Test
+    fun `exchangeGrant cancellation runs callbacks once, clears inFlight, and posts no result message`() = runTest {
+        val fgEvents = mutableListOf<Triple<LosslessProvider, Boolean, String?>>()
+        val bgEvents = mutableListOf<Triple<LosslessProvider, BackgroundVerifyOutcome, Boolean>>()
+        LosslessAutoVerify.install(
+            backgroundScope,
+            onBackgroundOutcome = { p, o, alerted -> bgEvents += Triple(p, o, alerted) },
+            onForegroundResult = { p, ok, msg -> fgEvents += Triple(p, ok, msg) },
+        ) {}
+        runCurrent()
+        LosslessAutoVerify.setForegroundForTest(true)
+
+        // 1. Cancelled mid-flight (after start).
+        run {
+            val gate = CompletableDeferred<Unit>()
+            val onCompleteCount = AtomicInteger(0)
+            val afterCount = AtomicInteger(0)
+            val job = LosslessAutoVerify.exchangeGrant(
+                provider = LosslessProvider.Tidal,
+                grant = "gr_cancel_running",
+                complete = { _, _ -> gate.await() },
+                onComplete = { onCompleteCount.incrementAndGet() },
+            )
+            LosslessAutoVerify.afterActiveExchange(LosslessProvider.Tidal) {
+                afterCount.incrementAndGet()
+            }
+            runCurrent()
+            assertEquals(InFlightKind.EXCHANGING, LosslessAutoVerify.inFlight.value[LosslessProvider.Tidal])
+
+            job.cancel()
+            runCurrent()
+            assertEquals("onComplete must fire exactly once on mid-flight cancellation", 1, onCompleteCount.get())
+            assertEquals("afterActiveExchange must fire exactly once on mid-flight cancellation", 1, afterCount.get())
+            assertNull("_inFlight must be cleared on cancellation", LosslessAutoVerify.inFlight.value[LosslessProvider.Tidal])
+            assertNull(LosslessAutoVerify.activeProgress.value)
+            assertTrue("cancelled exchange must not post foreground result", fgEvents.isEmpty())
+            assertTrue("cancelled exchange must not post background result", bgEvents.isEmpty())
+        }
+
+        // 2. Cancelled before start() (coroutine body never executes).
+        run {
+            val onCompleteCount = AtomicInteger(0)
+            val afterCount = AtomicInteger(0)
+            val job = LosslessAutoVerify.exchangeGrant(
+                provider = LosslessProvider.Qobuz,
+                grant = "gr_cancel_prestart",
+                complete = { _, _ -> error("must never run") },
+                onComplete = { onCompleteCount.incrementAndGet() },
+                startImmediately = false,
+            )
+            LosslessAutoVerify.afterActiveExchange(LosslessProvider.Qobuz) {
+                afterCount.incrementAndGet()
+            }
+            assertEquals(InFlightKind.EXCHANGING, LosslessAutoVerify.inFlight.value[LosslessProvider.Qobuz])
+
+            job.cancel()
+            runCurrent()
+            assertEquals("onComplete must fire exactly once on pre-start cancellation", 1, onCompleteCount.get())
+            assertEquals("afterActiveExchange must fire exactly once on pre-start cancellation", 1, afterCount.get())
+            assertNull("_inFlight must be cleared on pre-start cancellation", LosslessAutoVerify.inFlight.value[LosslessProvider.Qobuz])
+            assertNull(LosslessAutoVerify.activeProgress.value)
+            assertTrue("pre-start cancelled exchange must not post foreground result", fgEvents.isEmpty())
+            assertTrue("pre-start cancelled exchange must not post background result", bgEvents.isEmpty())
+        }
+    }
+
     // ---- Plan 5.2 #15: progress vs result notification IDs ------------------
 
     @Test

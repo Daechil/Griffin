@@ -1,5 +1,6 @@
 package com.music.bitchord.data.canvas
 
+import android.os.SystemClock
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.async
@@ -47,8 +48,8 @@ object CanvasRepository {
     /** How long a clean "no canvas" miss is remembered in memory. */
     internal const val MISS_TTL_MS = 10 * 60_000L
 
-    /** Clock seam in milliseconds for deterministic JVM unit tests. */
-    internal var clock: () -> Long = { System.nanoTime() / 1_000_000L }
+    /** Monotonic deep-sleep-aware clock seam in milliseconds for deterministic JVM unit tests. */
+    internal var clock: () -> Long = SystemClock::elapsedRealtime
 
     internal sealed interface LookupResult {
         data class Hit(val artwork: CanvasArtwork) : LookupResult
@@ -262,7 +263,7 @@ object CanvasRepository {
 
     internal fun clearCacheForTest() {
         synchronized(cache) { cache.clear() }
-        clock = { System.nanoTime() / 1_000_000L }
+        clock = SystemClock::elapsedRealtime
     }
 
     /**

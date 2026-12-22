@@ -1,5 +1,6 @@
 package com.music.bitchord.data.sources
 
+import android.os.SystemClock
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
@@ -180,6 +181,12 @@ object LosslessAutoVerify {
         val recordedAtMs: Long,
     )
 
+    private class ActiveExchange(
+        val job: Job,
+        val listeners: MutableList<() -> Unit>,
+        var settled: Boolean = false,
+    )
+
     private val queueLock = Any()
     private val bgSequenceMutex = Mutex()
     private val fallbackScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -191,11 +198,10 @@ object LosslessAutoVerify {
     private val alertedProviders = mutableSetOf<LosslessProvider>()
     private val backgroundSuccessPosted = mutableSetOf<LosslessProvider>()
     private val activeBootstraps = mutableMapOf<LosslessProvider, Deferred<BootstrapResult>>()
-    private val activeExchanges = mutableMapOf<LosslessProvider, Job>()
-    private val activeExchangeListeners = mutableMapOf<LosslessProvider, MutableList<() -> Unit>>()
+    private val activeExchanges = mutableMapOf<LosslessProvider, ActiveExchange>()
 
-    /** Monotonic clock seam in milliseconds for deterministic JVM unit tests. */
-    internal var clock: () -> Long = { System.nanoTime() / 1_000_000L }
+    /** Monotonic deep-sleep-aware clock seam in milliseconds for deterministic JVM unit tests. */
+    internal var clock: () -> Long = SystemClock::elapsedRealtime
 
     @Volatile private var appScope: CoroutineScope? = null
     @Volatile private var backgroundOutcomeCallback: (LosslessProvider, BackgroundVerifyOutcome, Boolean) -> Unit =
@@ -491,13 +497,16 @@ object LosslessAutoVerify {
         provider: LosslessProvider,
         grant: String,
         complete: suspend (LosslessProvider, String) -> Unit = { p, g -> p.session.completeGrant(g) },
+        startImmediately: Boolean = true,
         onComplete: () -> Unit = {},
     ): Job {
         val scope = appScope ?: fallbackScope
-        var startedHere = false
-        val job = synchronized(queueLock) {
-            activeExchanges[provider]?.takeIf { it.isActive }?.let { active ->
-                activeExchangeListeners.getOrPut(provider) { mutableListOf() }.add(onComplete)
+        var createdEntry: ActiveExchange? = null
+        val entry = synchronized(queueLock) {
+            // Check !isCompleted rather than isActive so a LAZY job registered before start()
+            // still coalesces a second call instead of launching a duplicate one-use grant exchange.
+            activeExchanges[provider]?.takeIf { !it.job.isCompleted }?.let { active ->
+                active.listeners.add(onComplete)
                 return@synchronized active
             }
             _manualDialogOpen.value = _manualDialogOpen.value - provider
@@ -505,14 +514,14 @@ object LosslessAutoVerify {
             // never re-uses a spent URL on subsequent background checks or dialog opens.
             lastChallengeUrl.remove(provider)
             _inFlight.value = _inFlight.value + (provider to InFlightKind.EXCHANGING)
-            activeExchangeListeners.getOrPut(provider) { mutableListOf() }.add(onComplete)
 
+            lateinit var holder: ActiveExchange
             val created = scope.launch(start = CoroutineStart.LAZY) {
                 var succeeded = false
                 var discarded = false
+                var cancelled = false
                 var errorMessage: String? = null
-                var completionCallbacks: List<() -> Unit> = emptyList()
-                val self = coroutineContext[Job]
+                var completionCallbacks: List<() -> Unit>? = null
                 try {
                     complete(provider, grant)
                     if (provider.session.verified.value) {
@@ -523,28 +532,21 @@ object LosslessAutoVerify {
                         discarded = true
                     }
                 } catch (e: CancellationException) {
+                    cancelled = true
                     throw e
                 } catch (e: Exception) {
                     errorMessage = e.message
                 } finally {
-                    synchronized(queueLock) {
-                        if (succeeded && !_foreground.value) {
-                            backgroundSuccessPosted.add(provider)
-                        }
-                        if (activeExchanges[provider] === self) {
-                            activeExchanges.remove(provider)
-                        }
-                        completionCallbacks = activeExchangeListeners.remove(provider).orEmpty()
-                        if (_inFlight.value[provider] == InFlightKind.EXCHANGING) {
-                            _inFlight.value = _inFlight.value - provider
-                        }
-                        if (succeeded) {
-                            lastChallengeUrl.remove(provider)
-                            alertedProviders.remove(provider)
-                            _manualVerifyRequested.value = _manualVerifyRequested.value - provider
-                        }
-                    }
+                    completionCallbacks = settleExchange(
+                        provider = provider,
+                        entry = holder,
+                        succeeded = succeeded,
+                    )
                     clearProgress(provider)
+                    if (cancelled && completionCallbacks != null) {
+                        finished(provider)
+                        completionCallbacks.forEach { it() }
+                    }
                 }
 
                 if (!discarded) {
@@ -558,17 +560,62 @@ object LosslessAutoVerify {
                     }
                 }
                 finished(provider)
-                completionCallbacks.forEach { it() }
+                completionCallbacks?.forEach { it() }
             }
-            activeExchanges[provider] = created
-            startedHere = true
-            created
+            holder = ActiveExchange(created, mutableListOf(onComplete))
+            activeExchanges[provider] = holder
+            createdEntry = holder
+            holder
         }
-        if (startedHere) {
-            reportStage(provider, LosslessVerifyStage.EXCHANGING)
-            job.start()
+        createdEntry?.let { created ->
+            // Handles cancellation before start() (when the coroutine body never enters) as well
+            // as any already-cancelled scope, outside queueLock so callbacks never run under lock.
+            created.job.invokeOnCompletion {
+                val callbacks = settleExchange(
+                    provider = provider,
+                    entry = created,
+                    succeeded = false,
+                )
+                if (callbacks != null) {
+                    clearProgress(provider)
+                    finished(provider)
+                    callbacks.forEach { it() }
+                }
+            }
+            if (startImmediately && !created.job.isCompleted) {
+                reportStage(provider, LosslessVerifyStage.EXCHANGING)
+                created.job.start()
+            }
         }
-        return job
+        return entry.job
+    }
+
+    /**
+     * Atomically settles [entry] at most once, clearing active tracking and `_inFlight` and
+     * returning the drained completion listeners — or `null` if [entry] was already settled.
+     */
+    private fun settleExchange(
+        provider: LosslessProvider,
+        entry: ActiveExchange,
+        succeeded: Boolean,
+    ): List<() -> Unit>? = synchronized(queueLock) {
+        if (entry.settled) return null
+        entry.settled = true
+        if (succeeded && !_foreground.value) {
+            backgroundSuccessPosted.add(provider)
+        }
+        if (activeExchanges[provider] === entry) {
+            activeExchanges.remove(provider)
+            if (_inFlight.value[provider] == InFlightKind.EXCHANGING) {
+                _inFlight.value = _inFlight.value - provider
+            }
+        }
+        if (succeeded) {
+            lastChallengeUrl.remove(provider)
+            alertedProviders.remove(provider)
+            _manualVerifyRequested.value = _manualVerifyRequested.value - provider
+        }
+        entry.listeners.toList().also { entry.listeners.clear() }
     }
 
     /**
@@ -578,8 +625,9 @@ object LosslessAutoVerify {
      */
     internal fun afterActiveExchange(provider: LosslessProvider, action: () -> Unit) {
         val deferred = synchronized(queueLock) {
-            if (activeExchanges[provider]?.isActive == true) {
-                activeExchangeListeners.getOrPut(provider) { mutableListOf() }.add(action)
+            val active = activeExchanges[provider]
+            if (active != null && !active.settled && !active.job.isCompleted) {
+                active.listeners.add(action)
                 true
             } else {
                 false
@@ -829,9 +877,12 @@ object LosslessAutoVerify {
         synchronized(queueLock) {
             bootstraps = activeBootstraps.values.toList()
             activeBootstraps.clear()
-            exchanges = activeExchanges.values.toList()
+            exchanges = activeExchanges.values.map { entry ->
+                entry.settled = true
+                entry.listeners.clear()
+                entry.job
+            }
             activeExchanges.clear()
-            activeExchangeListeners.clear()
             _inFlight.value = emptyMap()
             _manualDialogOpen.value = emptySet()
             _dialogVisible.value = emptySet()
@@ -844,7 +895,7 @@ object LosslessAutoVerify {
         }
         bootstraps.forEach { it.cancel() }
         exchanges.forEach { it.cancel() }
-        clock = { System.nanoTime() / 1_000_000L }
+        clock = SystemClock::elapsedRealtime
         _foreground.value = false
         _enabled.value = false
         appScope = null
