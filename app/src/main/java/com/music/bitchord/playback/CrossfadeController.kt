@@ -682,7 +682,19 @@ class CrossfadeController(
     private var visualQueue: List<MediaItem> = emptyList()
     private var visualCurrentIndex = C.INDEX_UNSET
     private val visualDeckErrors = object : Player.Listener {
-        override fun onPlayerError(error: PlaybackException) = cancelAutoMixVisual()
+        override fun onPlayerError(error: PlaybackException) {
+            evictErroredSourceLinks()
+            cancelAutoMixVisual()
+        }
+    }
+
+    private fun evictErroredSourceLinks() {
+        listOfNotNull(outgoing, incoming).forEach { deck ->
+            if (deck.playerError != null) {
+                val uri = deck.currentMediaItem?.localConfiguration?.uri
+                if (uri?.authority == "source") SourceLinkCache.remove(uri.toString())
+            }
+        }
     }
 
     fun cancelAutoMixVisual() = AutoMixVisualFeed.cancel(visualGeneration)
@@ -1728,6 +1740,13 @@ class CrossfadeController(
         val expired = SystemClock.elapsedRealtime() > armDeadline
         val ready = into.playbackState == Player.STATE_READY
 
+        // If the standby deck errored on a source URI, drop any cached link immediately
+        // so the main deck does not inherit a dead link when the queue advances.
+        if (into.playerError != null) {
+            evictErroredSourceLinks()
+            return bail()
+        }
+
         // A standby that never got the incoming track ready has nothing to fade
         // up. Give up and let the queue move on plainly rather than fading into
         // silence.
@@ -1925,6 +1944,7 @@ class CrossfadeController(
     private fun driveFade() {
         val out = outgoing ?: return bail()
         val player = incoming ?: return bail()
+        if (player.playerError != null) return bail()
         // The incoming track gets the same say over the length as the outgoing
         // one did, so a long crossfade into a short track tightens rather than
         // swallowing it. Its duration is often still unknown when the fade
@@ -3145,6 +3165,7 @@ class CrossfadeController(
      * away gracefully.
      */
     private fun bail() {
+        evictErroredSourceLinks()
         cancelAutoMixVisual()
         if (phase == Phase.IDLE || phase == Phase.BAILING) return
         if (phase == Phase.LOOP_ARMING || phase == Phase.LOOP_RUNNING) {

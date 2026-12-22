@@ -2510,6 +2510,10 @@ object AudioCache {
                 }
             }
         }.onFailure {
+            // Drop any cached source link that failed during read-ahead / warmRange so a
+            // dead URL cannot sit in [SourceLinkCache] for 30 minutes (cancellations on skip
+            // are rethrown by [runCatchingCancellable] and never reach this block).
+            if (uri.authority == "source") SourceLinkCache.remove(uri.toString())
             // Expected on a skip, and never worth failing playback over — see
             // [readAheadCacheFactory] for why this is now also the ordinary
             // shape of losing the race to the player.

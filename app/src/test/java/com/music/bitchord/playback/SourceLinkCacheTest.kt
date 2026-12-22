@@ -18,9 +18,11 @@ import org.junit.Before
 import org.junit.Test
 
 /**
- * Regression tests for [SourceLinkCache]: mid-track reopen reuse within 30 min,
- * LRU bound, expiry, recovery removal, source-still-serves fallback check, and
- * invalidation on source change or session forget.
+ * Regression tests for [SourceLinkCache] and [decideSourceRecovery]:
+ * - mid-track reopen reuse within 30 min, LRU bound, expiry, and invalidation
+ * - fresh-link vs genuinely-reused-link failure classification (cases 1-4)
+ * - Media3 loader retries before a link ever opened
+ * - dead-link eviction from non-main failure paths (crossfade, audition, prefetch)
  */
 class SourceLinkCacheTest {
 
@@ -54,6 +56,7 @@ class SourceLinkCacheTest {
         val uri = "bitchord://source?s=tidal-1&t=100"
         val opened = stream("100")
         SourceLinkCache.put(uri, opened)
+        SourceLinkCache.markOpened(uri, opened.url)
 
         nowMs += SourceLinkCache.TTL_MS - 1L
         assertEquals(opened, SourceLinkCache.get(uri))
@@ -126,5 +129,206 @@ class SourceLinkCacheTest {
         assertFalse(SourceLinkCache.sourceStillServes(tidalOn) { false })
         assertTrue(SourceLinkCache.sourceStillServes(tidalOn) { true })
         assertTrue(SourceLinkCache.sourceStillServes(addonOn) { false })
+    }
+
+    // ---- Case 1: Freshly opened link fails on first attempt -----------------
+
+    @Test
+    fun freshLinkFailureReportsNotReusedAndMarksSourceFailedImmediately() {
+        val uri = "bitchord://source?s=tidal-1&t=fresh-1"
+        val fresh = stream("fresh-1")
+        SourceLinkCache.put(uri, fresh)
+
+        // Never reopened from cache -> must report wasReused = false even though entry existed.
+        val wasReused = SourceLinkCache.removeOnFailure(uri)
+        assertFalse("freshly minted link must not be treated as reused", wasReused)
+        assertNull(SourceLinkCache.get(uri))
+
+        val decision = decideSourceRecovery(
+            sourceStillServes = true,
+            wasReusedFromCache = wasReused,
+            alreadyRetriedReusedLink = false,
+            attempts = 1,
+            maxRecoveries = 2,
+        )
+        assertEquals(
+            SourceRecoveryDecision(
+                fallbackToYouTube = false,
+                markSourceFailed = true,
+                consumeReusedLinkRetry = false,
+                shouldRetry = true,
+            ),
+            decision,
+        )
+    }
+
+    @Test
+    fun freshLinkOpenedOnceWithoutReopenStillMarksSourceFailedOnFirstFailure() {
+        val uri = "bitchord://source?s=tidal-1&t=fresh-2"
+        val fresh = stream("fresh-2")
+        SourceLinkCache.put(uri, fresh)
+        SourceLinkCache.markOpened(uri, fresh.url)
+
+        // Link opened cleanly, played briefly, and died without any cached reopen.
+        assertFalse(SourceLinkCache.removeOnFailure(uri))
+    }
+
+    @Test
+    fun loaderRetryBeforeInitialOpenSucceedsDoesNotMarkLinkAsReused() {
+        val uri = "bitchord://source?s=tidal-1&t=fresh-3"
+        val fresh = stream("fresh-3")
+        SourceLinkCache.put(uri, fresh)
+
+        // Media3's internal retry hits the resolver before open() ever succeeded:
+        // it still gets the cached link (no duplicate ticket) without setting reused = true.
+        assertEquals(fresh, SourceLinkCache.get(uri))
+        // Stale markOpened for a different URL must also be ignored.
+        SourceLinkCache.markOpened(uri, "https://cdn.example/different.flac")
+
+        assertFalse("unopened link retried by loader must not count as a mid-track reuse", SourceLinkCache.removeOnFailure(uri))
+    }
+
+    // ---- Case 2: Genuinely reused link gets one fresh retry -----------------
+
+    @Test
+    fun reusedLinkFailureDropsStaleLinkAndGetsOneFreshRetryFromSameSource() {
+        val uri = "bitchord://source?s=tidal-1&t=reused-1"
+        val initial = stream("reused-1")
+        SourceLinkCache.put(uri, initial)
+        SourceLinkCache.markOpened(uri, initial.url)
+
+        // Mid-track reopen (reconnect/seek) hits cache and marks entry reused.
+        assertEquals(initial, SourceLinkCache.get(uri))
+
+        val wasReused = SourceLinkCache.removeOnFailure(uri)
+        assertTrue("reopened link must report wasReused = true", wasReused)
+        assertNull("stale link must be evicted on failure", SourceLinkCache.get(uri))
+
+        val decision = decideSourceRecovery(
+            sourceStillServes = true,
+            wasReusedFromCache = wasReused,
+            alreadyRetriedReusedLink = false,
+            attempts = 1,
+            maxRecoveries = 2,
+        )
+        assertEquals(
+            SourceRecoveryDecision(
+                fallbackToYouTube = false,
+                markSourceFailed = false,
+                consumeReusedLinkRetry = true,
+                shouldRetry = true,
+            ),
+            decision,
+        )
+    }
+
+    // ---- Cases 3 & 4: Fresh retry fails -> mark source failed & retry next within MAX_RECOVERIES ----
+
+    @Test
+    fun freshRetryFailureMarksSourceFailedAndStillLeavesAttemptForNextSourceWithinMaxRecoveries() {
+        val maxRecoveries = 2
+        val uri = "bitchord://source?s=tidal-1&t=reused-2"
+        val stale = stream("stale")
+        SourceLinkCache.put(uri, stale)
+        SourceLinkCache.markOpened(uri, stale.url)
+        assertEquals(stale, SourceLinkCache.get(uri))
+
+        // Failure 1: reused stale link -> drop link, do not blacklist yet, retry same source (attempt 1 of 2).
+        val first = decideSourceRecovery(
+            sourceStillServes = true,
+            wasReusedFromCache = SourceLinkCache.removeOnFailure(uri),
+            alreadyRetriedReusedLink = false,
+            attempts = 1,
+            maxRecoveries = maxRecoveries,
+        )
+        assertFalse(first.markSourceFailed)
+        assertTrue(first.consumeReusedLinkRetry)
+        assertTrue(first.shouldRetry)
+
+        // Retry mints fresh link from the same source, which also fails.
+        val minted = stream("fresh-retry")
+        SourceLinkCache.put(uri, minted)
+        val secondWasReused = SourceLinkCache.removeOnFailure(uri)
+        assertFalse(secondWasReused)
+
+        // Failure 2: fresh retry failed -> mark source failed AND still retry next source (attempt 2 of 2).
+        val second = decideSourceRecovery(
+            sourceStillServes = true,
+            wasReusedFromCache = secondWasReused,
+            alreadyRetriedReusedLink = true,
+            attempts = 2,
+            maxRecoveries = maxRecoveries,
+        )
+        assertEquals(
+            SourceRecoveryDecision(
+                fallbackToYouTube = false,
+                markSourceFailed = true,
+                consumeReusedLinkRetry = false,
+                shouldRetry = true,
+            ),
+            second,
+        )
+
+        // Even if the second failure somehow saw wasReusedFromCache = true, alreadyRetriedReusedLink
+        // and attempts == maxRecoveries both forbid a second reused-link retry.
+        val secondEvenIfReused = decideSourceRecovery(
+            sourceStillServes = true,
+            wasReusedFromCache = true,
+            alreadyRetriedReusedLink = true,
+            attempts = 2,
+            maxRecoveries = maxRecoveries,
+        )
+        assertTrue(secondEvenIfReused.markSourceFailed)
+        assertFalse(secondEvenIfReused.consumeReusedLinkRetry)
+        assertTrue(secondEvenIfReused.shouldRetry)
+
+        // Failure 3: next source failed -> budget exhausted (> maxRecoveries), give up cleanly.
+        val third = decideSourceRecovery(
+            sourceStillServes = true,
+            wasReusedFromCache = false,
+            alreadyRetriedReusedLink = true,
+            attempts = 3,
+            maxRecoveries = maxRecoveries,
+        )
+        assertTrue(third.markSourceFailed)
+        assertFalse(third.shouldRetry)
+    }
+
+    @Test
+    fun sourceStoppedServingFallsBackToYouTubeImmediately() {
+        val decision = decideSourceRecovery(
+            sourceStillServes = false,
+            wasReusedFromCache = true,
+            alreadyRetriedReusedLink = false,
+            attempts = 1,
+            maxRecoveries = 2,
+        )
+        assertEquals(
+            SourceRecoveryDecision(
+                fallbackToYouTube = true,
+                markSourceFailed = true,
+                consumeReusedLinkRetry = false,
+                shouldRetry = false,
+            ),
+            decision,
+        )
+    }
+
+    // ---- Dead link eviction on non-main paths -------------------------------
+
+    @Test
+    fun deadLinkEvictedByStandbyOrPrefetchDoesNotSurvive30Minutes() {
+        val uri = "bitchord://source?s=tidal-1&t=dead-1"
+        val dead = stream("dead-1")
+        SourceLinkCache.put(uri, dead)
+        SourceLinkCache.markOpened(uri, dead.url)
+
+        // Standby crossfade deck / upgrade audition / prefetch encounters an error and evicts it.
+        assertTrue(SourceLinkCache.remove(uri))
+
+        // Main player opening the same URI seconds later must miss and mint a fresh link.
+        nowMs += 5_000L
+        assertNull("evicted dead link must not be served to subsequent opens", SourceLinkCache.get(uri))
+        assertEquals(0, SourceLinkCache.size())
     }
 }

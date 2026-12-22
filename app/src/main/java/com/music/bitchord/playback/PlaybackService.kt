@@ -2303,7 +2303,7 @@ class PlaybackService : MediaLibraryService() {
         // well would not override that — OkHttpDataSource *appends* the
         // factory's agent after the request's, and the fetch would go out
         // carrying two contradictory User-Agent headers.
-        fun resolvingFactory(reopenManifests: Boolean) = ResolvingDataSource.Factory(
+        fun resolvingFactory(reopenManifests: Boolean): DataSource.Factory {
             // Innermost, so it chunks the real googlevideo URL the resolver
             // above has already substituted in — see [ChunkedDataSource] for
             // why an open-ended read of one is worth avoiding.
@@ -2311,36 +2311,52 @@ class PlaybackService : MediaLibraryService() {
             // opened from its file; any other file:// URL is refused, and every
             // http(s) URL — the manifest's segments with them — still goes
             // through the chunked OkHttp source.
-            com.music.bitchord.data.sources.lossless.LosslessManifests.DataSourceFactory(
+            val upstreamFactory = com.music.bitchord.data.sources.lossless.LosslessManifests.DataSourceFactory(
                 ChunkedDataSource.Factory(OkHttpDataSource.Factory(Http.client), STREAM_CHUNK_BYTES),
-            ),
-        ) { dataSpec ->
-            // Wrapped rather than folded into the resolver above so the record
-            // is made in one place for every branch of it, and made from what
-            // the resolver *returned* rather than from what each branch meant
-            // to return. Nothing above this line knows what is really on the
-            // end of a `bitchord://` URI and nothing below it knows which
-            // track's bytes it is fetching; this is the seam where both are in
-            // hand. See [StreamContainer].
-            streamResolver.resolveDataSpec(dataSpec).also { resolved ->
-                val resolvedUrl = resolved.uri.toString()
-                mediaIdIn(dataSpec.uri)?.let { mediaId ->
-                    StreamContainer.served(mediaId, resolvedUrl)
-                    if (reopenManifests && DirectSourceGate.isActive() &&
-                        dataSpec.uri.scheme == "bitchord" && dataSpec.uri.host == "watch" &&
-                        QualityUpgrade.cacheTag(dataSpec.uri) == null &&
-                        !StreamContainer.hasManifestReopenMarker(dataSpec.uri.toString()) &&
-                        StreamContainer.isManifest(resolvedUrl)
-                    ) {
-                        // Media3 has already chosen the source for the virtual URI.
-                        // Rebuild it with the declared MIME before opening the URL.
-                        throw ManifestSourceRequired()
+            )
+            return DataSource.Factory {
+                var lastResolvedUrl: String? = null
+                val resolving = ResolvingDataSource(upstreamFactory.createDataSource()) { dataSpec ->
+                    // Wrapped rather than folded into the resolver above so the record
+                    // is made in one place for every branch of it, and made from what
+                    // the resolver *returned* rather than from what each branch meant
+                    // to return. Nothing above this line knows what is really on the
+                    // end of a `bitchord://` URI and nothing below it knows which
+                    // track's bytes it is fetching; this is the seam where both are in
+                    // hand. See [StreamContainer].
+                    streamResolver.resolveDataSpec(dataSpec).also { resolved ->
+                        val resolvedUrl = resolved.uri.toString()
+                        lastResolvedUrl = resolvedUrl
+                        mediaIdIn(dataSpec.uri)?.let { mediaId ->
+                            StreamContainer.served(mediaId, resolvedUrl)
+                            if (reopenManifests && DirectSourceGate.isActive() &&
+                                dataSpec.uri.scheme == "bitchord" && dataSpec.uri.host == "watch" &&
+                                QualityUpgrade.cacheTag(dataSpec.uri) == null &&
+                                !StreamContainer.hasManifestReopenMarker(dataSpec.uri.toString()) &&
+                                StreamContainer.isManifest(resolvedUrl)
+                            ) {
+                                // Media3 has already chosen the source for the virtual URI.
+                                // Rebuild it with the declared MIME before opening the URL.
+                                throw ManifestSourceRequired()
+                            }
+                        }
+                        // The same seam tells the cache whose file it is writing, which
+                        // decides whether the entry outlives the track — see
+                        // [AudioCache.Origin].
+                        AudioCache.recordServed(dataSpec, resolvedUrl)
                     }
                 }
-                // The same seam tells the cache whose file it is writing, which
-                // decides whether the entry outlives the track — see
-                // [AudioCache.Origin].
-                AudioCache.recordServed(dataSpec, resolvedUrl)
+                object : DataSource by resolving {
+                    override fun open(dataSpec: DataSpec): Long {
+                        val bytes = resolving.open(dataSpec)
+                        if (dataSpec.uri.authority == "source" &&
+                            dataSpec.uri.getQueryParameter(DIRECT_YOUTUBE_PARAMETER) != "1"
+                        ) {
+                            SourceLinkCache.markOpened(dataSpec.uri.toString(), lastResolvedUrl)
+                        }
+                        return bytes
+                    }
+                }
             }
         }
         // Read-ahead resolves streams through the same chain the player does.
@@ -3196,6 +3212,9 @@ class PlaybackService : MediaLibraryService() {
 
             if (!isReady) {
                 TrackLog.w("BitChord", "version swap standby player failed to prepare, applying directly", about = mediaId)
+                targetMediaItem.localConfiguration?.uri
+                    ?.takeIf { it.authority == "source" }
+                    ?.let { SourceLinkCache.remove(it.toString()) }
                 standbyPlayer.stop()
                 standbyPlayer.clearMediaItems()
                 standbyPlayer.volume = 1f
@@ -5101,6 +5120,7 @@ class PlaybackService : MediaLibraryService() {
         val becameCurrent = mediaItem?.mediaId
         if (becameCurrent == null || becameCurrent != retryingMediaId) {
             recoveries.clear()
+            reusedSourceLinkRetried.clear()
         }
         retryingMediaId = null
 
@@ -5264,6 +5284,12 @@ class PlaybackService : MediaLibraryService() {
      */
     private val recoveries = mutableMapOf<String, Int>()
 
+    /**
+     * Tracks that already spent their single fresh-link retry for a reused [SourceLinkCache]
+     * entry during the current recovery sequence. Reset alongside [recoveries].
+     */
+    private val reusedSourceLinkRetried = mutableSetOf<String>()
+
     /** Bounded map of the last non-YouTube source config ID served per mediaId, for failure attribution. */
     private val lastServedSource: MutableMap<String, String> = java.util.Collections.synchronizedMap(
         object : LinkedHashMap<String, String>(32, 0.75f, true) {
@@ -5401,7 +5427,8 @@ class PlaybackService : MediaLibraryService() {
         ) return
         val attempts = recoveries.getOrDefault(mediaId, 0) + 1
         recoveries[mediaId] = attempts
-        val hadCachedSourceLink = uri?.let { SourceLinkCache.remove(it.toString()) } == true
+        val isDirectSource = uri?.authority == "source" && uri.getQueryParameter(DIRECT_YOUTUBE_PARAMETER) != "1"
+        val wasReusedSourceLink = uri?.let { SourceLinkCache.removeOnFailure(it.toString()) } == true
         TrackLog.w(
             "BitChord",
             "playback failed for $mediaId at ${position}ms (${error.errorCodeName}), attempt $attempts",
@@ -5445,16 +5472,31 @@ class PlaybackService : MediaLibraryService() {
         // clears a DASH/HLS MIME left on an upgraded item, which otherwise makes
         // Media3 parse YouTube's WebM bytes as a manifest forever.
         if (fallbackFailedAlternativeToYouTube(item, uri, position, error)) return
+        val verdict = permanentReason(error)
         // A source-backed item that failed to play remembers its broken source so the retry
         // skips it and advances to the next configured source instead of repeating the same failure.
-        // If the failure was on a cached link from an earlier open while the source still serves,
-        // drop the link first and let the retry mint a fresh URL before blacklisting the source.
-        if (!hadCachedSourceLink && uri?.authority == "source" && uri.getQueryParameter(DIRECT_YOUTUBE_PARAMETER) != "1") {
-            failedSourceConfigId(mediaId, uri)?.let { failedId ->
-                SourceResolver.notePlaybackFailed(targetForItem(item, uri), failedId)
-                val sourceName = SourceRegistry.config(failedId)?.displayName
-                NerdStats.noteSourceSkipped(mediaId, sourceName)
-                lastServedSource.remove(mediaId)
+        // Only a link that really was served from [SourceLinkCache] on a reopen gets one fresh
+        // retry from the same source before blacklisting, leaving an attempt for the next source.
+        if (isDirectSource) {
+            val sourceUri = requireNotNull(uri)
+            val decision = decideSourceRecovery(
+                sourceStillServes = sourceStillServes(sourceUri),
+                wasReusedFromCache = wasReusedSourceLink,
+                alreadyRetriedReusedLink = mediaId in reusedSourceLinkRetried,
+                attempts = attempts,
+                maxRecoveries = MAX_RECOVERIES,
+                permanentVerdict = verdict != null,
+            )
+            if (decision.consumeReusedLinkRetry) {
+                reusedSourceLinkRetried += mediaId
+            }
+            if (decision.markSourceFailed) {
+                failedSourceConfigId(mediaId, sourceUri)?.let { failedId ->
+                    SourceResolver.notePlaybackFailed(targetForItem(item, sourceUri), failedId)
+                    val sourceName = SourceRegistry.config(failedId)?.displayName
+                    NerdStats.noteSourceSkipped(mediaId, sourceName)
+                    lastServedSource.remove(mediaId)
+                }
             }
         }
         // Giving up on the *retry*, not on everything below it.
@@ -5483,7 +5525,6 @@ class PlaybackService : MediaLibraryService() {
         // track, so the two further attempts this would otherwise spend are two
         // more full walks for an answer already in hand — and in the report they
         // were exactly that, at roughly seventeen youtubei requests each.
-        val verdict = permanentReason(error)
         val givingUp = verdict != null || attempts > MAX_RECOVERIES
         // A track that has never made a sound has *failed to start*, whatever
         // the error was, and the queue should move past it once the attempts are
@@ -5671,6 +5712,7 @@ class PlaybackService : MediaLibraryService() {
         lastServedSource.remove(mediaId)
         NerdStats.clearDeclared(mediaId)
         recoveries.remove(mediaId)
+        reusedSourceLinkRetried.remove(mediaId)
         TrackLog.w(
             "BitChord",
             "$mediaId failed on $failedSourceName; trying the next lossless source before YouTube",
@@ -5717,6 +5759,7 @@ class PlaybackService : MediaLibraryService() {
         }
         NerdStats.clearDeclared(mediaId)
         recoveries.remove(mediaId)
+        reusedSourceLinkRetried.remove(mediaId)
         TrackLog.w(
             "BitChord",
             "$mediaId $why; falling back to YouTube audio",
@@ -5791,6 +5834,7 @@ class PlaybackService : MediaLibraryService() {
         // entirely. Letting the transition clear the count is the right answer
         // here — a stream that has never been tried deserves the full budget.
         recoveries.remove(mediaId)
+        reusedSourceLinkRetried.remove(mediaId)
         applyRendition(player, restreamed, position)
         return true
     }
@@ -5862,6 +5906,7 @@ class PlaybackService : MediaLibraryService() {
         // stream refilling its own budget, and this is the first attempt this
         // stream has had that could possibly work.
         recoveries.remove(mediaId)
+        reusedSourceLinkRetried.remove(mediaId)
         val declared = item.buildUpon()
             // MIME selects DashMediaSource/HlsMediaSource; the marker makes
             // Media3 actually rebuild rather than update ProgressiveMediaSource.
@@ -6752,6 +6797,7 @@ class PlaybackService : MediaLibraryService() {
         }
         val took = SystemClock.elapsedRealtime() - startedAt
         if (warmedThrough == null) {
+            SourceLinkCache.remove(upgradedUri)
             TrackLog.d("BitChord", "upgrade for $mediaId never proved itself in ${took}ms")
             if (!rejected && NerdStats.upgradeMisses.value[mediaId] == null) {
                 NerdStats.noteUpgradeMiss(
@@ -9751,6 +9797,7 @@ class PlaybackService : MediaLibraryService() {
     override fun onDestroy() {
         runCatching { unregisterReceiver(carConnectionReceiver) }
         SourceLinkCache.clear()
+        reusedSourceLinkRetried.clear()
         crossfade?.cancelAutoMixVisual()
         invalidateQueueUndo()
         queueUndoRestoreBatch = null
