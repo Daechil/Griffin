@@ -35,7 +35,6 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -47,14 +46,12 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.music.bitchord.R
+import com.music.bitchord.data.sources.InFlightKind
 import com.music.bitchord.data.sources.LosslessAutoVerify
-import com.music.bitchord.data.sources.LosslessReminderAlarms
 import com.music.bitchord.data.sources.LosslessVerifyStage
 import com.music.bitchord.data.sources.lossless.LosslessProvider
 import com.music.bitchord.data.sources.lossless.ZarzSession
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.launch
 
 /** The only host whose page may hand over a grant through the bridge. */
 private const val BROKER_HOST = "api.zarz.moe"
@@ -62,26 +59,6 @@ private const val BROKER_HOST = "api.zarz.moe"
 /** Toasts why [provider]'s check failed. */
 internal fun toastVerifyFailed(context: Context, provider: LosslessProvider, message: String?) {
     Toast.makeText(context, "${provider.label}: ${message ?: context.getString(R.string.lossless_verify_failed)}", Toast.LENGTH_LONG).show()
-}
-
-/** Trades [grant] for [provider]'s session, says how it went, then [onDone] either way. */
-internal fun CoroutineScope.exchangeGrant(context: Context, provider: LosslessProvider, grant: String, onDone: () -> Unit) {
-    launch {
-        runCatching { provider.session.completeGrant(grant) }
-            .onSuccess {
-                LosslessAutoVerify.clearProgress(provider)
-                LosslessReminderAlarms.cancelVerifying(context, provider)
-                Toast.makeText(context, context.getString(R.string.lossless_verified_toast, provider.label), Toast.LENGTH_SHORT).show()
-                onDone()
-            }
-            .onFailure {
-                LosslessAutoVerify.clearProgress(provider)
-                LosslessReminderAlarms.cancelVerifying(context, provider)
-                if (it is CancellationException) throw it // closed meanwhile: nothing to say
-                toastVerifyFailed(context, provider, it.message)
-                onDone()
-            }
-    }
 }
 
 /**
@@ -161,29 +138,31 @@ fun LosslessVerifyDialog(
     onDone: () -> Unit,
 ) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
     var attempt by remember { mutableIntStateOf(0) }
     var url by remember { mutableStateOf<String?>(null) }
     var finishing by remember { mutableStateOf(false) }
     var loadError by remember { mutableStateOf<String?>(null) }
     val finishDialog = {
-        LosslessReminderAlarms.cancelVerifying(context, provider)
         onDone()
     }
 
-    LaunchedEffect(provider, finishing) {
-        if (finishing) {
-            LosslessReminderAlarms.showVerifying(
-                context = context,
-                provider = provider,
-                stage = LosslessVerifyStage.EXCHANGING,
-            )
+    // While the user is actively solving the captcha (!finishing), keep this provider out of
+    // background auto-verify so leaving briefly never drops the dialog or posts a duplicate alert.
+    // Once finishing == true, release manual protection and expose EXCHANGING stage so leaving
+    // mid-exchange seamlessly shows the background progress and result notification.
+    DisposableEffect(provider, finishing) {
+        if (!finishing) {
+            LosslessAutoVerify.setManualDialogOpen(provider, true)
         } else {
-            LosslessReminderAlarms.cancelVerifying(context, provider)
+            LosslessAutoVerify.setManualDialogOpen(provider, false)
+            LosslessAutoVerify.reportStage(provider, LosslessVerifyStage.EXCHANGING)
         }
-    }
-    DisposableEffect(provider) {
-        onDispose { LosslessReminderAlarms.cancelVerifying(context, provider) }
+        onDispose {
+            LosslessAutoVerify.setManualDialogOpen(provider, false)
+            if (LosslessAutoVerify.inFlight.value[provider] != InFlightKind.EXCHANGING) {
+                LosslessAutoVerify.clearProgress(provider)
+            }
+        }
     }
 
     LaunchedEffect(provider, attempt) {
@@ -195,7 +174,6 @@ fun LosslessVerifyDialog(
             .onSuccess { if (it.isEmpty()) finishDialog() else url = it }
             .onFailure {
                 if (it is CancellationException) throw it
-                LosslessReminderAlarms.cancelVerifying(context, provider)
                 toastVerifyFailed(context, provider, it.message)
                 finishDialog()
             }
@@ -273,7 +251,7 @@ fun LosslessVerifyDialog(
                                         },
                                     ) { grant ->
                                         finishing = true
-                                        scope.exchangeGrant(context, provider, grant, finishDialog)
+                                        LosslessAutoVerify.exchangeGrant(provider, grant, onComplete = finishDialog)
                                     }
                                 },
                                 onRelease = { it.destroy() },

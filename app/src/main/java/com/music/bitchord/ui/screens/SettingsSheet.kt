@@ -157,6 +157,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import coil3.SingletonImageLoader
@@ -183,6 +185,7 @@ import com.music.bitchord.playback.smart.AutomixModels
 import com.music.bitchord.R
 import com.music.bitchord.data.sources.DeviceCodecs
 import com.music.bitchord.data.sources.LosslessAutoVerify
+import com.music.bitchord.data.sources.LosslessReminderAlarms
 import com.music.bitchord.data.settings.AudioQuality
 import com.music.bitchord.data.settings.DownloadQuality
 import com.music.bitchord.data.settings.ThemeMode
@@ -1176,7 +1179,7 @@ fun SettingsScreen(
             footer = stringResource(R.string.lossless_switch_notice_playback),
             headerInPage = true,
         ) {
-            griffin { losslessPlaybackRows() }
+            griffin { losslessPlaybackRows(askNotifications) }
         }
 
         if (shows(SettingsCategory.PLAYBACK)) SearchableSettingsGroup(
@@ -3615,17 +3618,49 @@ private class SettingsSearch(
  * the step choices are chips rather than a tap that cycles.
  */
 @Composable
-private fun SettingsGroupScope.losslessPlaybackRows() {
+private fun SettingsGroupScope.losslessPlaybackRows(askNotifications: () -> Unit) {
+    val context = LocalContext.current
     val on by LosslessAutoVerify.enabled.collectAsStateWithLifecycle()
+    var notificationsAllowed by remember {
+        mutableStateOf(
+            LosslessReminderAlarms.canShowVerifyNotification(context, LosslessReminderAlarms.CHANNEL_PROGRESS_ID) &&
+                LosslessReminderAlarms.canShowVerifyNotification(context, LosslessReminderAlarms.CHANNEL_ID),
+        )
+    }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        notificationsAllowed =
+            LosslessReminderAlarms.canShowVerifyNotification(context, LosslessReminderAlarms.CHANNEL_PROGRESS_ID) &&
+                LosslessReminderAlarms.canShowVerifyNotification(context, LosslessReminderAlarms.CHANNEL_ID)
+    }
+    val toggleAutoVerify: (Boolean) -> Unit = { enabled ->
+        LosslessAutoVerify.setEnabled(enabled)
+        if (enabled) askNotifications()
+    }
     val verifyTitle = stringResource(R.string.lossless_auto_verify)
     row(verifyTitle, "lossless", "flac", "tidal", "qobuz", "verify", "무손실", "인증") {
         SettingsRow(
             icon = SfIcons.Cached,
             title = verifyTitle,
             subtitle = stringResource(if (on) R.string.lossless_auto_verify_on else R.string.lossless_auto_verify_off),
-            trailing = { IosSwitch(checked = on, onCheckedChange = LosslessAutoVerify::setEnabled) },
-            onClick = { LosslessAutoVerify.setEnabled(!on) },
+            trailing = { IosSwitch(checked = on, onCheckedChange = toggleAutoVerify) },
+            onClick = { toggleAutoVerify(!on) },
         )
+    }
+    if (on && !notificationsAllowed) {
+        val notificationsOffTitle = stringResource(R.string.lossless_verify_notifications_off_title)
+        row(notificationsOffTitle, "lossless", "notification", "알림", "무손실", "인증") {
+            SettingsRow(
+                icon = SfIcons.ErrorOutline,
+                title = notificationsOffTitle,
+                subtitle = stringResource(R.string.lossless_verify_notifications_off_body),
+                onClick = {
+                    val intent = android.content.Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                        .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, context.packageName)
+                        .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                    runCatching { context.startActivity(intent) }
+                },
+            )
+        }
     }
     val ahead by AppSettings.losslessReadAhead.collectAsStateWithLifecycle()
     val whenBuffered by AppSettings.losslessReadAheadWhenBuffered.collectAsStateWithLifecycle()

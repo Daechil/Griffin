@@ -14,16 +14,21 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -38,11 +43,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -60,6 +68,7 @@ import com.music.bitchord.data.sources.LosslessVerifyProgress
 import com.music.bitchord.data.sources.LosslessVerifyStage
 import com.music.bitchord.data.sources.lossless.LosslessProvider
 import com.music.bitchord.data.sources.resolveForegroundReturn
+import com.music.bitchord.ui.icons.SfIcons
 import kotlinx.coroutines.delay
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
@@ -89,11 +98,49 @@ internal fun silentVerifyStage(
     else -> LosslessVerifyStage.VERIFYING
 }
 
-/** Chooses which active progress pill should be shown over the app. */
+/** Chooses which active progress card should be shown over the app. */
 internal fun resolveBannerProgress(
     autoProgress: LosslessVerifyProgress?,
     renewProgress: LosslessVerifyProgress?,
 ): LosslessVerifyProgress? = autoProgress ?: renewProgress
+
+/** Computed display state for the top lossless verification banner card. */
+internal data class VerifyBannerUiState(
+    val visible: Boolean,
+    val progress: LosslessVerifyProgress?,
+    val showQueueChip: Boolean,
+    val determinateFraction: Float?,
+)
+
+/**
+ * Resolves banner visibility, queue chip (`1/2`), and determinate progress fraction.
+ * Uses `(index - 0.5f) / total` for multi-provider batches so `1/2` renders as 25% rather than 0%.
+ */
+internal fun resolveVerifyBannerUiState(
+    progress: LosslessVerifyProgress?,
+    dismissed: Boolean,
+): VerifyBannerUiState {
+    if (progress == null || dismissed) {
+        return VerifyBannerUiState(
+            visible = false,
+            progress = null,
+            showQueueChip = false,
+            determinateFraction = null,
+        )
+    }
+    val showChip = progress.stage == LosslessVerifyStage.VERIFYING && progress.queueTotal > 1
+    val fraction = if (showChip) {
+        ((progress.queueIndex - 0.5f) / progress.queueTotal.toFloat()).coerceIn(0f, 1f)
+    } else {
+        null
+    }
+    return VerifyBannerUiState(
+        visible = true,
+        progress = progress,
+        showQueueChip = showChip,
+        determinateFraction = fraction,
+    )
+}
 
 /** Whether `ON_STOP` means the app actually moved to the background rather than recreating for a config change. */
 internal fun shouldStopSilentVerifyOnStop(
@@ -164,11 +211,16 @@ fun LosslessAutoVerifyHost() {
 
 @Composable
 private fun LosslessVerifyProgressOverlay(progress: LosslessVerifyProgress?) {
-    var displayed by remember { mutableStateOf<LosslessVerifyProgress?>(null) }
-    if (progress != null) {
-        displayed = progress
+    var dismissed by remember { mutableStateOf(false) }
+    if (progress == null && dismissed) {
+        dismissed = false
     }
-    // No scrim or pointerInput: every touch outside the pill passes straight through to BitChordApp.
+    val uiState = resolveVerifyBannerUiState(progress, dismissed)
+    var displayed by remember { mutableStateOf<VerifyBannerUiState?>(null) }
+    if (uiState.visible) {
+        displayed = uiState
+    }
+    // No scrim or pointerInput: every touch outside the card passes straight through to BitChordApp.
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -177,27 +229,29 @@ private fun LosslessVerifyProgressOverlay(progress: LosslessVerifyProgress?) {
         contentAlignment = Alignment.TopCenter,
     ) {
         AnimatedVisibility(
-            visible = progress != null,
+            visible = uiState.visible,
             enter = fadeIn() + slideInVertically { -it },
             exit = fadeOut() + slideOutVertically { -it },
         ) {
             displayed?.let { item ->
-                LosslessVerifyProgressPill(item)
+                LosslessVerifyProgressCard(
+                    uiState = item,
+                    onDismiss = { dismissed = true },
+                )
             }
         }
     }
 }
 
 @Composable
-private fun LosslessVerifyProgressPill(progress: LosslessVerifyProgress) {
-    val label = when (progress.stage) {
-        LosslessVerifyStage.VERIFYING -> if (progress.queueTotal > 1) {
-            stringResource(
-                R.string.lossless_verifying_progress_multi,
-                progress.provider.label,
-                progress.queueIndex,
-                progress.queueTotal,
-            )
+private fun LosslessVerifyProgressCard(
+    uiState: VerifyBannerUiState,
+    onDismiss: () -> Unit,
+) {
+    val progress = uiState.progress ?: return
+    val title = when (progress.stage) {
+        LosslessVerifyStage.VERIFYING -> if (uiState.showQueueChip) {
+            stringResource(R.string.lossless_verifying_banner_multi_title)
         } else {
             stringResource(R.string.lossless_verifying_progress, progress.provider.label)
         }
@@ -210,30 +264,117 @@ private fun LosslessVerifyProgressPill(progress: LosslessVerifyProgress) {
             progress.provider.label,
         )
     }
+    val subtitle = when (progress.stage) {
+        LosslessVerifyStage.VERIFYING -> if (uiState.showQueueChip) {
+            stringResource(R.string.lossless_verifying_banner_multi_subtitle, progress.provider.label)
+        } else {
+            stringResource(R.string.lossless_verifying_banner_subtitle)
+        }
+        LosslessVerifyStage.EXCHANGING -> stringResource(R.string.lossless_verifying_banner_exchanging_subtitle)
+        LosslessVerifyStage.RENEWING -> stringResource(R.string.lossless_verifying_banner_renewing_subtitle)
+    }
+    val hideLabel = stringResource(R.string.lossless_verify_banner_hide)
+    val queueLabel = if (uiState.showQueueChip) "${progress.queueIndex}/${progress.queueTotal}" else null
+    val announcement = listOfNotNull(title, subtitle, queueLabel).joinToString(", ")
+
     Surface(
-        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-        shape = RoundedCornerShape(999.dp),
-        color = MaterialTheme.colorScheme.inverseSurface.copy(alpha = 0.94f),
-        contentColor = MaterialTheme.colorScheme.inverseOnSurface,
+        onClick = onDismiss,
+        modifier = Modifier
+            .widthIn(max = 420.dp)
+            .fillMaxWidth()
+            .semantics(mergeDescendants = true) {
+                liveRegion = LiveRegionMode.Polite
+                contentDescription = announcement
+                onClick(label = hideLabel) {
+                    onDismiss()
+                    true
+                }
+            },
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.secondaryContainer,
+        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+        tonalElevation = 4.dp,
         shadowElevation = 6.dp,
-        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.inverseOnSurface.copy(alpha = 0.14f)),
+        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            CircularProgressIndicator(
-                modifier = Modifier.size(16.dp),
-                strokeWidth = 2.dp,
-                color = MaterialTheme.colorScheme.inverseOnSurface,
-            )
-            Spacer(Modifier.width(8.dp))
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelLarge,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = SfIcons.GraphicEq,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleSmall,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.82f),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (queueLabel != null) {
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                    ) {
+                        Text(
+                            text = queueLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                        )
+                    }
+                }
+                Icon(
+                    imageVector = SfIcons.Close,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.72f),
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+            val fraction = uiState.determinateFraction
+            if (fraction != null) {
+                LinearProgressIndicator(
+                    progress = { fraction },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(3.dp),
+                    color = MaterialTheme.colorScheme.primary,
+                    trackColor = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.14f),
+                )
+            } else {
+                LinearProgressIndicator(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(3.dp),
+                    color = MaterialTheme.colorScheme.primary,
+                    trackColor = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.14f),
+                )
+            }
         }
     }
 }

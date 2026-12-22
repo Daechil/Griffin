@@ -6,7 +6,9 @@ import android.app.NotificationManager
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
+import com.music.bitchord.auth.VerifyBannerUiState
 import com.music.bitchord.auth.resolveBannerProgress
+import com.music.bitchord.auth.resolveVerifyBannerUiState
 import com.music.bitchord.auth.shouldStopSilentVerifyOnStop
 import com.music.bitchord.auth.silentVerifyStage
 import com.music.bitchord.data.sources.BackgroundVerifyOutcome
@@ -889,6 +891,41 @@ class LosslessAutoVerifyTest {
         assertEquals(2, opsLog.size)
         assertNull(opsLog[1].show)
         assertEquals(setOf(LosslessProvider.Tidal), opsLog[1].cancel)
+    }
+
+    // ---- Plan 5.2 #16: resolveVerifyBannerUiState ---------------------------
+
+    @Test
+    fun `resolveVerifyBannerUiState computes visibility, dismiss state, queue chip, and multi-provider progress`() {
+        val single = LosslessVerifyProgress(LosslessProvider.Tidal, LosslessVerifyStage.VERIFYING, 1, 1)
+        val multi1 = LosslessVerifyProgress(LosslessProvider.Tidal, LosslessVerifyStage.VERIFYING, 1, 2)
+        val multi2 = LosslessVerifyProgress(LosslessProvider.Qobuz, LosslessVerifyStage.VERIFYING, 2, 2)
+        val exchanging = LosslessVerifyProgress(LosslessProvider.Tidal, LosslessVerifyStage.EXCHANGING, 1, 2)
+
+        assertEquals(
+            VerifyBannerUiState(visible = false, progress = null, showQueueChip = false, determinateFraction = null),
+            resolveVerifyBannerUiState(progress = null, dismissed = false),
+        )
+        assertEquals(
+            VerifyBannerUiState(visible = true, progress = single, showQueueChip = false, determinateFraction = null),
+            resolveVerifyBannerUiState(progress = single, dismissed = false),
+        )
+        assertEquals(
+            VerifyBannerUiState(visible = false, progress = null, showQueueChip = false, determinateFraction = null),
+            resolveVerifyBannerUiState(progress = single, dismissed = true),
+        )
+        assertEquals(
+            VerifyBannerUiState(visible = true, progress = multi1, showQueueChip = true, determinateFraction = 0.25f),
+            resolveVerifyBannerUiState(progress = multi1, dismissed = false),
+        )
+        assertEquals(
+            VerifyBannerUiState(visible = true, progress = multi2, showQueueChip = true, determinateFraction = 0.75f),
+            resolveVerifyBannerUiState(progress = multi2, dismissed = false),
+        )
+        assertEquals(
+            VerifyBannerUiState(visible = true, progress = exchanging, showQueueChip = false, determinateFraction = null),
+            resolveVerifyBannerUiState(progress = exchanging, dismissed = false),
+        )
     }
 
     @Test
