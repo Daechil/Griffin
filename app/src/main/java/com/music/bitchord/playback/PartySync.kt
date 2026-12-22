@@ -90,6 +90,8 @@ class PartySync(
     private val scope: CoroutineScope,
     /** Read fresh every time: the service swaps players at a crossfade. */
     private val player: () -> Player?,
+    /** A computer, a Cast receiver or a watch is the speaker, and [player] stands silent. */
+    private val remote: () -> Boolean = { false },
 ) {
 
     private val jobs = mutableListOf<Job>()
@@ -366,7 +368,7 @@ class PartySync(
      */
     fun onLockedTransport(playing: Boolean): Boolean {
         val party = ListenTogether.state.value
-        if (!party.controlsLocked) return false
+        if (!party.controlsLocked || remote()) return false
         val exo = player() ?: return false
         if (playing) {
             locallyPaused = false
@@ -423,6 +425,7 @@ class PartySync(
      */
     fun shouldDeferPlay(): Boolean {
         val party = ListenTogether.state.value
+        if (remote()) return false
         if (!party.inParty || party.connection != ListenTogether.Connection.LIVE) return false
         if (!party.clockSynced) return false
         // Already going, so there is nothing to hold back: `play()` on a player
@@ -461,6 +464,7 @@ class PartySync(
             // all has to end here, not only the route this fallback exists for.
             if (!deferredPlayPending) return@launch
             deferredPlayPending = false
+            if (remote()) return@launch
             val exo = player() ?: return@launch
             if (!exo.playWhenReady) {
                 Log.w(TAG, "party never acknowledged the resume; starting locally")
@@ -491,6 +495,17 @@ class PartySync(
         // Before any of the early returns below, so a local pause cannot
         // outlive the thing it was held against.
         clearLocalPauseIfFreed(party)
+        // KO: this phone is only the remote of whatever is playing. Its own
+        // player stands silent, so it always looks out of step, and putting it
+        // right started it: the speaker paused it again, every tick. It follows
+        // again, landing exactly on the party, once the music is back here.
+        if (remote()) {
+            deferredPlayPending = false
+            loadingVideoId = null
+            alignedSeq = -1L
+            lastAnchorMs = 0L
+            return
+        }
         if (SystemClock.elapsedRealtime() < reconcileQuietUntilMs) return
         // Another app has the audio. Following the party from here means seeking
         // this player into place and pressing play, which takes the audio back
@@ -686,7 +701,7 @@ class PartySync(
             // [MediaController.playSongs], which moves it for the same reason.
             val items = withContext(Dispatchers.Default) { queue.map { it.toSong().toMediaItem() } }
             val exo = player()
-            if (exo == null) {
+            if (exo == null || remote()) {
                 // Nothing was applied, so the next tick has to be free to try
                 // again rather than believing this track is already on its way.
                 loadingVideoId = null
@@ -725,6 +740,11 @@ class PartySync(
     private fun publish() {
         val party = ListenTogether.state.value
         if (!party.inParty) return
+        // KO: the silent player's pause and its still playhead are not the listener's.
+        if (remote()) {
+            reconcileQuietUntilMs = 0L
+            return
+        }
         // Coming back from having lost the audio. This device is behind, and
         // possibly on a track the party left minutes ago — everything it could
         // say right now is stale, and every one of those is a control that would
@@ -926,15 +946,19 @@ class PartySync(
         val stashed = PartyPersonalQueueStash.load()
         if (stashed != null) {
             val exo = player() ?: return
+            PartyPersonalQueueStash.clear()
+            val away = remote()
+            // KO: joined while a computer played, the queue never left the player.
+            if (away && stashed.songs.map { it.videoId } == (0 until exo.mediaItemCount).map { exo.getMediaItemAt(it).mediaId }) return
             val items = stashed.songs.map { it.toMediaItem() }
             exo.setMediaItems(items, stashed.index, stashed.positionMs)
+            if (away) return
             exo.prepare()
             if (stashed.wasPlaying) {
                 exo.play()
             } else {
                 exo.pause()
             }
-            PartyPersonalQueueStash.clear()
         }
     }
 
