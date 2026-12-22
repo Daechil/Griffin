@@ -666,6 +666,7 @@ object LanConnect {
 
     private fun removePeer(id: String) {
         _peers.update { list -> list.filterNot { it.id == id } }
+        handOvers.peerGone(id)
         if (speaker?.peerId == id && speaker?.active == true) speaker?.onPeerGone()
         if (_peers.value.isEmpty()) stopPublishing()
     }
@@ -685,7 +686,7 @@ object LanConnect {
                 speaker?.takeIf { it.peerId == from }?.onQueue(message)
             }
             is Load -> receiveLoad(from, message)
-            is Control -> receiveControl(message)
+            is Control -> receiveControl(from, message)
             is Release -> {
                 // The desktop took the music back from this phone, and what it
                 // handed over before that may still be on its way to the player.
@@ -740,7 +741,9 @@ object LanConnect {
     }
 
     /** A desktop acting as this phone's remote. */
-    private fun receiveControl(control: Control) {
+    private fun receiveControl(from: String, control: Control) {
+        // AutoPlay is broadcast to every connected peer; other controls come only from a remote.
+        if (control.action != "autoplay") handOvers.controlled(from)
         if (control.action == "volume") {
             control.volume?.let(::setLocalVolume)
             publishNow()

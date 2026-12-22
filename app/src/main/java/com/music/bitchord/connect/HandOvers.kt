@@ -10,8 +10,8 @@ internal class HandOvers {
     var turn = 0
         private set
 
-    /** The computer whose queue was last handed to this phone. */
-    private var loadedFrom: String? = null
+    /** Computers acting as this phone's remote (having sent a [Load] or a targeted [Control]). */
+    private val remotes = HashSet<String>()
 
     /** The computer that has the music. */
     private var output: String? = null
@@ -20,17 +20,28 @@ internal class HandOvers {
     fun played(): Int = ++turn
 
     fun loaded(from: String): Int {
-        loadedFrom = from
+        remotes += from
         return ++turn
+    }
+
+    /** [from] sent a playback control to this phone, so it is acting as its remote without needing a [Load]. */
+    fun controlled(from: String) {
+        if (from != output) remotes += from
     }
 
     /** [from] says it is done with this phone, which means something only if it had a part in the music. */
     fun released(from: String) {
-        if (from == loadedFrom || from == output) turn++
+        if (remotes.remove(from) || from == output) turn++
+    }
+
+    /** [from] left the network, so it is no longer this phone's remote. */
+    fun peerGone(from: String) {
+        remotes.remove(from)
     }
 
     /** The music plays on [peer] now, or, null, on no computer. */
     fun outputChanged(peer: String?) {
+        if (peer != null) remotes.remove(peer)
         if (peer != null && peer != output) turn++
         output = peer
     }

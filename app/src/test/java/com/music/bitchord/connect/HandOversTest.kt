@@ -52,12 +52,52 @@ class HandOversTest {
     }
 
     @Test
+    fun `a computer controlling this phone without a load can still call off a preparing song`() {
+        handOvers.controlled("pc")
+        val tap = handOvers.played()
+        handOvers.released("another")
+        assertEquals(tap, handOvers.turn)
+        handOvers.released("pc")
+        assertNotEquals(tap, handOvers.turn)
+    }
+
+    @Test
+    fun `a computer that already released or disconnected no longer calls off a later tap`() {
+        handOvers.loaded("pc")
+        handOvers.released("pc")
+        val afterRelease = handOvers.played()
+        handOvers.released("pc")
+        assertEquals(afterRelease, handOvers.turn)
+
+        handOvers.controlled("pc")
+        handOvers.peerGone("pc")
+        val afterDisconnect = handOvers.played()
+        handOvers.released("pc")
+        assertEquals(afterDisconnect, handOvers.turn)
+    }
+
+    @Test
+    fun `a control from the current speaker does not linger once the music comes back here`() {
+        handOvers.outputChanged("pc")
+        handOvers.controlled("pc")
+        handOvers.outputChanged(null)
+        val tap = handOvers.played()
+        handOvers.released("pc")
+        assertEquals(tap, handOvers.turn)
+    }
+
+    @Test
     fun `both ways of playing here count, and a load ends the watch without a sound`() {
         val player = source("playback/PlayerConnection.kt")
         for (name in listOf("playSongs(", "playBoundedContext(")) {
             assertTrue(name, "handOvers.played()" in player.substringAfter("fun MediaController.$name").substringBefore("\n}\n"))
         }
-        val load = source("connect/LanConnect.kt").substringAfter("private fun receiveLoad(").substringBefore("\n    }\n")
+        val connect = source("connect/LanConnect.kt")
+        val load = connect.substringAfter("private fun receiveLoad(").substringBefore("\n    }\n")
         assertTrue("leaveWatchOutput(resumeHere = false)" in load)
+        val control = connect.substringAfter("private fun receiveControl(").substringBefore("\n    }\n")
+        assertTrue("control.action != \"autoplay\"" in control && "handOvers.controlled(from)" in control)
+        val removed = connect.substringAfter("private fun removePeer(").substringBefore("\n    }\n")
+        assertTrue("handOvers.peerGone(id)" in removed)
     }
 }
