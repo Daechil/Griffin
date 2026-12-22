@@ -210,6 +210,7 @@ class ZarzSession(
     internal var clock: () -> Long = System::currentTimeMillis,
     internal var sleeper: suspend (Long) -> Unit = { delay(it) },
     private val userAgent: () -> String = { "Mornye/$appVersion" },
+    private val onForget: () -> Unit = {},
 ) {
 
     @Serializable
@@ -449,6 +450,7 @@ class ZarzSession(
     /** Drops the session by hand (the switch): no [lost] report, and no longer [expired]. */
     fun forget() {
         com.music.bitchord.playback.SourceLinkCache.clear()
+        onForget()
         val (cleared, gen) = synchronized(stateLock) {
             _expired.value = false
             forgetGeneration++

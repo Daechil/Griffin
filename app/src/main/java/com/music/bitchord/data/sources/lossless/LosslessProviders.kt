@@ -6,7 +6,16 @@ import com.music.bitchord.data.TrackLog
 import com.music.bitchord.data.runCatchingCancellable
 import com.music.bitchord.data.sources.StreamFormat
 import com.music.bitchord.data.sources.lossless.ZarzSession.Companion.urlEncoded
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -28,7 +37,12 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import java.time.Duration
 import java.time.Instant
 import java.util.Base64
+import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.coroutines.coroutineContext
 
 /** One catalogue row from a lossless provider, before it becomes a Song. */
 data class LosslessTrack(
@@ -85,16 +99,166 @@ internal class TidalTokenCache(
 }
 
 /**
+ * Shared in-flight and TTL search cache for built-in lossless catalogues.
+ *
+ * Only clean answers (including empty lists) are cached for [ttlMs]. Errors, 401/403/428/429,
+ * cancellations, and timeouts are never cached. Cancelling one caller never fails others or
+ * poisons the cache; if every caller disappears before the request is dispatched, the unsent
+ * request is cancelled instead of sent. A foreground caller joining a background request that
+ * fails fast on HTTP 429 retries once under foreground rules instead of inheriting that 429.
+ */
+internal class LosslessSearchCache<T>(
+    private val ttlMs: Long = SEARCH_CACHE_TTL_MS,
+    private val scope: CoroutineScope = defaultScope,
+    internal var clock: () -> Long = System::currentTimeMillis,
+) {
+    private class Entry<T>(
+        val work: Deferred<Result<T>>,
+        val startedAtMs: Long,
+        val foreground: Boolean,
+        val waiters: AtomicInteger = AtomicInteger(1),
+        val dispatched: AtomicBoolean = AtomicBoolean(false),
+        @Volatile var lastAccessMs: Long = startedAtMs,
+    )
+
+    private val lock = Mutex()
+    private val entries = ConcurrentHashMap<String, Entry<T>>()
+
+    suspend fun get(
+        key: String,
+        foreground: Boolean,
+        produce: suspend () -> T,
+    ): T {
+        var retriedForeground = false
+        while (true) {
+            currentCoroutineContext().ensureActive()
+            val entry = lock.withLock {
+                val now = clock()
+                val live = entries[key]?.takeIf {
+                    (it.work.isActive || now - it.startedAtMs < ttlMs) &&
+                        (!retriedForeground || it.foreground)
+                }
+                if (live != null) {
+                    live.lastAccessMs = now
+                    live.waiters.incrementAndGet()
+                    live
+                } else {
+                    if (entries.size >= MAX_ENTRIES) pruneLocked(now)
+                    val waiters = AtomicInteger(1)
+                    val dispatched = AtomicBoolean(false)
+                    var succeeded = false
+                    val work = scope.async(LosslessPriority(foreground), start = CoroutineStart.LAZY) {
+                        if (waiters.get() <= 0) throw CancellationException("No active callers")
+                        if (!dispatched.compareAndSet(false, true)) throw CancellationException("Already dispatched")
+                        try {
+                            val value = produce()
+                            succeeded = true
+                            Result.success(value)
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (error: Exception) {
+                            Result.failure(error)
+                        }
+                    }
+                    Entry(work, now, foreground, waiters, dispatched).also { created ->
+                        entries[key] = created
+                        work.invokeOnCompletion { cause ->
+                            if (cause != null || !succeeded) entries.remove(key, created)
+                        }
+                    }
+                }
+            }
+            var decremented = false
+            fun releaseWaiter() {
+                if (decremented) return
+                decremented = true
+                if (entry.waiters.decrementAndGet() <= 0 && !entry.dispatched.get()) {
+                    entries.remove(key, entry)
+                    entry.work.cancel()
+                }
+            }
+
+            val result = try {
+                if (!currentCoroutineContext().isActive) {
+                    releaseWaiter()
+                    currentCoroutineContext().ensureActive()
+                }
+                entry.work.start()
+                entry.work.await()
+            } catch (cancelled: CancellationException) {
+                releaseWaiter()
+                if (!currentCoroutineContext().isActive) throw cancelled
+                entries.remove(key, entry)
+                continue
+            } finally {
+                releaseWaiter()
+            }
+
+            if (result.isSuccess) return result.getOrThrow()
+            entries.remove(key, entry)
+            val err = result.exceptionOrNull()!!
+            if (!retriedForeground && foreground && !entry.foreground && err is ZarzException && err.rateLimited) {
+                retriedForeground = true
+                continue
+            }
+            throw err
+        }
+    }
+
+    fun clear() = entries.clear()
+
+    fun clearCompleted() {
+        entries.entries.removeIf { !it.value.work.isActive }
+    }
+
+    internal fun size(): Int = entries.size
+
+    private fun pruneLocked(now: Long) {
+        entries.entries.removeIf { !it.value.work.isActive && now - it.value.startedAtMs >= ttlMs }
+        if (entries.size >= MAX_ENTRIES) {
+            entries.entries
+                .filterNot { it.value.work.isActive }
+                .minByOrNull { it.value.lastAccessMs }
+                ?.let { entries.remove(it.key, it.value) }
+        }
+    }
+
+    companion object {
+        const val SEARCH_CACHE_TTL_MS = 10 * 60_000L
+        const val MAX_ENTRIES = 128
+        private val defaultScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    }
+}
+
+/**
  * The built-in Tidal and Qobuz sources: catalogue search against each service's
  * own public web API, streams through the broker the SpotiFLAC extensions use —
  * see [ZarzSession]. Logic ported from SpotiFLAC-Extension `tidal-web` and
  * `qobuz-web` (LGPL-3.0), by way of GripS.
  */
 sealed class LosslessProvider(val id: String, val label: String, appVersion: String) {
-    // GRIFFIN: broker requests send Mornye/$appVersion; catalogue requests keep LosslessProvider.userAgent.
-    val session = ZarzSession(appVersion) { "Mornye/$appVersion" }
+    internal val searchCache = LosslessSearchCache<List<LosslessTrack>>()
 
-    abstract suspend fun search(query: String, limit: Int): List<LosslessTrack>
+    // GRIFFIN: broker requests send Mornye/$appVersion; catalogue requests keep LosslessProvider.userAgent.
+    val session = ZarzSession(
+        appVersion = appVersion,
+        userAgent = { "Mornye/$appVersion" },
+        onForget = { clearSearchCache() },
+    )
+
+    suspend fun search(query: String, limit: Int): List<LosslessTrack> {
+        val foreground = coroutineContext[LosslessPriority]?.foreground ?: true
+        val cacheKey = "$limit:${query.trim().lowercase(Locale.ROOT)}"
+        return searchCache.get(cacheKey, foreground) { fetchSearch(query, limit) }
+    }
+
+    protected abstract suspend fun fetchSearch(query: String, limit: Int): List<LosslessTrack>
+
+    /** Drops every cached search answer (used on session forget or provider off). */
+    internal fun clearSearchCache() = searchCache.clear()
+
+    /** Drops completed search answers while keeping in-flight lookups shared (manual quality upgrade). */
+    internal fun clearCompletedSearchCache() = searchCache.clearCompleted()
 
     /** Null when the provider has no lossless copy; throws [VerificationRequired] when unverified. */
     abstract suspend fun stream(trackId: String): LosslessStream?
@@ -134,7 +298,7 @@ sealed class LosslessProvider(val id: String, val label: String, appVersion: Str
             accessToken to lifetime
         }
 
-        override suspend fun search(query: String, limit: Int): List<LosslessTrack> {
+        override suspend fun fetchSearch(query: String, limit: Int): List<LosslessTrack> {
             val url = "$API/search/tracks?query=${query.urlEncoded()}&limit=$limit&offset=0" +
                 "&countryCode=US&locale=en_US&deviceType=BROWSER"
             val usedToken = accessToken()
@@ -214,7 +378,7 @@ sealed class LosslessProvider(val id: String, val label: String, appVersion: Str
          * queries, only when that fails — and never while the broker is actively
          * rate-limited, since streaming would Fail-Fast anyway.
          */
-        override suspend fun search(query: String, limit: Int): List<LosslessTrack> {
+        override suspend fun fetchSearch(query: String, limit: Int): List<LosslessTrack> {
             val params = "query=${query.urlEncoded()}&limit=$limit&offset=0"
             val body = runCatchingCancellable { session.get("/qbz/track/search?$params&app_id=$APP_ID") }
                 .onFailure { err ->

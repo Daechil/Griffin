@@ -20,6 +20,7 @@ import com.music.bitchord.data.sources.addon.AddonQualityOption
 import com.music.bitchord.data.sources.addon.AddonUrlCodec
 import com.music.bitchord.data.sources.addon.DetectedFormat
 import com.music.bitchord.data.sources.addon.SourceFormats
+import com.music.bitchord.data.sources.lossless.LosslessProvider
 import com.music.bitchord.data.settings.AudioQuality
 import com.music.bitchord.playback.audio.LosslessOutput
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -428,6 +429,7 @@ object SourceRegistry {
         instances.values
             .filterIsInstance<AddonSource>()
             .forEach(AddonSource::clearCompletedTrackCalls)
+        LosslessProvider.all.forEach { it.clearCompletedSearchCache() }
     }
 
     // ── Editing ─────────────────────────────────────────────────────────
@@ -532,11 +534,15 @@ object SourceRegistry {
      * see [SourcesScreen][com.music.bitchord.ui.screens.SourcesScreen].
      */
     fun setEnabled(configId: String, enabled: Boolean) {
+        var disabledLosslessKind: SourceKind? = null
         val evicted = synchronized(lock) {
             val current = configs.value
-            if (!enabled && current.firstOrNull { it.id == configId }?.kind == SourceKind.YOUTUBE) return
+            val target = current.firstOrNull { it.id == configId }
+            if (!enabled && target?.kind == SourceKind.YOUTUBE) return
+            if (!enabled && target?.kind?.isLossless == true) disabledLosslessKind = target.kind
             publishLocked(current.map { if (it.id == configId) it.copy(enabled = enabled) else it })
         }
+        disabledLosslessKind?.let { LosslessSource.providerFor(it).clearSearchCache() }
         evicted.forEach { it.release() }
     }
 

@@ -4,6 +4,8 @@ import android.net.Uri
 import android.util.Log
 import com.music.bitchord.data.TrackLog
 import com.music.bitchord.data.NerdStats
+import com.music.bitchord.data.lyrics.LyricsTranslation
+import com.music.bitchord.data.lyrics.OriginalNames
 import com.music.bitchord.data.runCatchingCancellable
 import com.music.bitchord.data.sources.SourceRegistry
 import com.music.bitchord.data.sources.SourceResolver
@@ -89,6 +91,8 @@ object QualityUpgrade {
          * twice for a rejection it already gave the first time.
          */
         val servedBy: String? = null,
+        /** Clean-miss outcome from the live lookup, so cleanly-checked lossless providers are not repeated. */
+        val liveOutcome: Deferred<SourceResolver.LiveLookupResult>? = null,
     )
 
     private val pending = ConcurrentHashMap<String, Pending>()
@@ -202,6 +206,7 @@ object QualityUpgrade {
         inFlight: Deferred<SourceStream?>? = null,
         playing: StreamFormat? = null,
         servedBy: String? = null,
+        liveOutcome: Deferred<SourceResolver.LiveLookupResult>? = null,
     ): Boolean {
         // Not gated on the request being lossless. A source ranked above
         // YouTube can be worth swapping to on bitrate alone — see
@@ -221,7 +226,7 @@ object QualityUpgrade {
             inFlight?.cancel()
             return false
         }
-        pending[mediaId] = Pending(target, inFlight, playing, servedBy)
+        pending[mediaId] = Pending(target, inFlight, playing, servedBy, liveOutcome)
         NerdStats.onLosslessRaceStart(mediaId)
         TrackLog.d(
             TAG,
@@ -449,6 +454,24 @@ object QualityUpgrade {
         }
     }
 
+    /**
+     * Built-in lossless provider config IDs that can be skipped in [SourceResolver.upgradeFor]
+     * because the live lookup already completed cleanly with a miss under the same target.
+     */
+    internal fun skipIdsAfterCleanLiveMiss(
+        outcome: SourceResolver.LiveLookupResult?,
+        target: TrackMatcher.Target,
+        effectiveDurationSec: Int?,
+        byHand: Boolean,
+        claudeAvailable: Boolean = LyricsTranslation.claudeEnabled && LyricsTranslation.aiKeyUsable,
+    ): Set<String> {
+        if (outcome == null || outcome.stream != null || outcome.timedOut) return emptySet()
+        if (byHand) return emptySet()
+        if (outcome.targetDurationSec == null || effectiveDurationSec != outcome.targetDurationSec) return emptySet()
+        if (OriginalNames.worthTrying(target.title, target.artist) && claudeAvailable) return emptySet()
+        return outcome.checkedLosslessIds
+    }
+
     suspend fun lookAgain(mediaId: String, playingDurationSec: Int?): SourceStream? {
         val waiting = pending[mediaId] ?: return null
         var found: SourceStream? = null
@@ -529,13 +552,25 @@ object QualityUpgrade {
             }
             // It finished with nothing better, so the question gets asked
             // again from scratch — this time waiting on every module, which is
-            // what the live path could not afford to do. The source already
-            // serving the track is left out — see [SourceResolver.upgradeFor].
+            // what the live path could not afford to do. Built-in lossless
+            // providers that already finished cleanly with a miss under the
+            // same target are skipped when all four safety conditions hold.
+            val byHand = mediaId in handAsked
+            val outcome = waiting.liveOutcome?.let { deferred ->
+                runCatchingCancellable { deferred.await() }.getOrNull()
+            }
+            val skipIds = skipIdsAfterCleanLiveMiss(
+                outcome = outcome,
+                target = waiting.target,
+                effectiveDurationSec = effectiveDurationSec,
+                byHand = byHand,
+            )
             SourceResolver.upgradeFor(
                 waiting.target.copy(durationSec = effectiveDurationSec),
                 playing = waiting.playing,
                 servedBy = waiting.servedBy,
-                byHand = mediaId in handAsked,
+                byHand = byHand,
+                excludeIds = skipIds,
             ).also {
                 found = it
                 if (it != null && needsLosslessFollowUp(it.format)) {
@@ -802,7 +837,7 @@ object QualityUpgrade {
     fun onCeilingLowered(keep: Set<String>, permitted: (SourceStream) -> Boolean) {
         pending.replaceAll { _, waiting ->
             waiting.inFlight?.cancel()
-            waiting.copy(inFlight = null)
+            waiting.copy(inFlight = null, liveOutcome = null)
         }
         followUps.values.forEach { it.inFlight?.cancel() }
         followUps.clear()

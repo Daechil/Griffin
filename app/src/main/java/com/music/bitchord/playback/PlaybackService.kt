@@ -7180,8 +7180,29 @@ class PlaybackService : MediaLibraryService() {
         // [TrackLog.about]. Without it the module walk and the client walk both
         // log from a scope that knows nothing, which is most of what a resolve
         // has to say about itself.
+        val liveOutcome = CompletableDeferred<SourceResolver.LiveLookupResult>()
         val lookup = scope.async(Dispatchers.IO + TrackLog.about(videoId)) {
-            withTimeoutOrNull(SUBSTITUTE_TIMEOUT_MS) { SourceResolver.substituteForYouTube(target) }
+            try {
+                val outcome = withTimeoutOrNull(SUBSTITUTE_TIMEOUT_MS) {
+                    SourceResolver.substituteForYouTubeWithOutcome(target)
+                } ?: SourceResolver.LiveLookupResult(
+                    stream = null,
+                    timedOut = true,
+                    targetDurationSec = target.durationSec,
+                )
+                liveOutcome.complete(outcome)
+                outcome.stream
+            } finally {
+                if (!liveOutcome.isCompleted) {
+                    liveOutcome.complete(
+                        SourceResolver.LiveLookupResult(
+                            stream = null,
+                            timedOut = true,
+                            targetDurationSec = target.durationSec,
+                        ),
+                    )
+                }
+            }
         }
         // Started now rather than after the modules have had their say, and
         // wrapped rather than thrown from: it is awaited only on the paths
@@ -7320,6 +7341,7 @@ class PlaybackService : MediaLibraryService() {
             target = target,
             inFlight = lookup.takeIf { lookup.isActive },
             playing = NerdStats.pickedBitrateKbps(videoId)?.let { StreamFormat(kbps = it) },
+            liveOutcome = liveOutcome,
         )
         if (!pending) NerdStats.onLosslessRaceEnd(videoId)
         return Resolved.YouTube(url)
