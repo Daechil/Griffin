@@ -39,6 +39,8 @@ data class LosslessTrack(
     val durationSec: Int?,
     val coverUrl: String?,
     val explicit: Boolean,
+    val maxBitDepth: Int? = null,
+    val maxSampleRateHz: Int? = null,
 )
 
 /** [transport] is `dash` when [url] is a manifest rather than the file itself. */
@@ -229,6 +231,11 @@ sealed class LosslessProvider(val id: String, val label: String, appVersion: Str
                 if (track["streamable"]?.jsonPrimitive?.contentOrNull == "false") return@mapNotNull null
                 val version = track.str("version")
                 val album = track["album"] as? JsonObject
+                val maxBitDepth = track["maximum_bit_depth"]?.jsonPrimitive?.intOrNull?.takeIf { it > 0 }
+                val rawRate = track["maximum_sampling_rate"]?.jsonPrimitive?.contentOrNull?.toDoubleOrNull()
+                val maxSampleRateHz = rawRate?.takeIf { it > 0.0 }?.let {
+                    if (it < 1000.0) kotlin.math.round(it * 1000.0).toInt() else it.toInt()
+                }
                 LosslessTrack(
                     id = track.str("id").ifBlank { return@mapNotNull null },
                     title = track.str("title") + if (version.isNotBlank()) " ($version)" else "",
@@ -238,6 +245,8 @@ sealed class LosslessProvider(val id: String, val label: String, appVersion: Str
                     durationSec = track["duration"]?.jsonPrimitive?.intOrNull,
                     coverUrl = (album?.get("image") as? JsonObject)?.str("large")?.ifBlank { null },
                     explicit = track["parental_warning"]?.jsonPrimitive?.contentOrNull == "true",
+                    maxBitDepth = maxBitDepth,
+                    maxSampleRateHz = maxSampleRateHz,
                 )
             }
         }

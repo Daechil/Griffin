@@ -119,6 +119,15 @@ interface MusicSource {
     /** What the user named it, falling back to the server's own hostname. */
     val displayName: String
 
+    /** True when every lossless stream this source can return is capped at 16-bit / 44.1 kHz. */
+    val fixedLosslessCeiling: Boolean get() = false
+
+    /**
+     * Lossless ceiling advertised in catalogue search metadata for [trackId], when known;
+     * null means unknown and callers must not skip opening the row on quality alone.
+     */
+    fun advertisedLosslessFormat(trackId: String): StreamFormat? = null
+
     /** Reachability and credentials, for the sources screen and for skipping dead sources. */
     suspend fun health(): SourceHealth
 

@@ -18,6 +18,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.onSubscription
 import kotlinx.coroutines.launch
+import java.util.Collections
 
 /**
  * The built-in Tidal or Qobuz source, ported from GripS. Silent — no search, no
@@ -33,6 +34,15 @@ class LosslessSource(
     override val configId: String get() = config.id
     override val kind: SourceKind get() = config.kind
     override val displayName: String get() = config.label.ifBlank { kind.label }
+    override val fixedLosslessCeiling: Boolean get() = kind == SourceKind.TIDAL
+
+    private val rowFormats: MutableMap<String, StreamFormat> = Collections.synchronizedMap(
+        object : LinkedHashMap<String, StreamFormat>(64, 0.75f, true) {
+            override fun removeEldestEntry(eldest: Map.Entry<String, StreamFormat>) = size > MAX_ROW_META
+        },
+    )
+
+    override fun advertisedLosslessFormat(trackId: String): StreamFormat? = rowFormats[trackId]
 
     override suspend fun health(): SourceHealth =
         if (provider.session.verified.value) SourceHealth.Ok("Verified") else SourceHealth.Rejected("Verifies when turned on")
@@ -46,6 +56,16 @@ class LosslessSource(
     ): List<Song> {
         if (!provider.session.verified.value) return emptyList()
         return provider.search(query, limit).map { track ->
+            if (track.maxBitDepth != null || track.maxSampleRateHz != null) {
+                rowFormats[track.id] = StreamFormat(
+                    codec = "flac",
+                    bitDepth = track.maxBitDepth,
+                    sampleRateHz = track.maxSampleRateHz,
+                )
+            } else {
+                rowFormats.remove(track.id)
+            }
+            val isHiRes = (track.maxBitDepth ?: 0) > 16 || (track.maxSampleRateHz ?: 0) > 44_100
             Song(
                 videoId = SourceRegistry.trackKey(config.id, track.id),
                 title = track.title,
@@ -54,6 +74,7 @@ class LosslessSource(
                 thumbnailUrl = track.coverUrl,
                 durationText = track.durationSec?.let { "${it / 60}:${(it % 60).toString().padStart(2, '0')}" },
                 sourceQuality = "LOSSLESS",
+                sourceHiRes = isHiRes,
                 isExplicit = track.explicit,
             )
         }
@@ -76,6 +97,7 @@ class LosslessSource(
 
     companion object {
         private const val TAG = "BitChord"
+        private const val MAX_ROW_META = 256
 
         fun providerFor(kind: SourceKind): LosslessProvider = when (kind) {
             SourceKind.QOBUZ -> LosslessProvider.Qobuz

@@ -1621,15 +1621,24 @@ object SourceResolver {
         target: TrackMatcher.Target,
         wantsLossless: Boolean,
         sameLengthSec: Int,
+        source: MusicSource? = null,
     ): List<ScoredMatch> {
         val eligible = TrackMatcher.eligibleRows(matches, target, sameLengthSec)
         val immersive = atmosWanted()
-        return TrackMatcher.preferredRows(eligible) {
+        return TrackMatcher.preferredRows(eligible) { song ->
             when {
-                immersive && it.sourceQuality == ModuleSource.DOLBY -> 3
-                !wantsLossless || it.sourceQuality != ModuleSource.LOSSLESS -> 0
-                it.sourceHiRes -> 2
-                else -> 1
+                immersive && song.sourceQuality == ModuleSource.DOLBY -> Int.MAX_VALUE
+                !wantsLossless || song.sourceQuality != ModuleSource.LOSSLESS -> 0
+                else -> {
+                    val trackId = SourceRegistry.parseTrackKey(song.videoId)?.second ?: song.videoId
+                    val advertised = source?.advertisedLosslessFormat(trackId)
+                    when {
+                        advertised != null && (advertised.bitDepth != null || advertised.sampleRateHz != null) ->
+                            (advertised.bitDepth ?: 0) * 1_000_000 + (advertised.sampleRateHz ?: 0)
+                        song.sourceHiRes -> 2
+                        else -> 1
+                    }
+                }
             }
         }
     }
@@ -1660,11 +1669,13 @@ object SourceResolver {
         checkFileLength: Boolean = false,
     ): MatchedStream? {
         val wantsLossless = request is StreamRequest.Lossless
-        val ordered = preferredScored(matches, target, wantsLossless, sameLengthSec)
+        val ordered = preferredScored(matches, target, wantsLossless, sameLengthSec, source)
         val top = ordered.minWithOrNull(TrackMatcher.confidence) ?: return null
         var settleFor: MatchedStream? = null
         var best: MatchedStream? = null
-        for (row in ordered.take(STREAM_ATTEMPTS)) {
+        val attempts = ordered.take(STREAM_ATTEMPTS)
+        for (index in attempts.indices) {
+            val row = attempts[index]
             val match = row.song
             // Lower-confidence rows are fallbacks only when the stronger recording failed to open.
             if (best != null || settleFor != null) {
@@ -1695,6 +1706,12 @@ object SourceResolver {
                 val result = MatchedStream(row, stream)
                 if (!compareRows) return result
                 if (isBetter(stream.format, best?.stream?.format)) best = result
+                val currentBest = best?.stream?.format
+                if (wantsLossless && currentBest != null &&
+                    canStopComparingRows(source, top, currentBest, attempts, index + 1)
+                ) {
+                    break
+                }
                 continue
             }
             TrackLog.d(
@@ -1747,6 +1764,41 @@ object SourceResolver {
         )
         return true
     }
+
+    /**
+     * Whether a lossless peer advertising [advertised] could beat [current] under [isBetter].
+     * Unknown bit depth or sample rate on either side is treated conservatively as "could beat".
+     */
+    internal fun advertisedCouldBeat(advertised: StreamFormat?, current: StreamFormat): Boolean {
+        if (current.isDolbyAtmos) return false
+        if (current.isLossless != true) return true
+        if (current.bitDepth == null || current.sampleRateHz == null) return true
+        if (advertised == null || advertised.bitDepth == null || advertised.sampleRateHz == null) return true
+        return isBetter(advertised, current)
+    }
+
+    private fun canStopComparingRows(
+        source: MusicSource,
+        top: ScoredMatch,
+        currentBest: StreamFormat,
+        attempts: List<ScoredMatch>,
+        nextIndex: Int,
+    ): Boolean {
+        if (currentBest.isDolbyAtmos) return true
+        if (currentBest.isLossless != true) return false
+        if (source.fixedLosslessCeiling) {
+            return !isBetter(TIDAL_CEILING_FORMAT, currentBest)
+        }
+        for (i in nextIndex until attempts.size) {
+            val next = attempts[i]
+            if (!next.canCompareQualityWith(top) || next.song.sourceQuality != ModuleSource.LOSSLESS) break
+            val trackId = SourceRegistry.parseTrackKey(next.song.videoId)?.second ?: next.song.videoId
+            if (advertisedCouldBeat(source.advertisedLosslessFormat(trackId), currentBest)) return false
+        }
+        return true
+    }
+
+    internal val TIDAL_CEILING_FORMAT = StreamFormat(codec = "flac", bitDepth = 16, sampleRateHz = 44_100)
 
     /**
      * Whether [candidate] is a better rendition than [current], by codec first
