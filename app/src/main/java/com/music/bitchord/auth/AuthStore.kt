@@ -246,6 +246,7 @@ class AuthStore(context: Context) {
         // waved straight through as the account just signed out of, with no
         // opportunity to choose another. See [BrowserSession].
         BrowserSession.clearGoogleCookies()
+        com.music.bitchord.playback.SourceLinkCache.clear()
     }
 
     companion object {

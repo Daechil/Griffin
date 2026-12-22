@@ -4241,6 +4241,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     clearListenerState()
                     BrowserSession.clearGoogleCookies()
                     StreamResolver.onSessionChanged()
+                    com.music.bitchord.playback.SourceLinkCache.clear()
                 }
                 // Activate the target from its own stored state only.
                 val session = authStore.sessions.first { it.accountId == targetAccountId }
@@ -4420,6 +4421,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         // about what an anonymous walk will be told, and the clients stood down
         // for refusing the session deserve a fresh hearing without it.
         StreamResolver.onSessionChanged()
+        com.music.bitchord.playback.SourceLinkCache.clear()
         _signedIn.value = false
         _account.value = null
         Innertube.selectChannel(null, null)

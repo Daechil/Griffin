@@ -596,6 +596,7 @@ object SourceRegistry {
         }
         instances = nextInstances
         configs.value = next
+        com.music.bitchord.playback.SourceLinkCache.clear()
         // Whatever the rebuild above left behind, told so. An addon that was
         // edited or removed is holding a manifest, a set of search answers and
         // a handful of stream URLs that all describe the server it used to

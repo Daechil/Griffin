@@ -447,6 +447,7 @@ class ZarzSession(
 
     /** Drops the session by hand (the switch): no [lost] report, and no longer [expired]. */
     fun forget() {
+        com.music.bitchord.playback.SourceLinkCache.clear()
         val (cleared, gen) = synchronized(stateLock) {
             _expired.value = false
             forgetGeneration++

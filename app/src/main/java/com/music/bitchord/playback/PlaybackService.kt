@@ -162,6 +162,7 @@ import com.music.bitchord.data.settings.BitPerfectMode
 import com.music.bitchord.data.settings.permits
 import com.music.bitchord.data.settings.EqualizerMode
 import com.music.bitchord.data.settings.OutputPcmMode
+import com.music.bitchord.data.sources.LosslessSource
 import com.music.bitchord.data.sources.SourceKind
 import com.music.bitchord.data.sources.SourceResolver
 import com.music.bitchord.data.sources.SourceStream
@@ -1911,6 +1912,7 @@ class PlaybackService : MediaLibraryService() {
             ) { _, _, _, _ -> AppSettings.effectiveAudioQuality }
                 .distinctUntilChanged()
                 .collect { ceiling ->
+                    if (ceiling != previous) SourceLinkCache.clear()
                     val lost = SourceKind.entries.filter { previous.permits(it) && !ceiling.permits(it) }
                     previous = ceiling
                     if (lost.isNotEmpty()) onCeilingLowered(ceiling, lost)
@@ -1943,6 +1945,20 @@ class PlaybackService : MediaLibraryService() {
                 }
                 val directYouTube =
                     dataSpec.uri.getQueryParameter(DIRECT_YOUTUBE_PARAMETER) == "1"
+                val linkKey = dataSpec.uri.toString()
+                if (!directYouTube) {
+                    SourceLinkCache.get(linkKey)?.let { kept ->
+                        TrackLog.d(
+                            "BitChord",
+                            "reopening ${mediaIdIn(dataSpec.uri)} on the link it started on",
+                            about = mediaIdIn(dataSpec.uri),
+                        )
+                        return@Resolver dataSpec.buildUpon()
+                            .setUri(Uri.parse(kept.url))
+                            .setHttpRequestHeaders(kept.headers)
+                            .build()
+                    }
+                }
                 val sourceLabel = dataSpec.uri.getQueryParameter("n") ?: mediaIdIn(dataSpec.uri)
                 val stream = runBlockingIo(
                     context = about,
@@ -1963,6 +1979,9 @@ class PlaybackService : MediaLibraryService() {
                         "No enabled source could serve ${dataSpec.uri.getQueryParameter("n")}"
                     },
                 )
+                if (!directYouTube) {
+                    SourceLinkCache.put(linkKey, stream)
+                }
                 val configId = dataSpec.uri.getQueryParameter("s")
                 val sourceName = if (directYouTube) {
                     "YouTube"
@@ -5343,6 +5362,7 @@ class PlaybackService : MediaLibraryService() {
         ) return
         val attempts = recoveries.getOrDefault(mediaId, 0) + 1
         recoveries[mediaId] = attempts
+        val hadCachedSourceLink = uri?.let { SourceLinkCache.remove(it.toString()) } == true
         TrackLog.w(
             "BitChord",
             "playback failed for $mediaId at ${position}ms (${error.errorCodeName}), attempt $attempts",
@@ -5388,7 +5408,9 @@ class PlaybackService : MediaLibraryService() {
         if (fallbackFailedAlternativeToYouTube(item, uri, position, error)) return
         // A source-backed item that failed to play remembers its broken source so the retry
         // skips it and advances to the next configured source instead of repeating the same failure.
-        if (uri?.authority == "source" && uri.getQueryParameter(DIRECT_YOUTUBE_PARAMETER) != "1") {
+        // If the failure was on a cached link from an earlier open while the source still serves,
+        // drop the link first and let the retry mint a fresh URL before blacklisting the source.
+        if (!hadCachedSourceLink && uri?.authority == "source" && uri.getQueryParameter(DIRECT_YOUTUBE_PARAMETER) != "1") {
             failedSourceConfigId(mediaId, uri)?.let { failedId ->
                 SourceResolver.notePlaybackFailed(targetForItem(item, uri), failedId)
                 val sourceName = SourceRegistry.config(failedId)?.displayName
@@ -5534,6 +5556,13 @@ class PlaybackService : MediaLibraryService() {
         }
     }
 
+    /** Whether the source behind [uri] can still serve: switched on, and for Tidal/Qobuz still verified. */
+    private fun sourceStillServes(uri: Uri): Boolean =
+        SourceLinkCache.sourceStillServes(
+            config = uri.getQueryParameter("s")?.let(SourceRegistry::config),
+            isLosslessVerified = { kind -> LosslessSource.providerFor(kind).session.verified.value },
+        )
+
     /**
      * Replaces a failed addon/quality-upgrade rendition with YouTube
      * audio and never offers the failed source again during this playback.
@@ -5547,8 +5576,11 @@ class PlaybackService : MediaLibraryService() {
         val playbackUri = uri ?: return false
         // A track the listener picked from an addon is that addon's or nothing:
         // a YouTube Opus copy under it is a different, lesser recording they
-        // did not ask for. Let the ordinary retry/skip path deal with it.
-        if (playbackUri.authority == "source") return false
+        // did not ask for. Let the ordinary retry/skip path deal with it —
+        // while the source can still serve. Once it can't (switched off, or
+        // its Tidal/Qobuz verification ran out mid-song), retrying only fails
+        // again and skips the song; its YouTube copy keeps it playing.
+        if (playbackUri.authority == "source" && sourceStillServes(playbackUri)) return false
         val videoId = playbackUri.getQueryParameter("v")
         val substituted = videoId?.let(StreamChoice::isSubstitute) == true
         if (!PlaybackFallback.isAlternative(playbackUri.toString(), substituted)) return false
@@ -5558,14 +5590,16 @@ class PlaybackService : MediaLibraryService() {
             SourceResolver.notePlaybackFailed(target, failedConfigId)
             val failedName = SourceRegistry.config(failedConfigId)?.displayName
             NerdStats.noteSourceSkipped(item.mediaId, failedName)
-            if (SourceResolver.hasRemainingSubstitute(target)) {
-                return retryNextExternalSource(
+            if (SourceResolver.hasRemainingSubstitute(target) &&
+                retryNextExternalSource(
                     item = item,
                     playbackUri = playbackUri,
                     position = position,
                     keepComplete = isNetworkFault(error),
                     failedSourceName = failedName ?: failedConfigId,
                 )
+            ) {
+                return true
             }
         }
         return replaceWithYouTube(
@@ -7936,6 +7970,7 @@ class PlaybackService : MediaLibraryService() {
         cancelStaleUpgradeJob()
         cancelPrefetch()
         StreamChoice.forgetWhere(keep) { !permitted(it) }
+        SourceLinkCache.clear()
         QualityUpgrade.onCeilingLowered(keep, permitted)
         AudioCache.dropForeignEntries(keep, keepAnalysis = true)
         prefetchAround(exoPlayer)
@@ -9680,6 +9715,7 @@ class PlaybackService : MediaLibraryService() {
 
     override fun onDestroy() {
         runCatching { unregisterReceiver(carConnectionReceiver) }
+        SourceLinkCache.clear()
         crossfade?.cancelAutoMixVisual()
         invalidateQueueUndo()
         queueUndoRestoreBatch = null
