@@ -90,7 +90,10 @@ class PartySync(
     private val scope: CoroutineScope,
     /** Read fresh every time: the service swaps players at a crossfade. */
     private val player: () -> Player?,
-    /** A computer, a Cast receiver or a watch is the speaker, and [player] stands silent. */
+    /**
+     * A computer is the speaker, and [player] stands silent. Not said of Cast or a
+     * watch: they are given the party's next song through [player].
+     */
     private val remote: () -> Boolean = { false },
 ) {
 

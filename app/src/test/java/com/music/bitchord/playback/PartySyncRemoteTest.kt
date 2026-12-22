@@ -21,7 +21,7 @@ import org.junit.Before
 import org.junit.Test
 import java.lang.reflect.Proxy
 
-/** A phone in a party whose sound comes out of a computer, a Cast receiver or a watch. */
+/** A phone in a party whose sound comes out of a computer. */
 @OptIn(ExperimentalCoroutinesApi::class)
 class PartySyncRemoteTest {
 
@@ -212,5 +212,22 @@ class PartySyncRemoteTest {
         scope.runCurrent()
         assertFalse("setMediaItems" in phone.calls)
         assertEquals(1, phone.index)
+    }
+
+    @Test
+    fun `the party's next song still reaches Cast and the watch, and only a computer goes without`() {
+        val service = java.io.File("src/main/java/com/music/bitchord/playback/PlaybackService.kt").readText()
+        assertTrue("PartySync(scope, { player }, { pcSpeaker.active })" in service)
+
+        phoneHolds("song")
+        val pc = com.music.bitchord.connect.PcSpeaker({ phone.player }, { _, _ -> true }, {}, {})
+        val cast = Proxy.newProxyInstance(javaClass.classLoader, arrayOf(com.music.bitchord.playback.cast.RemoteSpeaker::class.java)) { _, method, _ ->
+            if (method.name == "getActive") true else null
+        } as com.music.bitchord.playback.cast.RemoteSpeaker
+        assertTrue(com.music.bitchord.playback.cast.Speakers(listOf(cast, pc)).active)
+        remote = pc.active
+        joined("next")
+        ticks { phone.playWhenReady }
+        assertEquals("next", phone.items.single().mediaId)
     }
 }
