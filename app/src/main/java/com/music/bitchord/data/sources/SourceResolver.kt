@@ -1750,7 +1750,13 @@ object SourceResolver {
             val hz = format.sampleRateHz?.takeIf { it > 0 } ?: return ordered
             bits * 1_000_000 + hz
         }
-        return peers.sortedByDescending { quality.getValue(it) } + ordered.drop(peers.size)
+        val sorted = peers.sortedByDescending { quality.getValue(it) }.toMutableList()
+        val topIndex = sorted.indexOfFirst { it === top }
+        if (topIndex >= STREAM_ATTEMPTS) {
+            sorted.removeAt(topIndex)
+            sorted.add(STREAM_ATTEMPTS - 1, top)
+        }
+        return sorted + ordered.drop(peers.size)
     }
 
     /**

@@ -384,6 +384,32 @@ class StreamBestEarlyExitTest {
     }
 
     @Test
+    fun `original first-choice 16-44_1 row is still tried when three equal-confidence hi-res peers fail to open`() = runBlocking {
+        for (waitForAll in listOf(false, true)) {
+            val qobuz = FakeLosslessSource(
+                configId = "qobuz",
+                kind = SourceKind.QOBUZ,
+                rows = listOf(peerSong("cd1"), peerSong("hi1"), peerSong("hi2"), peerSong("hi3")),
+                advertisedById = mapOf(
+                    "cd1" to cd,
+                    "hi1" to hd,
+                    "hi2" to hd,
+                    "hi3" to hd,
+                ),
+                streamFor = { id ->
+                    if (id == "cd1") SourceStream(url = "https://qobuz/cd1.flac", format = cd) else null
+                },
+            )
+
+            val winner = SourceResolver.bestAcross(listOf(qobuz), target, StreamRequest.Lossless, waitForAll = waitForAll)
+            assertEquals("waitForAll=$waitForAll", "https://qobuz/cd1.flac", winner?.second?.url)
+            assertEquals("waitForAll=$waitForAll", cd, winner?.second?.format)
+            assertEquals("waitForAll=$waitForAll", listOf("hi1", "hi2", "cd1"), qobuz.openedTrackIds)
+            assertEquals("no row may be opened twice", qobuz.openedTrackIds.distinct(), qobuz.openedTrackIds)
+        }
+    }
+
+    @Test
     fun `lower confidence hi-res row never overtakes higher confidence 16-44_1 row`() = runBlocking {
         val exactTarget = TrackMatcher.Target("Midnight City", "M83", durationSec = 243, album = "Hurry Up, We're Dreaming")
         val exactAlbum = Song(

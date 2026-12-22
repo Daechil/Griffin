@@ -75,6 +75,8 @@ class LosslessSearchCacheAndUpgradeTest {
         LosslessProvider.httpForTest = null
         LosslessProvider.Tidal.session.transportReplyForTest = null
         LosslessProvider.Qobuz.session.transportReplyForTest = null
+        LosslessProvider.Tidal.session.sleeper = { delay(it) }
+        LosslessProvider.Qobuz.session.sleeper = { delay(it) }
         LosslessProvider.Tidal.session.forget()
         LosslessProvider.Qobuz.session.forget()
         LosslessProvider.Tidal.searchCache.clock = System::currentTimeMillis
@@ -95,6 +97,8 @@ class LosslessSearchCacheAndUpgradeTest {
         LosslessProvider.httpForTest = null
         LosslessProvider.Tidal.session.transportReplyForTest = null
         LosslessProvider.Qobuz.session.transportReplyForTest = null
+        LosslessProvider.Tidal.session.sleeper = { delay(it) }
+        LosslessProvider.Qobuz.session.sleeper = { delay(it) }
         LosslessProvider.Tidal.session.forget()
         LosslessProvider.Qobuz.session.forget()
         LosslessProvider.Tidal.searchCache.clock = System::currentTimeMillis
@@ -373,6 +377,127 @@ class LosslessSearchCacheAndUpgradeTest {
 
     @Test
     fun `late 429 sets the shared cooldown without another send`() = exerciseCancellation("late429")
+
+    @Test
+    fun `last caller leaves during 503 provider retry delay`() = runBlocking {
+        verifySession(LosslessProvider.Qobuz, "zarz_session_qobuz-web")
+        val cache = LosslessSearchCache<String>(scope = this)
+        val paused = CompletableDeferred<Unit>()
+        val resume = CompletableDeferred<Unit>()
+        val calls = AtomicInteger()
+        LosslessProvider.Qobuz.session.sleeper = {
+            paused.complete(Unit)
+            resume.await()
+        }
+        LosslessProvider.Qobuz.session.transportReplyForTest = { _, _, _, _ ->
+            if (calls.incrementAndGet() == 1) {
+                ZarzSession.TestReply(503, """{"code":"PROVIDER_UNAVAILABLE","origin":"provider","retryable":true}""")
+            } else {
+                ZarzSession.TestReply(200, "{}")
+            }
+        }
+        val caller = launch {
+            cache.get("track-503", true) {
+                LosslessProvider.Qobuz.session.get("/qbz/track/search")
+                "clean"
+            }
+        }
+        withTimeout(5_000) { paused.await() }
+        caller.cancelAndJoin()
+        resume.complete(Unit)
+        coroutineContext.job.children.toList().forEach { it.join() }
+        assertEquals("no retry send after last caller leaves during 503 wait", 1, calls.get())
+        assertEquals(0, cache.size())
+    }
+
+    @Test
+    fun `last caller leaves before qobuz public fallback address`() = runBlocking {
+        for (throwIo in listOf(false, true)) {
+            LosslessProvider.Qobuz.clearSearchCache()
+            verifySession(LosslessProvider.Qobuz, "zarz_session_qobuz-web")
+            val brokerEntered = CompletableDeferred<Unit>()
+            val releaseBroker = CompletableDeferred<Unit>()
+            val brokerCalls = AtomicInteger()
+            val fallbackCalls = AtomicInteger()
+            LosslessProvider.Qobuz.session.transportReplyForTest = { _, _, _, _ ->
+                brokerCalls.incrementAndGet()
+                brokerEntered.complete(Unit)
+                releaseBroker.await()
+                if (throwIo) throw IOException("broker down")
+                ZarzSession.TestReply(500, "{}")
+            }
+            LosslessProvider.httpForTest = { _, _, _, _ ->
+                fallbackCalls.incrementAndGet()
+                200 to """{"tracks":{"items":[]}}"""
+            }
+
+            val caller = launch {
+                LosslessProvider.Qobuz.search("fallback-$throwIo", 15)
+            }
+            withTimeout(5_000) { brokerEntered.await() }
+            caller.cancelAndJoin()
+            releaseBroker.complete(Unit)
+            withTimeout(5_000) {
+                while (LosslessProvider.Qobuz.searchCache.size() > 0 && fallbackCalls.get() == 0) {
+                    delay(10)
+                }
+            }
+            assertEquals("throwIo=$throwIo", 1, brokerCalls.get())
+            assertEquals("throwIo=$throwIo must not hit qobuz fallback after all callers left", 0, fallbackCalls.get())
+            assertEquals("throwIo=$throwIo", 0, LosslessProvider.Qobuz.searchCache.size())
+        }
+    }
+
+    @Test
+    fun `late answer after disabling provider or forgetting session is not cached`() = runBlocking {
+        for (clearByForget in listOf(false, true)) {
+            LosslessProvider.Qobuz.clearSearchCache()
+            verifySession(LosslessProvider.Qobuz, "zarz_session_qobuz-web")
+            val qobuzCfg = SourceConfig(id = "qobuz-late", kind = SourceKind.QOBUZ, enabled = true)
+            SourceRegistry.configs.value = listOf(qobuzCfg, SourceConfig(id = "yt-late", kind = SourceKind.YOUTUBE, enabled = true))
+
+            val brokerEntered = CompletableDeferred<Unit>()
+            val releaseBroker = CompletableDeferred<Unit>()
+            val brokerCalls = AtomicInteger()
+            LosslessProvider.Qobuz.session.transportReplyForTest = { _, _, _, _ ->
+                val n = brokerCalls.incrementAndGet()
+                if (n == 1) {
+                    brokerEntered.complete(Unit)
+                    releaseBroker.await()
+                }
+                val id = if (n == 1) 101 else 202
+                ZarzSession.TestReply(
+                    200,
+                    """{"tracks":{"items":[{"id":$id,"title":"Late Song","performer":{"name":"Artist"},"duration":200,"streamable":true}]}}""",
+                )
+            }
+
+            val first = async { LosslessProvider.Qobuz.search("late-$clearByForget", 15) }
+            withTimeout(5_000) { brokerEntered.await() }
+            if (clearByForget) {
+                LosslessProvider.Qobuz.session.forget()
+            } else {
+                SourceRegistry.setEnabled(qobuzCfg.id, false)
+            }
+            releaseBroker.complete(Unit)
+
+            assertEquals("101", first.await().single().id)
+            assertEquals(
+                "clearByForget=$clearByForget late answer must not repopulate search cache",
+                0,
+                LosslessProvider.Qobuz.searchCache.size(),
+            )
+
+            if (clearByForget) {
+                verifySession(LosslessProvider.Qobuz, "zarz_session_qobuz-web")
+            } else {
+                SourceRegistry.setEnabled(qobuzCfg.id, true)
+            }
+            val second = LosslessProvider.Qobuz.search("late-$clearByForget", 15)
+            assertEquals("202", second.single().id)
+            assertEquals("clearByForget=$clearByForget", 2, brokerCalls.get())
+        }
+    }
 
     private fun exerciseCancellation(stage: String) = runBlocking {
         verifySession(LosslessProvider.Qobuz, "zarz_session_qobuz-web")
