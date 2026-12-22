@@ -37,4 +37,11 @@ class LossyBitDepthTest {
         assertEquals("24-bit source", SourceDescriptor("audio/flac", 96_000, 2, 24).reducedLabel)
         assertEquals("High-res source", SourceDescriptor("audio/raw", 96_000, 2, null).reducedLabel)
     }
+
+    @Test
+    fun `a manifest without codecs is FLAC when its type is`() {
+        val typed = dash(null).replace("audio/mp4", "audio/flac")
+        assertEquals(StreamFormat("flac", null, 44_100, 16), tidalFormat(typed, 44_100, 16))
+        assertEquals("aac", tidalFormat(dash("mp4a.40.2").replace("audio/mp4", "audio/flac"), 44_100, 16).codec)
+    }
 }

@@ -552,9 +552,11 @@ internal fun tidalFormat(manifest: String, sampleRateHz: Int?, bitDepth: Int?): 
     val codec = when {
         stated.any { "flac" in it } -> "flac"
         stated.any { it.startsWith("mp4a") } -> "aac"
+        stated.isEmpty() && FLAC_TYPE.containsMatchIn(manifest) -> "flac"
         else -> stated.firstOrNull()
     }
     return StreamFormat(codec, sampleRateHz = sampleRateHz, bitDepth = bitDepth.takeIf { codec == "flac" })
 }
 
+private val FLAC_TYPE = Regex("""\bmimeType\s*=\s*["']audio/(x-)?flac["']""", RegexOption.IGNORE_CASE)
 private val CODECS = Regex("""\bcodecs\s*=\s*["']([^"']+)["']""")
