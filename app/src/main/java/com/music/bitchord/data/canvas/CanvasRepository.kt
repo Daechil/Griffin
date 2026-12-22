@@ -1,5 +1,6 @@
 package com.music.bitchord.data.canvas
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.async
 import com.music.bitchord.data.DebugLog as Log
@@ -33,17 +34,43 @@ import kotlinx.coroutines.withContext
  * — network, parse, mismatch — as simply no canvas. The still art is always
  * underneath, so nothing here can break the player or the album page.
  *
- * Only hits are cached. A miss is asked again next time: it may have come
- * from a source that failed (no Spotify token yet, a dropped connection), and
- * caching that would hide a canvas that exists until the app restarts.
+ * Hits are cached in memory by LRU; clean "no canvas" misses (where every
+ * provider answered without failing) are remembered for [MISS_TTL_MS] (10
+ * minutes) so reopening a track does not re-query every provider, while
+ * transient failures are never cached.
  */
 object CanvasRepository {
 
     private const val TAG = "CanvasRepository"
     private const val CACHE_SIZE = 64
 
-    private val cache = object : LinkedHashMap<String, CanvasArtwork>(CACHE_SIZE, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CanvasArtwork>) =
+    /** How long a clean "no canvas" miss is remembered in memory. */
+    internal const val MISS_TTL_MS = 10 * 60_000L
+
+    /** Clock seam in milliseconds for deterministic JVM unit tests. */
+    internal var clock: () -> Long = { System.nanoTime() / 1_000_000L }
+
+    internal sealed interface LookupResult {
+        data class Hit(val artwork: CanvasArtwork) : LookupResult
+        data object CleanMiss : LookupResult
+        data object DirtyMiss : LookupResult
+    }
+
+    private class Entry(
+        val artwork: CanvasArtwork?,
+        val recordedAtMs: Long,
+        val withAlbum: Boolean,
+    ) {
+        fun isReusable(withAlbumNow: Boolean, nowMs: Long): Boolean {
+            if (artwork != null) return true
+            if (!withAlbum && withAlbumNow) return false
+            val ageMs = nowMs - recordedAtMs
+            return ageMs in 0 until MISS_TTL_MS
+        }
+    }
+
+    private val cache = object : LinkedHashMap<String, Entry>(CACHE_SIZE, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Entry>) =
             size > CACHE_SIZE
     }
 
@@ -79,16 +106,16 @@ object CanvasRepository {
         val spotifyDisabled = AppSettings.disableSpotifyCanvas.value
         val key = cacheKey("song|${song.videoId}", spotifyFirst, spotifyDisabled)
 
-        return resolve(key) {
+        return resolve(key, withAlbum = !album.isNullOrBlank()) {
             if (spotifyFirst) {
-                firstHit(
+                firstHitOutcome(
                     { if (AppSettings.disableSpotifyCanvas.value) null else SpotifyCanvas.search(title, artist, album) },
                     { AppleMusicCanvas.search(title, artist, album) },
                     { TidalCanvas.search(title, artist, album) },
                     { CommunityCanvas.search(title, artist, album) },
                 ) { it.matches(title, artist, album) }
             } else {
-                firstHit(
+                firstHitOutcome(
                     { AppleMusicCanvas.search(title, artist, album) },
                     { TidalCanvas.search(title, artist, album) },
                     { CommunityCanvas.search(title, artist, album) },
@@ -150,7 +177,7 @@ object CanvasRepository {
             spotifyFirst = AppSettings.effectivePrioritizeSpotifyCanvas.value,
             spotifyDisabled = AppSettings.disableSpotifyCanvas.value,
         )
-        return synchronized(cache) { cache[key] }
+        return synchronized(cache) { cache[key]?.artwork }
             ?.takeUnless { AppSettings.disableSpotifyCanvas.value && it.source == CanvasSource.SPOTIFY }
     }
 
@@ -169,16 +196,16 @@ object CanvasRepository {
 
         val spotifyFirst = AppSettings.effectivePrioritizeSpotifyCanvas.value
         val spotifyDisabled = AppSettings.disableSpotifyCanvas.value
-        return resolve(cacheKey("album|$name|$credit", spotifyFirst, spotifyDisabled)) {
+        return resolve(cacheKey("album|$name|$credit", spotifyFirst, spotifyDisabled), withAlbum = true) {
             if (spotifyFirst) {
-                firstHit(
+                firstHitOutcome(
                     { if (AppSettings.disableSpotifyCanvas.value) null else SpotifyCanvas.searchAlbum(name, credit) },
                     { AppleMusicCanvas.searchAlbum(name, credit) },
                     { TidalCanvas.searchAlbum(name, credit) },
                     { CommunityCanvas.searchAlbum(name, credit) },
                 ) { it.matches(name, credit, name) }
             } else {
-                firstHit(
+                firstHitOutcome(
                     { AppleMusicCanvas.searchAlbum(name, credit) },
                     { TidalCanvas.searchAlbum(name, credit) },
                     { CommunityCanvas.searchAlbum(name, credit) },
@@ -194,51 +221,80 @@ object CanvasRepository {
 
     internal suspend fun resolve(
         key: String,
-        lookUp: suspend () -> CanvasArtwork?,
+        withAlbum: Boolean = true,
+        lookUp: suspend () -> LookupResult,
     ): CanvasArtwork? = lock.withLock {
+        val now = clock()
         synchronized(cache) {
-            cache[key]?.let {
-                if (!(AppSettings.disableSpotifyCanvas.value && it.source == CanvasSource.SPOTIFY)) {
-                    return@withLock it
+            cache[key]?.let { entry ->
+                if (!entry.isReusable(withAlbum, now)) {
+                    if (entry.artwork == null) cache.remove(key)
+                } else {
+                    val artwork = entry.artwork
+                    if (artwork == null) return@withLock null
+                    if (!(AppSettings.disableSpotifyCanvas.value && artwork.source == CanvasSource.SPOTIFY)) {
+                        return@withLock artwork
+                    }
                 }
             }
         }
-        val found = withContext(Dispatchers.IO) { lookUp() }
-        if (AppSettings.disableSpotifyCanvas.value && found?.source == CanvasSource.SPOTIFY) return@withLock null
-        if (found != null) {
-            synchronized(cache) { cache[key] = found }
+        val outcome = withContext(Dispatchers.IO) { lookUp() }
+        when (outcome) {
+            is LookupResult.Hit -> {
+                val found = outcome.artwork
+                if (AppSettings.disableSpotifyCanvas.value && found.source == CanvasSource.SPOTIFY) {
+                    return@withLock null
+                }
+                synchronized(cache) {
+                    cache[key] = Entry(artwork = found, recordedAtMs = clock(), withAlbum = withAlbum)
+                }
+                found
+            }
+            LookupResult.CleanMiss -> {
+                synchronized(cache) {
+                    cache[key] = Entry(artwork = null, recordedAtMs = clock(), withAlbum = withAlbum)
+                }
+                null
+            }
+            LookupResult.DirtyMiss -> null
         }
-        found
     }
 
     internal fun clearCacheForTest() {
         synchronized(cache) { cache.clear() }
+        clock = { System.nanoTime() / 1_000_000L }
     }
 
     /**
      * The first source that answers with something that survives [accept].
      *
      * Sources are passed unevaluated so each is only reached — and only paid
-     * for — if the ones before it came up empty. One that throws is treated as
-     * one that found nothing: none of these hosts are ours, and a missing
-     * canvas is not worth surfacing as an error.
+     * for — if the ones before it came up empty. Any throwing source marks the
+     * miss as dirty so transient failures are never negatively cached; only an
+     * all-clean empty pass produces [LookupResult.CleanMiss].
      */
-    private suspend fun firstHit(
+    internal suspend fun firstHitOutcome(
         vararg sources: suspend () -> CanvasArtwork?,
         accept: (CanvasArtwork) -> Boolean,
-    ): CanvasArtwork? {
+    ): LookupResult {
+        var hadFailure = false
         for (source in sources) {
-            val found = runCatching { source() }
-                .onFailure { Log.d(TAG, "source failed: ${it.message}") }
-                .getOrNull()
-                ?: continue
+            val found = try {
+                source()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                hadFailure = true
+                Log.d(TAG, "source failed: ${e.message}")
+                continue
+            } ?: continue
             if (!accept(found)) {
                 Log.d(TAG, "rejected '${found.title}' by '${found.artist}'")
                 continue
             }
-            return found
+            return LookupResult.Hit(found)
         }
-        return null
+        return if (hadFailure) LookupResult.DirtyMiss else LookupResult.CleanMiss
     }
 
     /**
