@@ -59,6 +59,9 @@ internal class PcSpeaker(
     private var shuffleMismatchSince = 0L
     private var peerQueue: Queue? = null
 
+    /** Non-portable track ids in the phone's queue that came from the desktop, not the phone. */
+    private val fromPeer = HashSet<String>()
+
     /** The desktop's own edit is going into the phone's queue. */
     private var adopting = false
 
@@ -129,6 +132,7 @@ internal class PcSpeaker(
         loading = false
         sentIds = emptyList()
         peerQueue = null
+        fromPeer.clear()
         followedTo = -1
         localPlayer()?.let { player ->
             val index = s?.track?.id?.let { indexOf(player, it) }
@@ -320,18 +324,28 @@ internal class PcSpeaker(
         val current = player.currentMediaItemIndex
         if (current < 0 || player.getMediaItemAt(current).mediaId != queue.tracks[queue.index].id) return
         val theirs = queue.tracks.drop(queue.index + 1).map { it.id }
+        val knownToPeer: (String) -> Boolean = { isPortable(it) || it in fromPeer }
         val ours = (current + 1 until player.mediaItemCount)
             .map { player.getMediaItemAt(it).mediaId }
-            .filter(::isPortable)
-        val overlap = minOf(theirs.size, ours.size)
-        if (theirs.take(overlap) == ours.take(overlap) && (theirs.size <= ours.size || ours.size >= ConnectProtocol.QUEUE_AHEAD)) return
+            .filter(knownToPeer)
+        if (theirs == ours) return
+        val windowEnd = (current + ConnectProtocol.QUEUE_AHEAD).coerceAtMost(player.mediaItemCount - 1)
+        if (windowEnd < player.mediaItemCount - 1 &&
+            (windowEnd + 1 until player.mediaItemCount).none { player.getMediaItemAt(it).mediaId in fromPeer }
+        ) {
+            val inWindow = (current + 1..windowEnd)
+                .map { player.getMediaItemAt(it).mediaId }
+                .filter(knownToPeer)
+            if (theirs == inWindow) return
+        }
         adoptPeerUpcoming(player, current, queue)
     }
 
     /** An edit made at the desk: its upcoming tracks become the phone's, the playing one and history kept. */
     private fun adoptPeerUpcoming(player: ExoPlayer, current: Int, queue: Queue) {
         val ours = (current + 1 until player.mediaItemCount).map(player::getMediaItemAt)
-        val items = keepUnsent(ours, queue.tracks.drop(queue.index + 1).map { it.toSong().toMediaItem() }) { it.mediaId }
+        val upcoming = queue.tracks.drop(queue.index + 1)
+        val items = keepUnsent(ours, upcoming.map { it.toSong().toMediaItem() }, fromPeer) { it.mediaId }
         // The edit is reported back here before it returns; it is the desktop's own, not one to tell it of.
         adopting = true
         try {
@@ -339,6 +353,9 @@ internal class PcSpeaker(
         } finally {
             adopting = false
         }
+        upcoming.mapNotNullTo(fromPeer) { it.id.takeUnless(::isPortable) }
+        val present = (0 until player.mediaItemCount).mapTo(HashSet()) { player.getMediaItemAt(it).mediaId }
+        fromPeer.retainAll(present)
         sentIds = window(player).let { (tracks, index) -> tracks.map { it.id } + "@$index" }
     }
 
@@ -356,6 +373,8 @@ internal class PcSpeaker(
         if (queue.tracks.isEmpty()) return
         val items = queue.tracks.map { it.toSong().toMediaItem() }
         player.setMediaItems(items, queue.index.coerceIn(items.indices), 0L)
+        fromPeer.clear()
+        queue.tracks.mapNotNullTo(fromPeer) { it.id.takeUnless(::isPortable) }
         sentIds = queue.tracks.map { it.id } + "@${queue.index}"
     }
 
@@ -455,9 +474,15 @@ internal class PcSpeaker(
 /**
  * [theirs], the desktop's order, with the rows of [ours] it was never sent since
  * it can't play them: each after the row it followed here, or, when that one is
- * gone, at the end in the order they were in.
+ * gone, at the end in the order they were in. Non-portable rows in [fromPeer]
+ * came from the desktop, so they go when [theirs] drops them.
  */
-internal fun <T> keepUnsent(ours: List<T>, theirs: List<T>, id: (T) -> String): List<T> {
+internal fun <T> keepUnsent(
+    ours: List<T>,
+    theirs: List<T>,
+    fromPeer: Set<String> = emptySet(),
+    id: (T) -> String,
+): List<T> {
     val listed = theirs.mapTo(HashSet(), id)
     // A song listed twice is two rows to follow, told apart by which copy it is.
     fun counted(copies: HashMap<String, Int>, row: T) = id(row) to copies.merge(id(row), 1, Int::plus)!!
@@ -465,7 +490,8 @@ internal fun <T> keepUnsent(ours: List<T>, theirs: List<T>, id: (T) -> String): 
     val seen = HashMap<String, Int>()
     var last: kotlin.Pair<String, Int>? = null
     for (row in ours) {
-        if (isPortable(id(row)) || id(row) in listed) last = counted(seen, row)
+        val rowId = id(row)
+        if (isPortable(rowId) || rowId in listed || rowId in fromPeer) last = counted(seen, row)
         else following.getOrPut(last) { mutableListOf() } += row
     }
     seen.clear()

@@ -221,10 +221,89 @@ class PcSpeakerTest {
     }
 
     @Test
-    fun `a song only the computer has is not kept twice`() {
+    fun `a song only the computer has is not kept twice, and the same queue again replaces nothing`() {
         handOver("ALB")
         val desk = Queue(listOf(id("A"), "addon:x:1", id("B")).map { ConnectTrack(it, it) }, 0)
-        repeat(3) { speaker.onQueue(desk) }
+        speaker.onQueue(desk)
         assertEquals(listOf(id("A"), local["L"], "addon:x:1", id("B")), phone.items.map { it.mediaId })
+        phone.calls.clear()
+        sent.clear()
+        repeat(3) { speaker.onQueue(desk) }
+        speaker.onLocalQueueChanged()
+        assertFalse("replaceMediaItems" in phone.calls)
+        assertEquals(emptyList<ConnectMessage>(), sent.filterIsInstance<Queue>())
+    }
+
+    @Test
+    fun `a non-portable song deleted at the computer goes from the phone, while the phone's own stays`() {
+        handOver("ALB")
+        speaker.onQueue(Queue(listOf(id("A"), "addon:x:1", id("B")).map { ConnectTrack(it, it) }, 0))
+        assertEquals(listOf(id("A"), local["L"], "addon:x:1", id("B")), phone.items.map { it.mediaId })
+
+        // Deleted in place.
+        desktopLists("AB")
+        phoneHas("ALB")
+        assertEquals(emptyList<ConnectMessage>(), sent.filterIsInstance<Queue>())
+
+        // Deleted at the same time another song is added.
+        speaker.onQueue(Queue(listOf(id("A"), "addon:x:1", id("B")).map { ConnectTrack(it, it) }, 0))
+        desktopLists("ABC")
+        phoneHas("ALBC")
+        assertEquals(emptyList<ConnectMessage>(), sent.filterIsInstance<Queue>())
+    }
+
+    @Test
+    fun `a non-portable song deleted from the end of the computer's queue goes too`() {
+        handOver("ALB")
+        speaker.onQueue(Queue(listOf(id("A"), id("B"), "addon:x:1").map { ConnectTrack(it, it) }, 0))
+        assertEquals(listOf(id("A"), local["L"], id("B"), "addon:x:1"), phone.items.map { it.mediaId })
+
+        desktopLists("AB")
+        phoneHas("ALB")
+        assertEquals(emptyList<ConnectMessage>(), sent.filterIsInstance<Queue>())
+    }
+
+    @Test
+    fun `a phone-only addon song stays when a computer addon song is removed`() {
+        phone.items.clear()
+        phone.items += listOf(id("A"), "addon:phone:1", id("B")).map { Song(it, it, "Artist", null).toMediaItem() }
+        speaker.start("pc")
+        report("A")
+        phone.onQueueEdited = speaker::onLocalQueueChanged
+        sent.clear()
+
+        speaker.onQueue(Queue(listOf(id("A"), "addon:pc:1", id("B")).map { ConnectTrack(it, it) }, 0))
+        assertEquals(listOf(id("A"), "addon:phone:1", "addon:pc:1", id("B")), phone.items.map { it.mediaId })
+
+        desktopLists("AB")
+        assertEquals(listOf(id("A"), "addon:phone:1", id("B")), phone.items.map { it.mediaId })
+        assertEquals(emptyList<ConnectMessage>(), sent.filterIsInstance<Queue>())
+    }
+
+    @Test
+    fun `a non-portable song taken with the computer's queue goes once the computer drops it`() {
+        handOver("AB")
+        val desk = Queue(listOf(id("X"), "addon:x:1", id("Y")).map { ConnectTrack(it, it) }, 0)
+        speaker.onQueue(desk)
+        report("X")
+        assertEquals(listOf(id("X"), "addon:x:1", id("Y")), phone.items.map { it.mediaId })
+
+        speaker.onQueue(Queue(listOf(id("X"), id("Y")).map { ConnectTrack(it, it) }, 0))
+        assertEquals(listOf(id("X"), id("Y")), phone.items.map { it.mediaId })
+    }
+
+    @Test
+    fun `a long queue echoed back within the ahead window keeps its tail untouched`() {
+        val all = List(ConnectProtocol.QUEUE_AHEAD + 20) { id("s$it") }
+        phone.items.clear()
+        phone.items += all.map { Song(it, it, "Artist", null).toMediaItem() }
+        speaker.start("pc")
+        report("s0")
+        phone.calls.clear()
+
+        val echoed = all.take(ConnectProtocol.QUEUE_AHEAD + 1).map { ConnectTrack(it, it) }
+        speaker.onQueue(Queue(echoed, 0))
+        assertFalse("replaceMediaItems" in phone.calls)
+        assertEquals(all, phone.items.map { it.mediaId })
     }
 }
