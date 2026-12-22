@@ -267,6 +267,18 @@ object LanConnect {
     internal fun phoneIsRemote(): Boolean =
         speaker?.active == true || CastController.state.value.casting || WearBridge.watchOutput.value.active
 
+    /** Those of [songs] that can be queued where the music plays: a desktop opens only YouTube's. */
+    internal fun sendable(songs: List<Song>, desktop: Boolean = _speakerPeer.value != null): List<Song> =
+        if (desktop) songs.filter { isPortable(it.videoId) } else songs
+
+    /** Says so when none of [songs] can play on the desktop that has the music, instead of queueing them. */
+    internal fun refuses(songs: List<Song>): Boolean {
+        if (sendable(songs).isNotEmpty()) return false
+        val name = _peers.value.firstOrNull { it.id == _speakerPeer.value }?.name ?: "PC"
+        toast(app.getString(R.string.connect_track_not_portable, name))
+        return true
+    }
+
     fun setPeerVolume(fraction: Float) {
         speaker?.takeIf { it.active }?.setVolume(fraction)
     }

@@ -1827,7 +1827,7 @@ private fun BitChordApp(
     }
     val addToQueue: (Song) -> Unit = { song ->
         scope.launch {
-            if (refusedByHost()) return@launch
+            if (refusedByHost() || LanConnect.refuses(listOf(song))) return@launch
             // The end of what the user queued, not the end of the queue: a song
             // asked for by name outranks whatever AutoPlay lined up behind it.
             controller?.let {
@@ -1859,7 +1859,7 @@ private fun BitChordApp(
     }
     val playNext: (Song) -> Unit = { song ->
         scope.launch {
-            if (refusedByHost()) return@launch
+            if (refusedByHost() || LanConnect.refuses(listOf(song))) return@launch
             controller?.let {
                 if (ListenTogether.state.value.inParty) {
                     val upcoming = (it.mediaItemCount - (it.currentMediaItemIndex + 1)).coerceAtLeast(0)
@@ -1964,10 +1964,11 @@ private fun BitChordApp(
      * shut, the current track carries on — so the count is said out loud, the
      * same way a batch download is.
      */
-    val queueSongs: (List<Song>, Boolean) -> Unit = { songs, next ->
-        if (songs.isNotEmpty()) {
+    val queueSongs: (List<Song>, Boolean) -> Unit = { listed, next ->
+        if (listed.isNotEmpty()) {
             scope.launch {
-                if (refusedByHost()) return@launch
+                if (refusedByHost() || LanConnect.refuses(listed)) return@launch
+                val songs = LanConnect.sendable(listed)
                 val c = controller
                 if (c == null || c.mediaItemCount == 0) {
                     // Nothing to queue behind. "Add to queue" on a silent

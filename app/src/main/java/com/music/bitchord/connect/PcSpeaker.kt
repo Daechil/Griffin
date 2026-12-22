@@ -381,7 +381,7 @@ internal class PcSpeaker(
         val ids = tracks.map { it.id } + "@$index"
         if (ids == sentIds) return
         sentIds = ids
-        send(peer, Queue(tracks, index))
+        if (!send(peer, Queue(tracks, index))) stop(resumeHere = false)
     }
 
     private fun control(control: Control) {

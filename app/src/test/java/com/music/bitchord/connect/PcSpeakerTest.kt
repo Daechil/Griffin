@@ -14,7 +14,8 @@ class PcSpeakerTest {
 
     private val phone = RecordingPlayer().apply { state = Player.STATE_READY; playWhenReady = true }
     private val sent = mutableListOf<ConnectMessage>()
-    private val speaker = PcSpeaker({ phone.player }, { _, message -> sent += message; true }, {}, {})
+    private var reachable = true
+    private val speaker = PcSpeaker({ phone.player }, { _, message -> sent += message; reachable }, {}, {})
 
     private fun id(name: String) = name.padEnd(11, '_')
 
@@ -121,5 +122,16 @@ class PcSpeakerTest {
         speaker.onState(State(active = false, playing = false))
         assertEquals(Player.STATE_IDLE, speaker.playbackState)
         assertFalse(speaker.playWhenReady)
+    }
+
+    @Test
+    fun `a queue edit that can't be sent gives the music back, as any other command does`() {
+        queue("a", "b")
+        speaker.start("pc")
+        report("a")
+        reachable = false
+        queue("a", "b", "c")
+        speaker.onLocalQueueChanged()
+        assertFalse(speaker.active)
     }
 }
