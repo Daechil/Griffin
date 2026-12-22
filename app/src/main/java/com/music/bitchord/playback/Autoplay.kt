@@ -15,6 +15,56 @@ import kotlinx.coroutines.CancellationException
 /** Most AutoPlay-suggested tracks kept queued ahead of the current one at once. */
 const val MAX_QUEUED_AUTOPLAY = 10
 
+/** How long AutoPlay stops re-asking for a seed whose radio came back empty from both sources. */
+const val EMPTY_SEED_COOLDOWN_MS = 10 * 60_000L
+
+/** Base and maximum wait between retries after a network failure. */
+private const val AUTOPLAY_FAILURE_BASE_DELAY_MS = 15_000L
+private const val AUTOPLAY_FAILURE_MAX_DELAY_MS = 300_000L
+
+/**
+ * Growing pause between AutoPlay retries after a transport/network failure:
+ * 15s, 30s, 60s, 120s, 240s, capped at 5 minutes.
+ */
+fun autoplayFailureDelayMs(consecutiveFailures: Int): Long {
+    val shift = (consecutiveFailures - 1).coerceIn(0, 5)
+    return (AUTOPLAY_FAILURE_BASE_DELAY_MS shl shift).coerceAtMost(AUTOPLAY_FAILURE_MAX_DELAY_MS)
+}
+
+/**
+ * Per-seed cooldown after an empty radio response so the AutoPlay watchdog
+ * stops hammering YouTube every 15 seconds for a track that has no suggestions.
+ * Cleared on expiry, explicit radio start, or toggling AutoPlay back on.
+ */
+class EmptySeedCooldown(private val cooldownMs: Long = EMPTY_SEED_COOLDOWN_MS) {
+    private val pausedUntil = HashMap<String, Long>()
+
+    @Synchronized
+    fun isCoolingDown(seedId: String, nowMs: Long): Boolean {
+        val until = pausedUntil[seedId] ?: return false
+        if (nowMs >= until) {
+            pausedUntil.remove(seedId)
+            return false
+        }
+        return true
+    }
+
+    @Synchronized
+    fun markEmpty(seedId: String, nowMs: Long) {
+        pausedUntil[seedId] = nowMs + cooldownMs
+    }
+
+    @Synchronized
+    fun clear(seedId: String) {
+        pausedUntil.remove(seedId)
+    }
+
+    @Synchronized
+    fun clearAll() {
+        pausedUntil.clear()
+    }
+}
+
 /**
  * Whether AutoPlay is on for the music this device is playing.
  *

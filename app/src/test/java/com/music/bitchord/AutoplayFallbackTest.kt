@@ -4,7 +4,10 @@ import androidx.media3.common.Player
 import com.music.bitchord.playback.ACTION_SET_AUTOPLAY
 import com.music.bitchord.playback.ACTION_TOGGLE_AUTOPLAY
 import com.music.bitchord.playback.AutoplayToggleDecision
+import com.music.bitchord.playback.EMPTY_SEED_COOLDOWN_MS
+import com.music.bitchord.playback.EmptySeedCooldown
 import com.music.bitchord.playback.RepeatAutoplayAction
+import com.music.bitchord.playback.autoplayFailureDelayMs
 import com.music.bitchord.playback.autoplayQueueNeedsRefresh
 import com.music.bitchord.playback.isAutoplayPausedByRepeat
 import com.music.bitchord.playback.repeatAutoplayAction
@@ -215,5 +218,43 @@ class AutoplayFallbackTest {
                 lastSeed = "music-video-id",
             ),
         )
+    }
+
+    @Test
+    fun `empty radio answer pauses that seed for 10 minutes until expiry or user reset`() {
+        val cooldown = EmptySeedCooldown()
+        val t0 = 1_000_000L
+        assertFalse(cooldown.isCoolingDown("seedA", t0))
+
+        cooldown.markEmpty("seedA", t0)
+        assertTrue(cooldown.isCoolingDown("seedA", t0 + 1_000L))
+        assertTrue(cooldown.isCoolingDown("seedA", t0 + EMPTY_SEED_COOLDOWN_MS - 1L))
+        // Another song is unaffected.
+        assertFalse(cooldown.isCoolingDown("seedB", t0 + 1_000L))
+        // Expires cleanly after 10 minutes.
+        assertFalse(cooldown.isCoolingDown("seedA", t0 + EMPTY_SEED_COOLDOWN_MS))
+
+        // Pressing Start Radio clears that seed immediately.
+        cooldown.markEmpty("seedA", t0)
+        cooldown.clear("seedA")
+        assertFalse(cooldown.isCoolingDown("seedA", t0 + 1_000L))
+
+        // Toggling AutoPlay on clears all paused seeds.
+        cooldown.markEmpty("seedA", t0)
+        cooldown.markEmpty("seedB", t0)
+        cooldown.clearAll()
+        assertFalse(cooldown.isCoolingDown("seedA", t0 + 1_000L))
+        assertFalse(cooldown.isCoolingDown("seedB", t0 + 1_000L))
+    }
+
+    @Test
+    fun `network failure retry pauses grow and stay bounded`() {
+        assertEquals(15_000L, autoplayFailureDelayMs(1))
+        assertEquals(30_000L, autoplayFailureDelayMs(2))
+        assertEquals(60_000L, autoplayFailureDelayMs(3))
+        assertEquals(120_000L, autoplayFailureDelayMs(4))
+        assertEquals(240_000L, autoplayFailureDelayMs(5))
+        assertEquals(300_000L, autoplayFailureDelayMs(6))
+        assertEquals(300_000L, autoplayFailureDelayMs(20))
     }
 }

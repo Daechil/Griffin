@@ -1227,6 +1227,8 @@ class PlaybackService : MediaLibraryService() {
     private val skipThrottle = SkipThrottle()
     private var skipSettleJob: Job? = null
     private var autoplaySeed: String? = null
+    /** Seeds whose radio came back empty from both sources, paused for 10 minutes. */
+    private val emptySeedCooldown = EmptySeedCooldown()
 
     /** Index in the live queue represented by entry zero of the persisted window. */
     private var persistedQueueStart = 0
@@ -3005,6 +3007,7 @@ class PlaybackService : MediaLibraryService() {
 
         stationActionJob?.cancel()
         stationActionJob = scope.launch {
+            emptySeedCooldown.clear(seed.videoId)
             val radioSeed = seed.copy(radioName = seed.title)
             val related = loadAutoplayTracks(
                 existing = listOf(radioSeed),
@@ -4500,6 +4503,7 @@ class PlaybackService : MediaLibraryService() {
             return
         }
         if (decision.autoplayEnabled) {
+            emptySeedCooldown.clearAll()
             if (!decision.clearRepeat || exoPlayer == null) {
                 autoplayLoadJob?.cancel()
                 autoplayLoadJob = null
@@ -4555,7 +4559,7 @@ class PlaybackService : MediaLibraryService() {
         autoplaySeed = current.videoId
         autoplayLoadJob = scope.launch {
             var remaining = needed
-            var emptyRefreshesRemaining = MAX_AUTOPLAY_EMPTY_REFRESHES
+            var consecutiveFailures = 0
             // Which song seeds the radio: this one first, then — when its radio
             // has nothing new left — the songs before it, one further back each
             // time, as the web player's watchdog does.
@@ -4570,6 +4574,18 @@ class PlaybackService : MediaLibraryService() {
                 ) {
                     return@launch
                 }
+                val nowMs = SystemClock.elapsedRealtime()
+                val curIndex = activePlayer.currentMediaItemIndex
+                var seedSong: Song? = null
+                while (curIndex - seedBack >= 0) {
+                    val candidate = if (seedBack == 0) current else activePlayer.getMediaItemAt(curIndex - seedBack).toSong()
+                    if (!emptySeedCooldown.isCoolingDown(candidate.videoId, nowMs)) {
+                        seedSong = candidate
+                        break
+                    }
+                    seedBack++
+                }
+                if (seedSong == null) return@launch
                 val queueSongs = (0 until activePlayer.mediaItemCount)
                     .map { activePlayer.getMediaItemAt(it).toSong() } +
                     activeParty.queue.items.takeIf { activeParty.inParty }.orEmpty().map { it.toSong() }
@@ -4578,13 +4594,8 @@ class PlaybackService : MediaLibraryService() {
                 } else {
                     queueSongs
                 }
-                val seedSong = if (seedBack == 0) {
-                    current
-                } else {
-                    val at = activePlayer.currentMediaItemIndex - seedBack
-                    if (at >= 0) activePlayer.getMediaItemAt(at).toSong() else current
-                }
                 val result = loadAutoplayTracks(existing, seedSong, remaining)
+                val failed = result.isFailure
                 val resolved = result.getOrElse {
                     TrackLog.w(
                         "BitChord",
@@ -4603,6 +4614,7 @@ class PlaybackService : MediaLibraryService() {
                     return@launch
                 }
                 if (resolved.isNotEmpty()) {
+                    emptySeedCooldown.clear(seedSong.videoId)
                     if (latestParty.inParty) {
                         // Do not mutate ExoPlayer directly here. The server's
                         // state broadcast reconciles every device atomically,
@@ -4639,24 +4651,24 @@ class PlaybackService : MediaLibraryService() {
                     return@launch
                 }
 
-                // Empty and failed responses used to leave [autoplaySeed]
-                // latched to this track, suppressing every later callback and
-                // leaving AutoPlay visibly on with no queue. While the current
-                // item is genuinely the end of the queue, make a delayed fresh
-                // request. Keep it bounded: a radio with no usable unique songs
-                // must not turn into a permanent background polling loop: it
-                // asks again every [AUTOPLAY_WATCHDOG_MS] only while this song
-                // plays at the end of the queue, and stops with it.
+                // Empty and failed responses are distinct: an empty answer from
+                // both YouTube Music and youtube.com pauses that seed for 10
+                // minutes instead of polling every 15s (which triggered Google's
+                // "automated queries" 403). Network failures keep retrying with
+                // growing pauses while this track sits at the end of the queue.
                 val at = latestPlayer.currentMediaItemIndex
                 if (at < 0 || at != latestPlayer.mediaItemCount - 1) return@launch
-                if (emptyRefreshesRemaining-- > 0) {
+                if (!failed) {
+                    emptySeedCooldown.markEmpty(seedSong.videoId, SystemClock.elapsedRealtime())
+                    consecutiveFailures = 0
+                    seedBack++
+                    if (at - seedBack < 0) return@launch
                     delay(AUTOPLAY_EMPTY_REFRESH_DELAY_MS)
                 } else {
-                    delay(AUTOPLAY_WATCHDOG_MS)
+                    consecutiveFailures++
+                    delay(autoplayFailureDelayMs(consecutiveFailures))
                     // Paused: wait for play rather than asking on behalf of nobody.
                     while (isActive && player?.playWhenReady == false) delay(AUTOPLAY_WATCHDOG_MS)
-                    // This song's radio came back with nothing new: seed from an earlier one.
-                    seedBack = if (at - (seedBack + 1) >= 0) seedBack + 1 else 0
                 }
                 remaining = MAX_QUEUED_AUTOPLAY
             }
@@ -10974,7 +10986,10 @@ class PlaybackService : MediaLibraryService() {
                 ACTION_PARTY_LEAVE -> leavePartyFromCar()
                 ACTION_REVERT_TO_ORIGINAL -> revertCurrentToOriginal()
                 ACTION_SWAP_TO_VERSION -> swapCurrentToVersion(args)
-                ACTION_BEGIN_RADIO_QUEUE -> beginRadioQueue()
+                ACTION_BEGIN_RADIO_QUEUE -> {
+                    emptySeedCooldown.clearAll()
+                    beginRadioQueue()
+                }
                 ACTION_COMMIT_RADIO_QUEUE -> player?.let(::saveQueueSnapshotImmediately)
                 ACTION_UPGRADE_QUALITY -> upgradeQualityNow()
                 ACTION_SWAP_VERSION -> {

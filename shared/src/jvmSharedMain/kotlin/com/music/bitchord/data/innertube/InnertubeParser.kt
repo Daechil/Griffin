@@ -1452,6 +1452,89 @@ object InnertubeParser {
         return out.values.toList()
     }
 
+    /**
+     * Tracks of a youtube.com plain `WEB` watch queue (`next` with `RDAMVM…`),
+     * used only when YouTube Music's own `next` returns no track beyond the
+     * seed.
+     *
+     * Plain `WEB` rows carry `simpleText` titles and lengths, no album or
+     * explicit metadata, and no `musicVideoType` — only what is actually there
+     * is read, with `" - Topic"` stripped from auto-generated artist channels
+     * and live or unplayable rows dropped. Explicit music-video titles are
+     * flagged as videos so existing video/music-only filters still apply; rows
+     * whose kind is unknown stay non-video (`isVideo = false`) so audio queues
+     * and lossless matching keep working without fabricating album metadata.
+     */
+    fun parseWebWatchQueue(root: JsonElement): List<Song> {
+        val container: JsonElement = root.o("contents")
+            .o("twoColumnWatchNextResults")
+            .o("playlist")
+            .o("playlist")
+            .a("contents")
+            ?: root
+        val out = LinkedHashMap<String, Song>()
+        collectRenderers(container, "playlistPanelVideoRenderer").forEach { renderer ->
+            val song = webPanelSong(renderer) ?: return@forEach
+            out.putIfAbsent(song.videoId, song)
+        }
+        return out.values.toList()
+    }
+
+    private fun webPanelSong(renderer: JsonObject): Song? {
+        if (renderer["unplayableText"] != null) return null
+        if (renderer.isLivePanelRow()) return null
+        val videoId = renderer.s("videoId") ?: return null
+        val title = renderer.o("title").runs()
+            .ifBlank { renderer.o("title").s("simpleText").orEmpty() }
+            .trim()
+        if (title.isBlank()) return null
+        val bylineRuns = renderer.o("longBylineText").a("runs")
+            ?: renderer.o("shortBylineText").a("runs")
+            ?: emptyList()
+        val rawArtist = bylineRuns.map { it.s("text").orEmpty() }
+            .takeWhile { !it.contains("•") }
+            .joinToString("")
+            .trim()
+        val artist = rawArtist.replace(TOPIC_CHANNEL_SUFFIX, "").trim()
+        val duration = renderer.o("lengthText").runs()
+            .ifBlank { renderer.o("lengthText").s("simpleText").orEmpty() }
+            .trim()
+            .takeIf { it.isNotBlank() }
+        if (duration.equals("LIVE", ignoreCase = true)) return null
+        return Song(
+            videoId = videoId,
+            title = title,
+            artist = artist,
+            thumbnailUrl = renderer.o("thumbnail").a("thumbnails").best(),
+            durationText = duration,
+            isVideo = WEB_MV_TITLE.containsMatchIn(title),
+        )
+    }
+
+    private fun JsonObject.isLivePanelRow(): Boolean {
+        val overlays = a("thumbnailOverlays").orEmpty()
+        if (overlays.any {
+                it.o("thumbnailOverlayTimeStatusRenderer").s("style").equals("LIVE", ignoreCase = true)
+            }
+        ) {
+            return true
+        }
+        val badges = a("badges").orEmpty()
+        return badges.any { badge ->
+            val meta = badge.o("metadataBadgeRenderer")
+            meta.s("style") == "BADGE_STYLE_TYPE_LIVE_NOW" ||
+                meta.s("label").equals("LIVE", ignoreCase = true) ||
+                meta.o("icon").s("iconType").equals("LIVE", ignoreCase = true)
+        }
+    }
+
+    private val TOPIC_CHANNEL_SUFFIX = Regex("""\s*-\s*Topic$""", RegexOption.IGNORE_CASE)
+    private val WEB_MV_TITLE = Regex(
+        """\b(?:official\s+(?:music\s+)?video|music\s+video|lyric(?:al)?\s+video|official\s+visualizer|official\s+mv|m/v|mv)\b""" +
+            """|[(\[（【]\s*(?:official\s+)?(?:music\s+video|lyric(?:al)?\s+video|video|mv|m/v)\s*[)\]）】]""",
+        RegexOption.IGNORE_CASE,
+    )
+
     /** One row of a watch queue as a [Song], or null for a row with no id or title. */
     private fun panelSong(renderer: JsonObject): Song? {
         val videoId = renderer.s("videoId") ?: return null

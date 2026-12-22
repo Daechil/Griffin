@@ -689,11 +689,33 @@ object YtMusicRepository {
      * seed track itself comes back first, so callers filter what they have.
      * [preferVideo] takes each song YouTube pairs with its music video as the
      * video — a station played on from a video stays videos.
+     *
+     * When YouTube Music returns nothing beyond the seed (e.g. signed-out
+     * sessions in regions without a free YTM tier), falls back once to an
+     * anonymous youtube.com `WEB` `next` request with `RDAMVM<videoId>`.
      */
     suspend fun radio(videoId: String, preferVideo: Boolean = false): Result<List<Song>> =
         call("radio:$videoId:$preferVideo") {
-            InnertubeParser.parseWatchQueue(Innertube.next(videoId), preferVideo = preferVideo)
+            radioWithWebFallback(
+                videoId = videoId,
+                preferVideo = preferVideo,
+                fetchMusic = { Innertube.next(videoId) },
+                fetchWeb = { Innertube.webNext(videoId, playlistId = "RDAMVM$videoId") },
+            )
         }
+
+    internal suspend fun radioWithWebFallback(
+        videoId: String,
+        preferVideo: Boolean,
+        fetchMusic: suspend () -> JsonObject,
+        fetchWeb: suspend () -> JsonObject,
+    ): List<Song> {
+        val primary = InnertubeParser.parseWatchQueue(fetchMusic(), preferVideo = preferVideo)
+        if (primary.any { it.videoId != videoId }) return primary
+        return runCatchingCancellable {
+            InnertubeParser.parseWebWatchQueue(fetchWeb())
+        }.getOrNull()?.takeIf { it.any { song -> song.videoId != videoId } } ?: primary
+    }
 
     /**
      * The page of the artist called exactly [name], or null when there is none.
@@ -1254,9 +1276,29 @@ object YtMusicRepository {
      * built for the listener rather than picked by them.
      */
     suspend fun watchQueue(target: WatchTarget): Result<List<Song>> = call("watch:${target.playlistId}") {
-        InnertubeParser.parseWatchQueue(
-            Innertube.nextPlaylist(target.playlistId, target.videoId, target.params),
-        ).filterNot { it.isVideo }
+        watchQueueWithWebFallback(
+            target = target,
+            fetchMusic = { Innertube.nextPlaylist(target.playlistId, target.videoId, target.params) },
+            fetchWeb = { seedId -> Innertube.webNext(seedId, playlistId = target.playlistId) },
+        )
+    }
+
+    internal suspend fun watchQueueWithWebFallback(
+        target: WatchTarget,
+        fetchMusic: suspend () -> JsonObject,
+        fetchWeb: suspend (seedId: String) -> JsonObject,
+    ): List<Song> {
+        val primary = InnertubeParser.parseWatchQueue(fetchMusic())
+        val seedId = target.videoId
+            ?: target.playlistId.removePrefix("RDAMVM").takeIf { target.playlistId.startsWith("RDAMVM") && it.isNotBlank() }
+        val resolved = if (target.playlistId.startsWith("RDAMVM") && seedId != null && primary.none { it.videoId != seedId }) {
+            runCatchingCancellable {
+                InnertubeParser.parseWebWatchQueue(fetchWeb(seedId))
+            }.getOrNull()?.takeIf { it.any { song -> song.videoId != seedId } } ?: primary
+        } else {
+            primary
+        }
+        return resolved.filterNot { it.isVideo }
     }
 
     /**

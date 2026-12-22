@@ -681,19 +681,17 @@ object Innertube {
      * youtube.com's own `next` answer for [videoId], asked as the plain WEB
      * client rather than YouTube Music.
      *
-     * Only for what YouTube Music's answer leaves out: the "Most replayed"
-     * heat markers the Replay year story uses to start each song on its best
-     * part. Same video, same timeline, but only youtube.com's watch page
-     * carries the curve.
+     * Used for the "Most replayed" heat markers on youtube.com's watch page,
+     * and — when [playlistId] is set (e.g. `RDAMVM<id>`) — as an anonymous
+     * single-shot fallback when YouTube Music returns no radio tracks beyond
+     * the seed.
      *
-     * Anonymous on purpose. No cookie, no visitor id, no account: which part
-     * of a song the world replays is not something the listener's account has
-     * any say in, and asking under it would put a watch-page visit on their
-     * history for every song in the story. One retry rather than the usual
-     * two, because a miss here only costs a clip starting at a guessed point,
-     * and the answer is around half a megabyte.
+     * Anonymous on purpose. No cookie, no visitor id, no account: neither heat
+     * markers nor a fallback mix should touch the listener's account history.
+     * One retry rather than the usual two, because the answer is around half a
+     * megabyte.
      */
-    suspend fun webNext(videoId: String): JsonObject = withRetry(attempts = 2) {
+    suspend fun webNext(videoId: String, playlistId: String? = null): JsonObject = withRetry(attempts = 2) {
         client.post("$YOUTUBE_ORIGIN/youtubei/v1/next") {
             contentType(ContentType.Application.Json)
             parameter("prettyPrint", "false")
@@ -714,6 +712,7 @@ object Innertube {
                         }
                     }
                     put("videoId", videoId)
+                    playlistId?.let { put("playlistId", it) }
                 },
             )
         }.body<JsonObject>()
