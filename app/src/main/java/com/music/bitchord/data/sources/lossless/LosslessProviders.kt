@@ -40,8 +40,6 @@ import java.util.Base64
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicInteger
 import kotlin.coroutines.coroutineContext
 
 /** One catalogue row from a lossless provider, before it becomes a Song. */
@@ -116,12 +114,11 @@ internal class LosslessSearchCache<T>(
         val work: Deferred<Result<T>>,
         val startedAtMs: Long,
         val foreground: Boolean,
-        val waiters: AtomicInteger = AtomicInteger(1),
-        val dispatched: AtomicBoolean = AtomicBoolean(false),
+        var waiters: Int = 1,
+        var dispatched: Boolean = false,
         @Volatile var lastAccessMs: Long = startedAtMs,
     )
 
-    private val lock = Mutex()
     private val entries = ConcurrentHashMap<String, Entry<T>>()
 
     suspend fun get(
@@ -132,7 +129,7 @@ internal class LosslessSearchCache<T>(
         var retriedForeground = false
         while (true) {
             currentCoroutineContext().ensureActive()
-            val entry = lock.withLock {
+            val entry = synchronized(entries) {
                 val now = clock()
                 val live = entries[key]?.takeIf {
                     (it.work.isActive || now - it.startedAtMs < ttlMs) &&
@@ -140,16 +137,20 @@ internal class LosslessSearchCache<T>(
                 }
                 if (live != null) {
                     live.lastAccessMs = now
-                    live.waiters.incrementAndGet()
+                    live.waiters++
                     live
                 } else {
                     if (entries.size >= MAX_ENTRIES) pruneLocked(now)
-                    val waiters = AtomicInteger(1)
-                    val dispatched = AtomicBoolean(false)
+                    lateinit var created: Entry<T>
+                    // Joining, leaving and crossing the send boundary must agree on the last waiter.
+                    val priority = LosslessPriority(foreground) { dispatched ->
+                        synchronized(entries) {
+                            if (created.waiters == 0) throw CancellationException("No active callers")
+                            created.dispatched = dispatched
+                        }
+                    }
                     var succeeded = false
-                    val work = scope.async(LosslessPriority(foreground), start = CoroutineStart.LAZY) {
-                        if (waiters.get() <= 0) throw CancellationException("No active callers")
-                        if (!dispatched.compareAndSet(false, true)) throw CancellationException("Already dispatched")
+                    val work = scope.async(priority, start = CoroutineStart.LAZY) {
                         try {
                             val value = produce()
                             succeeded = true
@@ -160,38 +161,30 @@ internal class LosslessSearchCache<T>(
                             Result.failure(error)
                         }
                     }
-                    Entry(work, now, foreground, waiters, dispatched).also { created ->
-                        entries[key] = created
-                        work.invokeOnCompletion { cause ->
-                            if (cause != null || !succeeded) entries.remove(key, created)
-                        }
+                    created = Entry(work, now, foreground)
+                    entries[key] = created
+                    work.invokeOnCompletion { cause ->
+                        if (cause != null || !succeeded) entries.remove(key, created)
                     }
+                    created
                 }
             }
-            var decremented = false
-            fun releaseWaiter() {
-                if (decremented) return
-                decremented = true
-                if (entry.waiters.decrementAndGet() <= 0 && !entry.dispatched.get()) {
-                    entries.remove(key, entry)
-                    entry.work.cancel()
-                }
-            }
-
             val result = try {
-                if (!currentCoroutineContext().isActive) {
-                    releaseWaiter()
-                    currentCoroutineContext().ensureActive()
-                }
+                currentCoroutineContext().ensureActive()
                 entry.work.start()
                 entry.work.await()
             } catch (cancelled: CancellationException) {
-                releaseWaiter()
                 if (!currentCoroutineContext().isActive) throw cancelled
                 entries.remove(key, entry)
                 continue
             } finally {
-                releaseWaiter()
+                val cancel = synchronized(entries) {
+                    entry.waiters--
+                    val abandoned = entry.waiters == 0 && !entry.dispatched && !entry.work.isCompleted
+                    if (abandoned) entries.remove(key, entry)
+                    abandoned
+                }
+                if (cancel) entry.work.cancel()
             }
 
             if (result.isSuccess) return result.getOrThrow()
@@ -526,6 +519,7 @@ sealed class LosslessProvider(val id: String, val label: String, appVersion: Str
                 put("User-Agent", userAgent)
                 putAll(headers)
             }
+            if (method == "GET") coroutineContext[LosslessPriority]?.searchDispatch?.invoke(true)
             httpForTest?.let { override ->
                 val (code, text) = override(url, method, allHeaders, body)
                 val parsed = if (code in 200..299) runCatching { json.parseToJsonElement(text) }.getOrNull() else null

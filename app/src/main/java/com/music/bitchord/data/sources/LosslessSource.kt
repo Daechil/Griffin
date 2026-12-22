@@ -65,7 +65,6 @@ class LosslessSource(
             } else {
                 rowFormats.remove(track.id)
             }
-            val isHiRes = (track.maxBitDepth ?: 0) > 16 || (track.maxSampleRateHz ?: 0) > 44_100
             Song(
                 videoId = SourceRegistry.trackKey(config.id, track.id),
                 title = track.title,
@@ -74,7 +73,6 @@ class LosslessSource(
                 thumbnailUrl = track.coverUrl,
                 durationText = track.durationSec?.let { "${it / 60}:${(it % 60).toString().padStart(2, '0')}" },
                 sourceQuality = "LOSSLESS",
-                sourceHiRes = isHiRes,
                 isExplicit = track.explicit,
             )
         }

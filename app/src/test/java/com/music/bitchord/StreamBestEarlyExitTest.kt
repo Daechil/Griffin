@@ -68,7 +68,7 @@ class StreamBestEarlyExitTest {
         override val configId: String,
         override val kind: SourceKind,
         override val fixedLosslessCeiling: Boolean = kind == SourceKind.TIDAL,
-        private val rows: List<Song>,
+        val rows: List<Song>,
         private val advertisedById: Map<String, StreamFormat> = emptyMap(),
         private val streamFor: (String) -> SourceStream?,
     ) : MusicSource {
@@ -106,7 +106,7 @@ class StreamBestEarlyExitTest {
     )
 
     @Test
-    fun `qobuz search parses maximum_bit_depth and maximum_sampling_rate and marks hi-res`() = runBlocking {
+    fun `qobuz search parses maximum_bit_depth and maximum_sampling_rate without setting a hi-res badge`() = runBlocking {
         verifySession(LosslessProvider.Qobuz, "zarz_session_qobuz-web")
         LosslessProvider.Qobuz.session.transportReplyForTest = { _, _, _, _ ->
             ZarzSession.TestReply(
@@ -159,11 +159,106 @@ class StreamBestEarlyExitTest {
         val source = LosslessSource(SourceConfig(id = "qobuz", kind = SourceKind.QOBUZ))
         val songs = source.search("Midnight City M83", 15)
         assertFalse(songs[0].sourceHiRes)
-        assertTrue(songs[1].sourceHiRes)
+        assertFalse(songs[1].sourceHiRes)
         assertFalse(songs[2].sourceHiRes)
         assertEquals(StreamFormat(codec = "flac", bitDepth = 16, sampleRateHz = 44_100), source.advertisedLosslessFormat("101"))
         assertEquals(StreamFormat(codec = "flac", bitDepth = 24, sampleRateHz = 96_000), source.advertisedLosslessFormat("102"))
         assertNull(source.advertisedLosslessFormat("103"))
+    }
+
+    private val movie = target.copy(title = "Song (From \"Movie\")")
+    private val cd = StreamFormat(codec = "flac", bitDepth = 16, sampleRateHz = 44_100)
+    private val hd = StreamFormat(codec = "flac", bitDepth = 24, sampleRateHz = 96_000)
+    private fun row(id: String, album: String = "Alpha", title: String = movie.title) =
+        peerSong(id).copy(title = title, albumName = album)
+
+    private fun catalogue(kind: SourceKind, vararg items: Pair<Song, StreamFormat>): FakeLosslessSource {
+        val labels = items.associate { (song, format) -> song.videoId to format }
+        return FakeLosslessSource(kind.name, kind, rows = items.map { it.first }, advertisedById = labels) {
+            SourceStream(url = it, format = labels.getValue(it))
+        }
+    }
+
+    @Test
+    fun `skipping the first peer cannot promote a different album`() = runBlocking {
+        val tidal = catalogue(SourceKind.TIDAL, row("t", title = "Song") to cd)
+        val qobuz = catalogue(SourceKind.QOBUZ, row("q") to cd, row("other", "Beta") to cd)
+        val result = SourceResolver.bestAcross(listOf(tidal, qobuz), movie, StreamRequest.Lossless, waitForAll = true)
+        assertEquals("t", result?.second?.url)
+        assertTrue(qobuz.openedTrackIds.isEmpty())
+    }
+
+    @Test
+    fun `stronger album must finish comparing its peers before final confidence ranking`() = runBlocking {
+        val tidal = catalogue(SourceKind.TIDAL, row("t", "Beta", "Song") to cd)
+        val qobuz = catalogue(SourceKind.QOBUZ, row("title") to cd, row("peer", title = "Song") to hd)
+        val result = SourceResolver.bestAcross(listOf(tidal, qobuz), movie, StreamRequest.Lossless, waitForAll = true)
+        assertEquals(listOf("title", "peer"), qobuz.openedTrackIds)
+        assertEquals("t", result?.second?.url)
+    }
+
+    @Test
+    fun `live selection preserves title context bonus ahead of advertised quality`() = runBlocking {
+        val qobuz = catalogue(SourceKind.QOBUZ, row("top") to cd, row("peer", title = "Song") to hd)
+        assertEquals("top", SourceResolver.bestAcross(listOf(qobuz), movie, StreamRequest.Lossless)?.second?.url)
+    }
+
+    @Test
+    fun `live selection keeps original order when any quality label is incomplete`() = runBlocking {
+        for (label in listOf(null, hd.copy(bitDepth = null), hd.copy(sampleRateHz = null))) {
+            val qobuz = FakeLosslessSource(
+                "q", SourceKind.QOBUZ, rows = listOf(row("unknown"), row("cd")),
+                advertisedById = mapOf("cd" to cd) + (label?.let { mapOf("unknown" to it) } ?: emptyMap()),
+            ) { SourceStream(url = it, format = if (it == "cd") cd else hd) }
+            assertEquals("unknown", SourceResolver.bestAcross(listOf(qobuz), movie, StreamRequest.Lossless)?.second?.url)
+        }
+    }
+
+    @Test
+    fun `custom addon can anchor a different album from the first built-in answer`() = runBlocking {
+        val addon = catalogue(SourceKind.ADDON, row("a") to cd)
+        val tidal = catalogue(SourceKind.TIDAL, row("t", "Beta") to cd)
+        val qobuz = catalogue(SourceKind.QOBUZ, row("q") to hd)
+        val result = SourceResolver.bestAcross(listOf(addon, tidal, qobuz), movie, StreamRequest.Lossless, waitForAll = true)
+        assertEquals("q", result?.second?.url)
+    }
+
+    @Test
+    fun `parallel addon also disables provider early stop`() = runBlocking {
+        val addon = catalogue(SourceKind.ADDON, row("a") to cd)
+        val qobuz = catalogue(SourceKind.QOBUZ, row("q", "Beta") to hd)
+        val tidal = catalogue(SourceKind.TIDAL, row("t") to cd)
+        SourceResolver.bestAcross(listOf(addon, qobuz, tidal), movie, StreamRequest.Lossless, waitForAll = true)
+        assertEquals(listOf("t"), tidal.openedTrackIds)
+    }
+
+    @Test
+    fun `2500 seeded catalogues preserve the old recording and quality`() = runBlocking {
+        val random = kotlin.random.Random(73821)
+        fun generate(kind: SourceKind) = catalogue(kind, *Array(random.nextInt(1, 4)) { i ->
+            val song = row("$kind$i", if (random.nextBoolean()) "Alpha" else "Beta",
+                if (random.nextBoolean()) movie.title else "Song")
+            song to if (kind == SourceKind.TIDAL) cd else listOf(cd, hd.copy(sampleRateHz = 44_100), hd).random(random)
+        })
+        repeat(2500) { i ->
+            val providers = listOf(generate(SourceKind.TIDAL), generate(SourceKind.QOBUZ)).shuffled(random)
+            val wait = random.nextBoolean()
+            // Old streamBest: all rows open, same duration, no badges. Compare every top peer on upgrade.
+            val answers = providers.take(if (wait) 2 else 1).map { source ->
+                val ranked = TrackMatcher.rankedForSource(source.rows, movie)
+                val peers = ranked.filter { it.canCompareQualityWith(ranked.first()) }
+                peers.take(if (wait) peers.size else 1).map {
+                    it to source.advertisedLosslessFormat(it.song.videoId)!!
+                }.reduce { best, next -> if (SourceResolver.isBetter(next.second, best.second)) next else best }
+            }
+            val anchor = answers.map { it.first }.minWith(TrackMatcher.confidence)
+            val old = answers.filter { it.first.canCompareQualityWith(anchor) }
+                .reduce { best, next -> if (SourceResolver.isBetter(next.second, best.second)) next else best }
+            val picked = SourceResolver.bestAcross(providers, movie, StreamRequest.Lossless, waitForAll = wait)!!.second
+            val actual = providers.flatMap { it.rows }.single { it.videoId == picked.url }
+            assertEquals("catalogue $i", old.first.song.albumName, actual.albumName)
+            assertFalse("catalogue $i", SourceResolver.isBetter(old.second, picked.format))
+        }
     }
 
     @Test
@@ -214,7 +309,7 @@ class StreamBestEarlyExitTest {
         val qobuz = FakeLosslessSource(
             configId = "qobuz",
             kind = SourceKind.QOBUZ,
-            rows = listOf(peerSong("q1"), peerSong("q2", hiRes = true), peerSong("q3")),
+            rows = listOf(peerSong("q1"), peerSong("q2"), peerSong("q3")),
             advertisedById = mapOf(
                 "q1" to StreamFormat(codec = "flac", bitDepth = 16, sampleRateHz = 44_100),
                 "q2" to StreamFormat(codec = "flac", bitDepth = 24, sampleRateHz = 96_000),

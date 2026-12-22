@@ -80,7 +80,10 @@ class ZarzException(
  * (`foreground = true`) or speculative background/prefetch work (`foreground = false`).
  * Non-foreground callers Fail-Fast on long broker cooldowns even near the tail end.
  */
-internal class LosslessPriority(val foreground: Boolean) : AbstractCoroutineContextElement(Key) {
+internal class LosslessPriority(
+    val foreground: Boolean,
+    val searchDispatch: ((Boolean) -> Unit)? = null,
+) : AbstractCoroutineContextElement(Key) {
     companion object Key : CoroutineContext.Key<LosslessPriority>
 }
 
@@ -169,6 +172,8 @@ class BrokerThrottle(
     ): Boolean {
         val rawDelay = retryAfterMs ?: (RATE_LIMIT_BASE_MS * (1L shl attempt.coerceIn(0, 4)))
         val clamped = recordRateLimit(rawDelay)
+        // Even a search abandoned on the wire must record the shared cooldown before leaving.
+        coroutineContext[LosslessPriority]?.searchDispatch?.invoke(false)
         val longNow = clamped > SHORT_WAIT_CEILING_SECONDS * 1_000L || isLongWindow()
         if (clamped > SHORT_WAIT_CEILING_SECONDS * 1_000L) return false
         if (!foreground && longNow) return false
@@ -683,6 +688,7 @@ class ZarzSession(
                 budget.lastSignedRecord = current
                 return parsed
             }
+            if (response.code != 429) coroutineContext[LosslessPriority]?.searchDispatch?.invoke(false)
             val error = runCatching { parse(response) }.getOrNull()
             val safeCode = sanitizeErrorCode(error?.str("code").orEmpty())
             val safeOrigin = sanitizeErrorOrigin(error?.str("origin").orEmpty())
@@ -1050,6 +1056,7 @@ class ZarzSession(
                 put("User-Agent", userAgent())
                 putAll(headers)
             }
+            if (method == "GET") coroutineContext[LosslessPriority]?.searchDispatch?.invoke(true)
             transportReplyForTest?.let { override ->
                 val reply = override(method, url, body, allHeaders)
                 return@withContext Reply(reply.code, reply.text, reply.headers)

@@ -370,53 +370,22 @@ object SourceResolver {
      * runs with sound already playing and is where a slow source's better answer
      * gets its hearing.
      */
-    /**
-     * Outcome of a live [substituteForYouTubeWithOutcome] lookup, carrying which built-in lossless
-     * providers completed a clean miss (no error, timeout, cancellation, or unverified state) so
-     * [QualityUpgrade][com.music.bitchord.playback.QualityUpgrade] can avoid repeating them.
-     */
-    data class LiveLookupResult(
-        val stream: SourceStream?,
-        val timedOut: Boolean = false,
-        val checkedLosslessIds: Set<String> = emptySet(),
-        val targetDurationSec: Int? = null,
-    )
-
-    suspend fun substituteForYouTube(target: TrackMatcher.Target): SourceStream? =
-        substituteForYouTubeWithOutcome(target).stream
-
-    internal suspend fun substituteForYouTubeWithOutcome(target: TrackMatcher.Target): LiveLookupResult {
+    suspend fun substituteForYouTube(target: TrackMatcher.Target): SourceStream? {
         // Video rows always use YouTube's own stream unless the listener
         // explicitly converts the current item in the player. A module match
         // is another recording and can be a wrong song altogether.
-        if (target.title.isBlank() || TrackMatcher.isUnnamed(target.artist) || target.isVideo) {
-            return LiveLookupResult(stream = null, targetDurationSec = target.durationSec)
-        }
+        if (target.title.isBlank() || TrackMatcher.isUnnamed(target.artist) || target.isVideo) return null
         if (skipsLongTrackSubstitution(target)) {
             TrackLog.d(TAG, "skipping lossless lookup for '${target.title}' (${target.durationSec}s > ${MAX_SUBSTITUTE_DURATION_SEC}s)")
             NerdStats.noteDurationTooLong(target.videoId, target.durationSec)
-            return LiveLookupResult(stream = null, targetDurationSec = target.durationSec)
+            return null
         }
         val active = SourceRegistry.activeForPlayback()
-        val youtube = active.firstOrNull { it.kind == SourceKind.YOUTUBE }
-            ?: return LiveLookupResult(stream = null, targetDurationSec = target.durationSec)
+        val youtube = active.firstOrNull { it.kind == SourceKind.YOUTUBE } ?: return null
         val request = requestForNow()
-        val cleanMisses = Collections.synchronizedSet(mutableSetOf<String>())
-        val found = bestAcross(
-            rankedAbove(youtube.configId, active),
-            target,
-            request,
-            requireSharedArtist = true,
-            allowClaude = false,
-            cleanMissIds = cleanMisses,
-        )
-        val checked = synchronized(cleanMisses) { cleanMisses.toSet() }
-        val (source, stream) = found ?: return LiveLookupResult(
-            stream = null,
-            timedOut = false,
-            checkedLosslessIds = checked,
-            targetDurationSec = target.durationSec,
-        )
+        val (source, stream) = bestAcross(
+            rankedAbove(youtube.configId, active), target, request, requireSharedArtist = true, allowClaude = false,
+        ) ?: return null
         // Says what was found, not what the caller will do with it. This
         // line used to read "substituted" unconditionally, including for
         // streams the caller went on to refuse — which made a log of a
@@ -427,12 +396,7 @@ object SourceResolver {
                 " at ${stream.format.summary}" + if (stream.belowRequest) " (below request)" else "",
         )
         NerdStats.clearUpgradeMiss(target.videoId)
-        return LiveLookupResult(
-            stream = stream,
-            timedOut = false,
-            checkedLosslessIds = checked,
-            targetDurationSec = target.durationSec,
-        )
+        return stream
     }
 
     /**
@@ -741,7 +705,6 @@ object SourceResolver {
         playing: StreamFormat? = null,
         servedBy: String? = null,
         byHand: Boolean = false,
-        excludeIds: Set<String> = emptySet(),
     ): SourceStream? {
         if (target.title.isBlank() || target.durationSec == null || target.isVideo ||
             TrackMatcher.isUnnamed(target.artist)
@@ -754,14 +717,7 @@ object SourceResolver {
         val request = requestForNow()
         val active = SourceRegistry.activeForPlayback()
         val youtube = active.firstOrNull { it.kind == SourceKind.YOUTUBE } ?: return null
-        val ranked = rankedAbove(youtube.configId, active).filterNot { it.configId == servedBy }
-        val eligible = ranked.filterNot { it.configId in excludeIds }
-        if (eligible.isEmpty()) {
-            if (ranked.isNotEmpty() && NerdStats.upgradeMisses.value[target.videoId] == null) {
-                NerdStats.noteNotFound(target.videoId)
-            }
-            return null
-        }
+        val eligible = rankedAbove(youtube.configId, active).filterNot { it.configId == servedBy }
         val found = bestAcross(
             eligible,
             target,
@@ -1292,7 +1248,6 @@ object SourceResolver {
         timeoutMs: Long? = null,
         /** False on a live-playback path: Claude's name answer can take a minute and a half. */
         allowClaude: Boolean = true,
-        cleanMissIds: MutableSet<String>? = null,
         accept: (MusicSource, SourceStream) -> Boolean = { _, _ -> true },
     ): Pair<MusicSource, SourceStream>? = coroutineScope {
         val failed = failedSourcesFor(target)
@@ -1363,10 +1318,12 @@ object SourceResolver {
                         return@async null
                     }
                 }
+                // A parallel catalogue can anchor the final comparison to a different recording.
+                val canGate = waitForAll && parallelSources.all { it.isKeyedAddon }
                 var currentBest: MatchedStream? = null
                 for (source in zarzSources) {
                     if (synchronized(muzoAccepted) { muzoAccepted.isNotEmpty() }) break
-                    val baseline = currentBest?.takeIf { waitForAll }
+                    val baseline = currentBest
                     if (baseline != null && !providerCanPotentiallyBeat(source, baseline, target)) {
                         continue
                     }
@@ -1381,7 +1338,6 @@ object SourceResolver {
                         lengthLater,
                         checkFileLength,
                         allowClaude,
-                        cleanMissIds,
                         baseline = baseline,
                     )?.let { candidate ->
                         refine(source, candidate.stream)?.let { candidate.copy(stream = it) }
@@ -1389,7 +1345,7 @@ object SourceResolver {
                     if (matched != null && accept(source, matched.stream)) {
                         zarzAccepted += source to matched
                         if (!waitForAll) break
-                        currentBest = pickBetterMatched(currentBest, matched)
+                        if (canGate) currentBest = pickBetterMatched(currentBest, matched)
                     }
                 }
                 null
@@ -1504,7 +1460,6 @@ object SourceResolver {
         lengthLater: (suspend () -> Int?)? = null,
         checkFileLength: Boolean = false,
         allowClaude: Boolean = true,
-        cleanMissIds: MutableSet<String>? = null,
         baseline: MatchedStream? = null,
     ): MatchedStream? {
         // ID-keyed addons (e.g. Muzo) look up directly by YouTube videoId with no text search.
@@ -1530,7 +1485,6 @@ object SourceResolver {
         }
         // Do not search or try alternate names for an unidentified external substitution.
         if (source.kind != SourceKind.YOUTUBE && TrackMatcher.isUnnamed(target.artist)) return null
-        // An unverified Tidal/Qobuz answers nothing and must not count as a clean miss.
         if (source is LosslessSource && !source.provider.session.verified.value) return null
         return coroutineScope {
             // Kept across attempts: a runtime looked up for the first one holds for the rest.
@@ -1586,7 +1540,6 @@ object SourceResolver {
                 // An unverified Tidal/Qobuz answers nothing worth asking again under other names.
                 if (source is LosslessSource && !source.provider.session.verified.value) return@coroutineScope null
                 var found: MatchedStream? = null
-                var retryFailed = false
                 otherNames(matchOn, allowClaude) { alt ->
                     if (TrackMatcher.isUnnamed(alt.artist)) return@otherNames false
                     val renamed = matchOn.copy(title = alt.title, artist = alt.artist)
@@ -1609,17 +1562,9 @@ object SourceResolver {
                             true
                         }
                         // A server in trouble is not asked under yet another name.
-                        Attempt.Failed -> {
-                            retryFailed = true
-                            true
-                        }
+                        Attempt.Failed -> true
                         Attempt.Missed -> false
                     }
-                }
-                if (found == null && !retryFailed && source.kind.isLossless &&
-                    (source !is LosslessSource || source.provider.session.verified.value)
-                ) {
-                    cleanMissIds?.add(source.configId)
                 }
                 found
             } finally {
@@ -1786,22 +1731,26 @@ object SourceResolver {
     ): List<ScoredMatch> {
         val eligible = TrackMatcher.eligibleRows(matches, target, sameLengthSec)
         val immersive = atmosWanted()
-        return TrackMatcher.preferredRows(eligible) { song ->
+        val ordered = TrackMatcher.preferredRows(eligible) { song ->
             when {
-                immersive && song.sourceQuality == ModuleSource.DOLBY -> Int.MAX_VALUE
+                immersive && song.sourceQuality == ModuleSource.DOLBY -> 3
                 !wantsLossless || song.sourceQuality != ModuleSource.LOSSLESS -> 0
-                else -> {
-                    val trackId = SourceRegistry.parseTrackKey(song.videoId)?.second ?: song.videoId
-                    val advertised = source?.advertisedLosslessFormat(trackId)
-                    when {
-                        advertised != null && (advertised.bitDepth != null || advertised.sampleRateHz != null) ->
-                            (advertised.bitDepth ?: 0) * 1_000_000 + (advertised.sampleRateHz ?: 0)
-                        song.sourceHiRes -> 2
-                        else -> 1
-                    }
-                }
+                song.sourceHiRes -> 2
+                else -> 1
             }
         }
+        if (!wantsLossless || source == null || !source.kind.isLossless) return ordered
+        val top = eligible.firstOrNull() ?: return ordered
+        val peers = ordered.takeWhile { it.canCompareQualityWith(top) && TrackMatcher.confidence.compare(it, top) == 0 }
+        if (peers.size < 2) return ordered
+        val quality = peers.associateWith { row ->
+            val id = SourceRegistry.parseTrackKey(row.song.videoId)?.second ?: row.song.videoId
+            val format = source.advertisedLosslessFormat(id) ?: return ordered
+            val bits = format.bitDepth?.takeIf { it > 0 } ?: return ordered
+            val hz = format.sampleRateHz?.takeIf { it > 0 } ?: return ordered
+            bits * 1_000_000 + hz
+        }
+        return peers.sortedByDescending { quality.getValue(it) } + ordered.drop(peers.size)
     }
 
     /**
@@ -1835,6 +1784,8 @@ object SourceResolver {
         val top = ordered.minWithOrNull(TrackMatcher.confidence) ?: return null
         var settleFor: MatchedStream? = null
         var best: MatchedStream? = null
+        var gate = baseline
+        var skipped = false
         val attempts = ordered.take(STREAM_ATTEMPTS)
         for (index in attempts.indices) {
             val row = attempts[index]
@@ -1844,7 +1795,10 @@ object SourceResolver {
                 if (!row.canCompareQualityWith(top)) break
                 if (best != null && (best.stream.format.isDolbyAtmos || match.sourceQuality != ModuleSource.LOSSLESS)) break
             }
-            if (baseline != null && wantsLossless && !rowCanBeatBaseline(source, row, baseline)) {
+            if (gate != null && wantsLossless &&
+                ((skipped && !row.canCompareQualityWith(gate.match)) || !rowCanBeatBaseline(source, row, gate))
+            ) {
+                skipped = true
                 continue
             }
             val trackId = SourceRegistry.parseTrackKey(match.videoId)?.second ?: match.videoId
@@ -1870,6 +1824,9 @@ object SourceResolver {
                 )
                 val result = MatchedStream(row, stream)
                 if (!compareRows) return result
+                // A stronger, different recording must finish its own peer comparison. Its best
+                // stream can carry a smaller title bonus and lose the final confidence tie.
+                if (gate != null && !row.canCompareQualityWith(gate.match)) gate = null
                 if (isBetter(stream.format, best?.stream?.format)) best = result
                 val currentBest = best?.stream?.format
                 if (wantsLossless && currentBest != null &&

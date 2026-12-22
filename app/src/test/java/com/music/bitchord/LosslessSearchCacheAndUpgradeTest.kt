@@ -3,7 +3,7 @@ package com.music.bitchord
 import com.music.bitchord.data.NerdStats
 import com.music.bitchord.data.settings.AppSettings
 import com.music.bitchord.data.settings.AudioQuality
-import com.music.bitchord.data.sources.LosslessSource
+import com.music.bitchord.data.lyrics.OriginalNames
 import com.music.bitchord.data.sources.SourceConfig
 import com.music.bitchord.data.sources.SourceKind
 import com.music.bitchord.data.sources.SourceRegistry
@@ -18,7 +18,7 @@ import com.music.bitchord.data.sources.lossless.VerificationRequired
 import com.music.bitchord.data.sources.lossless.ZarzException
 import com.music.bitchord.data.sources.lossless.ZarzSession
 import com.music.bitchord.playback.QualityUpgrade
-import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.job
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -30,7 +30,7 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.yield
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -52,9 +52,9 @@ import kotlin.coroutines.CoroutineContext
  *    cancelled caller sharing with a live caller, unsent request skipped when all callers leave,
  *    foreground joining a background 429 retries under foreground rules, clear on forget/off/manual upgrade,
  *    tickets and stream URLs never cached).
- *  - Repeat lookup skip in QualityUpgrade.lookAgain only for providers that finished cleanly.
+ *  - QualityUpgrade.lookAgain re-evaluates cached rows and alternative names.
  */
-class LosslessSearchCacheAndUpgradeSkipTest {
+class LosslessSearchCacheAndUpgradeTest {
 
     private val store = mutableMapOf<String, String?>()
     private val configsBefore = SourceRegistry.configs.value
@@ -363,165 +363,100 @@ class LosslessSearchCacheAndUpgradeSkipTest {
     // ---- Repeat lookup skip only for cleanly finished providers -------------
 
     @Test
-    fun `repeat lookup skips only providers that finished cleanly in the live lookup`() = runBlocking {
-        verifySession(LosslessProvider.Tidal, "zarz_session_tidal-web")
+    fun `last caller leaves during initial cooldown`() = exerciseCancellation("cooldown")
+
+    @Test
+    fun `last caller leaves during 429 retry delay`() = exerciseCancellation("retry")
+
+    @Test
+    fun `last caller leaves on the wire and a clean answer is cached`() = exerciseCancellation("sent")
+
+    @Test
+    fun `late 429 sets the shared cooldown without another send`() = exerciseCancellation("late429")
+
+    private fun exerciseCancellation(stage: String) = runBlocking {
         verifySession(LosslessProvider.Qobuz, "zarz_session_qobuz-web")
-
-        val tidalCfg = SourceConfig(id = "tidal-1", kind = SourceKind.TIDAL, enabled = true)
-        val qobuzCfg = SourceConfig(id = "qobuz-1", kind = SourceKind.QOBUZ, enabled = true)
-        val ytCfg = SourceConfig(id = "yt-1", kind = SourceKind.YOUTUBE, enabled = true)
-        SourceRegistry.setEnabled(ytCfg.id, true)
-        // Populate registry instances via add/update path by setting configs and triggering publish via setEnabled.
-        SourceRegistry.configs.value = listOf(tidalCfg, qobuzCfg, ytCfg)
-        SourceRegistry.setEnabled(tidalCfg.id, true)
-        SourceRegistry.setEnabled(qobuzCfg.id, true)
-
-        val tidalHttpCalls = AtomicInteger()
-        val qobuzBrokerCalls = AtomicInteger()
-        var failQobuzOnce = true
-
-        LosslessProvider.httpForTest = { url, _, _, _ ->
-            if ("/oauth2/token" in url) {
-                200 to """{"access_token":"tok","expires_in":3600}"""
-            } else {
-                tidalHttpCalls.incrementAndGet()
-                200 to """{"items":[]}"""
-            }
+        val throttle = ZarzSession.sharedThrottle
+        throttle.clock = { 10_000L }
+        val cache = LosslessSearchCache<String>(scope = this)
+        val paused = CompletableDeferred<Unit>()
+        val resume = CompletableDeferred<Unit>()
+        val calls = AtomicInteger()
+        throttle.sleeper = {
+            paused.complete(Unit)
+            resume.await()
+            throttle.reset()
         }
+        if (stage == "cooldown") throttle.recordRateLimit(8000)
         LosslessProvider.Qobuz.session.transportReplyForTest = { _, _, _, _ ->
-            qobuzBrokerCalls.incrementAndGet()
-            if (failQobuzOnce) {
-                failQobuzOnce = false
-                ZarzSession.TestReply(429, """{"error":"rate_limited"}""", mapOf("Retry-After" to "60"))
-            } else {
-                ZarzSession.TestReply(200, """{"tracks":{"items":[]}}""")
+            val n = calls.incrementAndGet()
+            if (stage == "sent" || stage == "late429") {
+                paused.complete(Unit)
+                resume.await()
+            }
+            if ((stage == "retry" || stage == "late429") && n == 1) ZarzSession.TestReply(429, "{}", mapOf("Retry-After" to "1"))
+            else ZarzSession.TestReply(200, "{}")
+        }
+        val caller = launch {
+            cache.get("track", true) {
+                LosslessProvider.Qobuz.session.get("/qbz/track/search")
+                "clean"
             }
         }
-
-        val target = TrackMatcher.Target("Missing Track", "Indie Artist", durationSec = 210, videoId = "vid_miss_01")
-
-        // 1. Live lookup: Tidal misses cleanly, Qobuz fails with 429 -> only Tidal is in checkedLosslessIds.
-        val liveOutcome = SourceResolver.substituteForYouTubeWithOutcome(target)
-        assertNull(liveOutcome.stream)
-        assertEquals(setOf("tidal-1"), liveOutcome.checkedLosslessIds)
-        val tidalAfterLive = tidalHttpCalls.get()
-        val qobuzAfterLive = qobuzBrokerCalls.get()
-        assertTrue(tidalAfterLive >= 1)
-        assertEquals(1, qobuzAfterLive)
-
-        // Reset throttle and clear caches so any repeat search would hit the fake network.
-        ZarzSession.sharedThrottle.reset()
-        LosslessProvider.Tidal.clearSearchCache()
-        LosslessProvider.Qobuz.clearSearchCache()
-
-        // 2. QualityUpgrade.lookAgain with that outcome: skips Tidal (0 new calls), asks Qobuz again!
-        assertTrue(
-            QualityUpgrade.settledForLess(
-                mediaId = "vid_miss_01",
-                target = target,
-                inFlight = null,
-                playing = StreamFormat(codec = "opus", kbps = 160),
-                liveOutcome = CompletableDeferred(liveOutcome),
-            ),
-        )
-        assertNull(QualityUpgrade.lookAgain("vid_miss_01", playingDurationSec = 210))
-        assertEquals("cleanly missed Tidal must be skipped in upgradeFor", tidalAfterLive, tidalHttpCalls.get())
-        assertTrue("Qobuz failed with 429 in live lookup so it must be asked again", qobuzBrokerCalls.get() > qobuzAfterLive)
-
-        // 3. Now both Tidal and Qobuz miss cleanly -> QualityUpgrade.lookAgain skips BOTH (0 new calls).
-        LosslessProvider.Tidal.clearSearchCache()
-        LosslessProvider.Qobuz.clearSearchCache()
-        val cleanBoth = SourceResolver.substituteForYouTubeWithOutcome(target)
-        assertEquals(setOf("tidal-1", "qobuz-1"), cleanBoth.checkedLosslessIds)
-
-        LosslessProvider.Tidal.clearSearchCache()
-        LosslessProvider.Qobuz.clearSearchCache()
-        val tidalBeforeSecond = tidalHttpCalls.get()
-        val qobuzBeforeSecond = qobuzBrokerCalls.get()
-
-        QualityUpgrade.forgetLastSession()
-        assertTrue(
-            QualityUpgrade.settledForLess(
-                mediaId = "vid_miss_01",
-                target = target,
-                inFlight = null,
-                playing = StreamFormat(codec = "opus", kbps = 160),
-                liveOutcome = CompletableDeferred(cleanBoth),
-            ),
-        )
-        assertNull(QualityUpgrade.lookAgain("vid_miss_01", playingDurationSec = 210))
-        assertEquals("cleanly missed Tidal skipped", tidalBeforeSecond, tidalHttpCalls.get())
-        assertEquals("cleanly missed Qobuz skipped (0 repeat broker calls)", qobuzBeforeSecond, qobuzBrokerCalls.get())
+        withTimeout(5000) { paused.await() }
+        caller.cancelAndJoin()
+        resume.complete(Unit)
+        coroutineContext.job.children.toList().forEach { it.join() }
+        assertEquals(if (stage == "cooldown") 0 else 1, calls.get())
+        if (stage == "late429") assertTrue(throttle.isRateLimited)
+        if (stage == "sent") assertEquals("clean", cache.get("track", true) { "duplicate" })
+        else assertEquals(0, cache.size())
     }
 
     @Test
-    fun `unverified provider at live lookup time is not recorded as a clean miss`() = runBlocking {
-        verifySession(LosslessProvider.Tidal, "zarz_session_tidal-web")
-        LosslessProvider.Qobuz.session.forget() // Qobuz unverified
-
-        val tidalCfg = SourceConfig(id = "tidal-u", kind = SourceKind.TIDAL, enabled = true)
-        val qobuzCfg = SourceConfig(id = "qobuz-u", kind = SourceKind.QOBUZ, enabled = true)
-        val ytCfg = SourceConfig(id = "yt-u", kind = SourceKind.YOUTUBE, enabled = true)
-        SourceRegistry.configs.value = listOf(tidalCfg, qobuzCfg, ytCfg)
-        SourceRegistry.setEnabled(tidalCfg.id, true)
-        SourceRegistry.setEnabled(qobuzCfg.id, true)
-
-        LosslessProvider.httpForTest = { url, _, _, _ ->
-            if ("/oauth2/token" in url) {
-                200 to """{"access_token":"tok","expires_in":3600}"""
-            } else {
-                200 to """{"items":[]}"""
-            }
-        }
-
-        val target = TrackMatcher.Target("Missing Track", "Indie Artist", durationSec = 210, videoId = "vid_unver")
-        val outcome = SourceResolver.substituteForYouTubeWithOutcome(target)
-        assertEquals("unverified Qobuz must NOT be in checkedLosslessIds", setOf("tidal-u"), outcome.checkedLosslessIds)
-    }
+    fun `second lookup rechecks cached alternative at five seconds after live three second miss`() =
+        exerciseUpgrade(214, false)
 
     @Test
-    fun `skipIdsAfterCleanLiveMiss enforces all four safety conditions`() {
-        val clean = SourceResolver.LiveLookupResult(
-            stream = null,
-            timedOut = false,
-            checkedLosslessIds = setOf("tidal-1", "qobuz-1"),
-            targetDurationSec = 210,
-        )
-        val englishTarget = TrackMatcher.Target("Missing", "Artist", durationSec = 210)
-        val hangulTarget = TrackMatcher.Target("밤편지", "아이유", durationSec = 210)
+    fun `second lookup retries a missing name answer`() = exerciseUpgrade(210, true)
 
-        // All 4 conditions satisfied -> skips checked providers.
-        assertEquals(
-            setOf("tidal-1", "qobuz-1"),
-            QualityUpgrade.skipIdsAfterCleanLiveMiss(clean, englishTarget, 210, byHand = false, claudeAvailable = false),
-        )
-        // 1. Timed out -> skip nothing.
-        assertEquals(
-            emptySet<String>(),
-            QualityUpgrade.skipIdsAfterCleanLiveMiss(clean.copy(timedOut = true), englishTarget, 210, byHand = false, claudeAvailable = false),
-        )
-        // 2. Duration changed or originally null -> skip nothing.
-        assertEquals(
-            emptySet<String>(),
-            QualityUpgrade.skipIdsAfterCleanLiveMiss(clean, englishTarget, 215, byHand = false, claudeAvailable = false),
-        )
-        assertEquals(
-            emptySet<String>(),
-            QualityUpgrade.skipIdsAfterCleanLiveMiss(clean.copy(targetDurationSec = null), englishTarget, 210, byHand = false, claudeAvailable = false),
-        )
-        // 3. Manual quality upgrade -> skip nothing.
-        assertEquals(
-            emptySet<String>(),
-            QualityUpgrade.skipIdsAfterCleanLiveMiss(clean, englishTarget, 210, byHand = true, claudeAvailable = false),
-        )
-        // 4. Hangul track with Claude enabled -> skip nothing; English track with Claude enabled -> still skips.
-        assertEquals(
-            emptySet<String>(),
-            QualityUpgrade.skipIdsAfterCleanLiveMiss(clean, hangulTarget, 210, byHand = false, claudeAvailable = true),
-        )
-        assertEquals(
-            setOf("tidal-1", "qobuz-1"),
-            QualityUpgrade.skipIdsAfterCleanLiveMiss(clean, englishTarget, 210, byHand = false, claudeAvailable = true),
-        )
+    private fun exerciseUpgrade(seconds: Int, missingName: Boolean) = runBlocking {
+        verifySession(LosslessProvider.Qobuz, "zarz_session_qobuz-web")
+        val q = SourceConfig(id = "q-up", kind = SourceKind.QOBUZ, enabled = true)
+        SourceRegistry.configs.value = listOf(q, SourceConfig(id = "yt-up", kind = SourceKind.YOUTUBE, enabled = true))
+        SourceRegistry.setEnabled(q.id, true)
+        val searches = mutableSetOf<String>()
+        var brokerCalls = 0
+        var attempts = 0
+        SourceResolver.otherNames = { _, _, accept ->
+            if (++attempts > 1 || !missingName) accept(OriginalNames.Name("Alternate", "Artist"))
+        }
+        LosslessProvider.Qobuz.session.transportReplyForTest = { _, url, _, _ ->
+            brokerCalls++
+            when {
+                "/tickets" in url -> ZarzSession.TestReply(200, """{"ticket_id":"test"}""")
+                "/dl/qbz" in url -> ZarzSession.TestReply(200, """{"url":"https://cdn.example/song.flac","bit_depth":24,"sampling_rate":96}""")
+                else -> {
+                    assertTrue("duplicate broker search", searches.add(url))
+                    val items = if (url.contains("Alternate", ignoreCase = true)) {
+                        """{"id":201,"title":"Alternate","performer":{"name":"Artist"},"duration":$seconds,"streamable":true}"""
+                    } else ""
+                    ZarzSession.TestReply(200, """{"tracks":{"items":[$items]}}""")
+                }
+            }
+        }
+        val slack = AppSettings.upgradeLengthSlackSeconds.value
+        try {
+            AppSettings.upgradeLengthSlackSeconds.value = 5
+            val target = TrackMatcher.Target("Local", "Artist", durationSec = 210, videoId = "upgrade")
+            assertNull(SourceResolver.substituteForYouTube(target))
+            val liveCalls = brokerCalls
+            assertTrue(QualityUpgrade.settledForLess("upgrade", target, playing = StreamFormat(codec = "opus", kbps = 160)))
+            assertEquals(seconds, QualityUpgrade.lookAgain("upgrade", 210)?.durationSec)
+            assertEquals(2, attempts)
+            assertEquals(if (missingName) 3 else 2, brokerCalls - liveCalls)
+        } finally {
+            AppSettings.upgradeLengthSlackSeconds.value = slack
+        }
     }
 }
