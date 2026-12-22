@@ -29,7 +29,7 @@ import com.music.bitchord.playback.PlaybackService
 import com.music.bitchord.playback.QueueShuffle
 import com.music.bitchord.playback.cast.CastController
 import com.music.bitchord.playback.cast.RemoteSpeaker
-import com.music.bitchord.playback.playSongs
+import com.music.bitchord.playback.playHandedOver
 import com.music.bitchord.playback.setAutoplay
 import com.music.bitchord.playback.toSong
 import com.music.bitchord.playback.toggleShuffle
@@ -240,6 +240,7 @@ object LanConnect {
     /** The output drawer's row for a desktop. Main thread. */
     fun selectPeer(id: String) {
         if (speaker?.peerId == id && speaker?.active == true) return
+        loadGeneration++
         // One speaker at a time: a receiver lets go first, and the desktop
         // picks the queue up from where the phone's player is.
         if (CastController.state.value.casting) CastController.disconnect(resumeHere = false)
@@ -667,7 +668,9 @@ object LanConnect {
             is Load -> receiveLoad(from, message)
             is Control -> receiveControl(message)
             is Release -> {
-                // The desktop took the music back from this phone.
+                // The desktop took the music back from this phone, and what it
+                // handed over before that may still be on its way to the player.
+                loadGeneration++
                 if (speaker?.peerId != from || speaker?.active != true) withController { it.pause() }
             }
             is DeviceInfo -> {
@@ -688,6 +691,10 @@ object LanConnect {
         }
     }
 
+    /** Counts the queues handed to this phone: building a long one takes a while, and only the last counts. */
+    @Volatile
+    private var loadGeneration = 0
+
     /** A desktop handing its music to this phone. */
     private fun receiveLoad(from: String, load: Load) {
         if (speaker?.active == true) speaker?.stop(resumeHere = false)
@@ -696,12 +703,19 @@ object LanConnect {
         val songs = load.tracks.map { it.toSong() }
         if (songs.isEmpty()) return
         val name = _peers.value.firstOrNull { it.id == from }?.name
+        val generation = ++loadGeneration
         withController { c ->
             scope.launch(Dispatchers.Main) {
+                // The sender's order is already the one it plays in, and [Load.shuffle]
+                // is never set by a desktop, so this phone's shuffle stays as it is.
+                val applied = c.playHandedOver(
+                    songs,
+                    load.index.coerceIn(songs.indices),
+                    load.positionMs.coerceAtLeast(0L),
+                    play = load.playing,
+                ) { generation == loadGeneration }
+                if (!applied) return@launch
                 c.repeatMode = Repeat.toPlayer(load.repeat)
-                c.playSongs(songs, load.index.coerceIn(songs.indices))
-                c.seekTo(c.currentMediaItemIndex, load.positionMs.coerceAtLeast(0L))
-                if (!load.playing) c.pause()
                 publishNow()
                 if (name != null) toast(app.getString(R.string.connect_now_playing_here, name))
             }

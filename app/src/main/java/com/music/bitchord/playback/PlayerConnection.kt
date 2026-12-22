@@ -1099,15 +1099,48 @@ fun mediaIdIn(uri: Uri): String? = if (uri.authority == "source") {
  * is where Media3 requires the call to be made.
  */
 suspend fun MediaController.playSongs(songs: List<Song>, startIndex: Int) {
+    clearBoundedContext(songs)
+    startSongs(songs, startIndex)
+}
+
+/**
+ * KO: [playSongs] for a queue another device hands over: in the order it came
+ * in, since that already is the order it plays in there, from [positionMs], and
+ * silent unless it was playing. False when [stillWanted] says something newer
+ * was handed over while this one was being built.
+ */
+suspend fun MediaController.playHandedOver(
+    songs: List<Song>,
+    startIndex: Int,
+    positionMs: Long,
+    play: Boolean,
+    stillWanted: () -> Boolean,
+): Boolean {
+    clearBoundedContext(songs)
+    return startSongs(songs, startIndex, positionMs, play, keepOrder = true, stillWanted = stillWanted)
+}
+
+private suspend fun MediaController.clearBoundedContext(songs: List<Song>) {
     if (songs.isEmpty()) return
     sendCustomCommand(
         SessionCommand(ACTION_CLEAR_BOUNDED_CONTEXT, Bundle.EMPTY),
         Bundle.EMPTY,
     ).await()
+}
+
+internal suspend fun Player.startSongs(
+    songs: List<Song>,
+    startIndex: Int,
+    startPositionMs: Long = 0L,
+    play: Boolean = true,
+    keepOrder: Boolean = false,
+    stillWanted: () -> Boolean = { true },
+): Boolean {
+    if (songs.isEmpty()) return false
     // A queue started while shuffle is on goes in shuffled rather than being
     // played out of order — see [QueueShuffle]. The track the user picked still
     // leads, so it ends up at the top instead of at [startIndex].
-    val shuffled = QueueShuffle.enabled.value
+    val shuffled = !keepOrder && QueueShuffle.enabled.value
     val items = withContext(Dispatchers.Default) {
         val songsWithIds = songs.map { song ->
             if (song.queueEntryId == null) song.copy(queueEntryId = java.util.UUID.randomUUID().toString()) else song
@@ -1131,13 +1164,16 @@ suspend fun MediaController.playSongs(songs: List<Song>, startIndex: Int) {
         val canonicalMediaItems = contextEntries.mapIndexed { idx, s ->
             QueueShuffle.withQueueMetadata(s.toMediaItem(), newCanonicalIndex = idx)
         }
-        QueueShuffle.setCanonicalContext(canonicalMediaItems)
+        if (stillWanted()) QueueShuffle.setCanonicalContext(canonicalMediaItems)
 
         mediaItems
     }
-    setMediaItems(items, queueStartIndex(startIndex, items.size, shuffled), 0L)
+    if (!stillWanted()) return false
+    if (!play) pause()
+    setMediaItems(items, queueStartIndex(startIndex, items.size, shuffled), startPositionMs)
     prepare()
-    play()
+    if (play) play()
+    return true
 }
 
 /**
