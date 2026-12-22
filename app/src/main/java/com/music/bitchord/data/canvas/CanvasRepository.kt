@@ -33,28 +33,17 @@ import kotlinx.coroutines.withContext
  * — network, parse, mismatch — as simply no canvas. The still art is always
  * underneath, so nothing here can break the player or the album page.
  *
- * Results are cached, misses included: nothing having a canvas is the common
- * case, and without negative caching every revisit would pay for three
- * lookups again to learn the same thing.
+ * Only hits are cached. A miss is asked again next time: it may have come
+ * from a source that failed (no Spotify token yet, a dropped connection), and
+ * caching that would hide a canvas that exists until the app restarts.
  */
 object CanvasRepository {
 
     private const val TAG = "CanvasRepository"
     private const val CACHE_SIZE = 64
 
-    /**
-     * A settled answer for one track or release.
-     *
-     * [withAlbum] records whether the album name was known when this was
-     * worked out. It is the one thing that can turn a miss into a hit later:
-     * the album is what makes the catalogue searches land, and on the player
-     * it resolves a beat after the track starts. A miss reached without it is
-     * therefore provisional; everything else is final.
-     */
-    private class Entry(val artwork: CanvasArtwork?, val withAlbum: Boolean)
-
-    private val cache = object : LinkedHashMap<String, Entry>(CACHE_SIZE, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Entry>) =
+    private val cache = object : LinkedHashMap<String, CanvasArtwork>(CACHE_SIZE, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CanvasArtwork>) =
             size > CACHE_SIZE
     }
 
@@ -84,14 +73,13 @@ object CanvasRepository {
         // Keyed on the track alone. The album is deliberately not part of
         // this: it arrives after the player opens, and keying on it made the
         // late arrival look like a different question and run the whole chain
-        // a second time. [reusable] decides when the earlier answer still
-        // stands instead.
+        // a second time.
         val album = song.albumName
         val spotifyFirst = AppSettings.effectivePrioritizeSpotifyCanvas.value
         val spotifyDisabled = AppSettings.disableSpotifyCanvas.value
         val key = cacheKey("song|${song.videoId}", spotifyFirst, spotifyDisabled)
 
-        return resolve(key, album != null) {
+        return resolve(key) {
             if (spotifyFirst) {
                 firstHit(
                     { if (AppSettings.disableSpotifyCanvas.value) null else SpotifyCanvas.search(title, artist, album) },
@@ -162,7 +150,7 @@ object CanvasRepository {
             spotifyFirst = AppSettings.effectivePrioritizeSpotifyCanvas.value,
             spotifyDisabled = AppSettings.disableSpotifyCanvas.value,
         )
-        return synchronized(cache) { cache[key]?.artwork }
+        return synchronized(cache) { cache[key] }
             ?.takeUnless { AppSettings.disableSpotifyCanvas.value && it.source == CanvasSource.SPOTIFY }
     }
 
@@ -181,7 +169,7 @@ object CanvasRepository {
 
         val spotifyFirst = AppSettings.effectivePrioritizeSpotifyCanvas.value
         val spotifyDisabled = AppSettings.disableSpotifyCanvas.value
-        return resolve(cacheKey("album|$name|$credit", spotifyFirst, spotifyDisabled), withAlbum = true) {
+        return resolve(cacheKey("album|$name|$credit", spotifyFirst, spotifyDisabled)) {
             if (spotifyFirst) {
                 firstHit(
                     { if (AppSettings.disableSpotifyCanvas.value) null else SpotifyCanvas.searchAlbum(name, credit) },
@@ -204,33 +192,28 @@ object CanvasRepository {
     private fun cacheKey(base: String, spotifyFirst: Boolean, spotifyDisabled: Boolean): String =
         "$base|spotifyFirst=$spotifyFirst|spotifyDisabled=$spotifyDisabled"
 
-    private suspend fun resolve(
+    internal suspend fun resolve(
         key: String,
-        withAlbum: Boolean,
         lookUp: suspend () -> CanvasArtwork?,
     ): CanvasArtwork? = lock.withLock {
         synchronized(cache) {
             cache[key]?.let {
-                if (it.reusable(withAlbum) &&
-                    !(AppSettings.disableSpotifyCanvas.value && it.artwork?.source == CanvasSource.SPOTIFY)
-                ) return@withLock it.artwork
+                if (!(AppSettings.disableSpotifyCanvas.value && it.source == CanvasSource.SPOTIFY)) {
+                    return@withLock it
+                }
             }
         }
         val found = withContext(Dispatchers.IO) { lookUp() }
         if (AppSettings.disableSpotifyCanvas.value && found?.source == CanvasSource.SPOTIFY) return@withLock null
-        synchronized(cache) { cache[key] = Entry(found, withAlbum) }
+        if (found != null) {
+            synchronized(cache) { cache[key] = found }
+        }
         found
     }
 
-    /**
-     * Whether this answer can stand in for a lookup that now knows [withAlbum].
-     *
-     * A hit is a hit — the album could only have confirmed it. A miss stands
-     * too, unless it was reached blind and there is now an album name to try,
-     * which is the one case worth spending a second round of requests on.
-     */
-    private fun Entry.reusable(withAlbum: Boolean): Boolean =
-        artwork != null || this.withAlbum || !withAlbum
+    internal fun clearCacheForTest() {
+        synchronized(cache) { cache.clear() }
+    }
 
     /**
      * The first source that answers with something that survives [accept].
