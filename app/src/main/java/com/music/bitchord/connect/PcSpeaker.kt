@@ -324,21 +324,43 @@ internal class PcSpeaker(
         val current = player.currentMediaItemIndex
         if (current < 0 || player.getMediaItemAt(current).mediaId != queue.tracks[queue.index].id) return
         val theirs = queue.tracks.drop(queue.index + 1).map { it.id }
-        val knownToPeer: (String) -> Boolean = { isPortable(it) || it in fromPeer }
         val ours = (current + 1 until player.mediaItemCount)
             .map { player.getMediaItemAt(it).mediaId }
-            .filter(knownToPeer)
-        if (theirs == ours) return
-        val windowEnd = (current + ConnectProtocol.QUEUE_AHEAD).coerceAtMost(player.mediaItemCount - 1)
-        if (windowEnd < player.mediaItemCount - 1 &&
-            (windowEnd + 1 until player.mediaItemCount).none { player.getMediaItemAt(it).mediaId in fromPeer }
-        ) {
-            val inWindow = (current + 1..windowEnd)
-                .map { player.getMediaItemAt(it).mediaId }
-                .filter(knownToPeer)
-            if (theirs == inWindow) return
+            .filter { isPortable(it) || it in fromPeer }
+        val overlap = minOf(theirs.size, ours.size)
+        if (theirs.take(overlap) == ours.take(overlap) && (theirs.size <= ours.size || ours.size >= ConnectProtocol.QUEUE_AHEAD)) {
+            if (theirs.size < ours.size && ours.drop(overlap).any { it in fromPeer }) {
+                dropPeerTail(player, current, overlap)
+            }
+            return
         }
         adoptPeerUpcoming(player, current, queue)
+    }
+
+    /** Removes [fromPeer] rows past the matched prefix of length [keep], leaving songs added here alone. */
+    private fun dropPeerTail(player: ExoPlayer, current: Int, keep: Int) {
+        var matched = 0
+        val items = buildList {
+            for (i in current + 1 until player.mediaItemCount) {
+                val item = player.getMediaItemAt(i)
+                val id = item.mediaId
+                val known = isPortable(id) || id in fromPeer
+                if (matched < keep) {
+                    add(item)
+                    if (known) matched++
+                } else if (id !in fromPeer) {
+                    add(item)
+                }
+            }
+        }
+        adopting = true
+        try {
+            player.replaceMediaItems(current + 1, player.mediaItemCount, items)
+        } finally {
+            adopting = false
+        }
+        val present = (0 until player.mediaItemCount).mapTo(HashSet()) { player.getMediaItemAt(it).mediaId }
+        fromPeer.retainAll(present)
     }
 
     /** An edit made at the desk: its upcoming tracks become the phone's, the playing one and history kept. */

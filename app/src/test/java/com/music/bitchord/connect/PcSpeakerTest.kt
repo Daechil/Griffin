@@ -306,4 +306,91 @@ class PcSpeakerTest {
         assertFalse("replaceMediaItems" in phone.calls)
         assertEquals(all, phone.items.map { it.mediaId })
     }
+
+    @Test
+    fun `a song added on the phone stays and is sent once when an older computer queue arrives before sendQueue`() {
+        handOver("AB")
+        phone.items += Song(id("C"), "C", "Artist", null).toMediaItem()
+        desktopLists("AB")
+        assertFalse("replaceMediaItems" in phone.calls)
+        phoneHas("ABC")
+
+        speaker.onLocalQueueChanged()
+        speaker.onLocalQueueChanged()
+        val queues = sent.filterIsInstance<Queue>()
+        assertEquals(1, queues.size)
+        assertEquals(listOf(id("A"), id("B"), id("C")), queues.single().tracks.map { it.id })
+    }
+
+    @Test
+    fun `a song added on the phone stays and is sent once when an older computer queue arrives after sendQueue`() {
+        handOver("AB")
+        phone.items += Song(id("C"), "C", "Artist", null).toMediaItem()
+        speaker.onLocalQueueChanged()
+        desktopLists("AB")
+        assertFalse("replaceMediaItems" in phone.calls)
+        phoneHas("ABC")
+
+        speaker.onLocalQueueChanged()
+        val queues = sent.filterIsInstance<Queue>()
+        assertEquals(1, queues.size)
+        assertEquals(listOf(id("A"), id("B"), id("C")), queues.single().tracks.map { it.id })
+    }
+
+    @Test
+    fun `AutoPlay rows added at a song change stay and are sent once when the computer publishes its queue`() {
+        handOver("AB")
+        report("B")
+        phone.calls.clear()
+        sent.clear()
+
+        // Before sendQueue: AutoPlay tops up as the computer moves to B and publishes its queue.
+        phone.items += listOf("C", "D").map { Song(id(it), it, "Artist", null).toMediaItem() }
+        speaker.onQueue(Queue(listOf("A", "B").map { ConnectTrack(id(it), it) }, 1))
+        assertFalse("replaceMediaItems" in phone.calls)
+        phoneHas("ABCD")
+        speaker.onLocalTransition(phone.items[1], Player.MEDIA_ITEM_TRANSITION_REASON_AUTO)
+        speaker.onLocalQueueChanged()
+        assertEquals(1, sent.filterIsInstance<Queue>().size)
+        assertEquals(listOf(id("A"), id("B"), id("C"), id("D")), sent.filterIsInstance<Queue>().single().tracks.map { it.id })
+
+        // After sendQueue: another AutoPlay row sent, then the computer's older queue arrives.
+        sent.clear()
+        phone.calls.clear()
+        phone.items += Song(id("E"), "E", "Artist", null).toMediaItem()
+        speaker.onLocalQueueChanged()
+        speaker.onQueue(Queue(listOf("A", "B", "C", "D").map { ConnectTrack(id(it), it) }, 1))
+        assertFalse("replaceMediaItems" in phone.calls)
+        phoneHas("ABCDE")
+        speaker.onLocalQueueChanged()
+        assertEquals(1, sent.filterIsInstance<Queue>().size)
+        assertEquals(listOf(id("A"), id("B"), id("C"), id("D"), id("E")), sent.filterIsInstance<Queue>().single().tracks.map { it.id })
+    }
+
+    @Test
+    fun `a song added on the phone after a computer's non-portable song survives when that song is dropped`() {
+        handOver("ALB")
+        speaker.onQueue(Queue(listOf(id("A"), id("B"), "addon:x:1").map { ConnectTrack(it, it) }, 0))
+        assertEquals(listOf(id("A"), local["L"], id("B"), "addon:x:1"), phone.items.map { it.mediaId })
+
+        // Before sendQueue.
+        phone.items += Song(id("C"), "C", "Artist", null).toMediaItem()
+        desktopLists("AB")
+        phoneHas("ALBC")
+        speaker.onLocalQueueChanged()
+        speaker.onLocalQueueChanged()
+        assertEquals(1, sent.filterIsInstance<Queue>().size)
+        assertEquals(listOf(id("A"), id("B"), id("C")), sent.filterIsInstance<Queue>().single().tracks.map { it.id })
+
+        // After sendQueue.
+        sent.clear()
+        speaker.onQueue(Queue(listOf(id("A"), id("B"), id("C"), "addon:x:1").map { ConnectTrack(it, it) }, 0))
+        phone.items += Song(id("D"), "D", "Artist", null).toMediaItem()
+        speaker.onLocalQueueChanged()
+        desktopLists("ABC")
+        phoneHas("ALBCD")
+        speaker.onLocalQueueChanged()
+        assertEquals(1, sent.filterIsInstance<Queue>().size)
+        assertEquals(listOf(id("A"), id("B"), id("C"), id("D")), sent.filterIsInstance<Queue>().single().tracks.map { it.id })
+    }
 }
