@@ -76,6 +76,7 @@ import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Sort
 import androidx.compose.material.icons.rounded.Upgrade
+import com.music.bitchord.connect.LanConnect
 import com.music.bitchord.data.listentogether.ServerConnectionState
 import com.music.bitchord.ui.haptics.Haptic
 import com.music.bitchord.ui.haptics.rememberHaptics
@@ -222,7 +223,6 @@ import com.music.bitchord.playback.QueueCoordinator.asQueueEntry
 import com.music.bitchord.playback.QueueShuffle
 import com.music.bitchord.ui.screens.isSpeedDialSource
 import com.music.bitchord.playback.QueueSource
-import com.music.bitchord.playback.cast.CastController
 import com.music.bitchord.data.model.QueueTier
 import com.music.bitchord.playback.autoplayEnabledFor
 import com.music.bitchord.playback.autoplaySectionStart
@@ -241,6 +241,7 @@ import com.music.bitchord.playback.loadAutoplayTracks
 import com.music.bitchord.playback.playSongs
 import com.music.bitchord.playback.BoundedQueuePlanner
 import com.music.bitchord.playback.playBoundedContext
+import com.music.bitchord.playback.PlayRequest
 import com.music.bitchord.playback.RepeatedRows
 import com.music.bitchord.playback.contextEntryKey
 import com.music.bitchord.playback.toMediaItem
@@ -1599,7 +1600,7 @@ private fun BitChordApp(
                 )
                 c.playSongs(timeline, 0)
             } else {
-                // A Cast session still owns the full queue on the phone so the
+                // A Cast session (or a watch, or a computer) still owns the full queue on the phone so the
                 // receiver can follow its existing queue semantics. The bounded
                 // service path is local-player-only; the service repeats this
                 // guard for commands that race a newly connected receiver.
@@ -1608,7 +1609,7 @@ private fun BitChordApp(
                 // page it came from: a whole library in the player is a whole
                 // library re-sent to every media controller on each queue edit.
                 val bounded = boundedContext || songs.size > BoundedQueuePlanner.MAX_PHYSICAL_CONTEXT
-                if (bounded && !CastController.state.value.casting) {
+                if (bounded && !LanConnect.phoneIsRemote()) {
                     c.playBoundedContext(songs, index, source, continuationToken)
                 } else {
                     val result = QueueCoordinator.buildContextQueue(
@@ -1695,7 +1696,7 @@ private fun BitChordApp(
     val startRadio: (Song) -> Unit = { song ->
         val originalController = controller
         if (originalController != null && !refusedByHost()) {
-            val request = ++playRequestGeneration
+            val request = PlayRequest(++playRequestGeneration)
             // Ignore AutoPlay's tail: it may legitimately grow while the
             // request is in flight and does not mean the listener chose a
             // different queue. A new album/song queue does.
@@ -1715,13 +1716,13 @@ private fun BitChordApp(
                     seedSong = seed,
                     limit = INITIAL_RADIO_TRACKS,
                 ).getOrElse {
-                    if (request == playRequestGeneration) {
+                    if (request.stillWanted(playRequestGeneration)) {
                         Toast.makeText(context, R.string.couldnt_load_tracks, Toast.LENGTH_SHORT).show()
                     }
                     return@launch
                 }
                 if (related.isEmpty()) {
-                    if (request == playRequestGeneration) {
+                    if (request.stillWanted(playRequestGeneration)) {
                         Toast.makeText(context, R.string.couldnt_load_tracks, Toast.LENGTH_SHORT).show()
                     }
                     return@launch
@@ -1731,7 +1732,7 @@ private fun BitChordApp(
                     .map { activeController.getMediaItemAt(it) }
                     .filterNot { it.fromAutoplay }
                     .map { it.mediaId }
-                if (request != playRequestGeneration || activeManualQueue != originalManualQueue) {
+                if (!request.stillWanted(playRequestGeneration) || activeManualQueue != originalManualQueue) {
                     return@launch
                 }
                 // Cancel any armed crossfade/AutoPlay work and erase the old
@@ -1787,10 +1788,10 @@ private fun BitChordApp(
                 thumbnailUrl = pick.images.firstOrNull(),
             )
         } else if (controller != null && !refusedByHost()) {
-            val request = ++playRequestGeneration
+            val request = PlayRequest(++playRequestGeneration)
             scope.launch {
                 val songs = TopPicks.queue(pick).getOrNull().orEmpty()
-                if (request != playRequestGeneration) return@launch
+                if (!request.stillWanted(playRequestGeneration)) return@launch
                 val activeController = controller ?: return@launch
                 if (songs.isEmpty()) {
                     Toast.makeText(context, R.string.couldnt_load_tracks, Toast.LENGTH_SHORT).show()
@@ -3436,7 +3437,7 @@ private fun BitChordApp(
                                             selected?.contextEntryKey()?.let(pageSongKeys::contains) == true &&
                                             // A sorted list plays as sorted, not in the page's order.
                                             inPageOrder(songs.map { it.contextEntryKey() }, pageKeys) &&
-                                            !CastController.state.value.casting
+                                            !LanConnect.phoneIsRemote()
                                     val latestPage = if (useBounded) {
                                         viewModel.takePlaybackContext(page.browseId)
                                     } else {

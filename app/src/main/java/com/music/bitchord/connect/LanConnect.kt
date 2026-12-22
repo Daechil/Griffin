@@ -243,7 +243,7 @@ object LanConnect {
     /** The output drawer's row for a desktop. Main thread. */
     fun selectPeer(id: String) {
         if (speaker?.peerId == id && speaker?.active == true) return
-        loadGeneration++
+        handOvers++
         // One speaker at a time: a receiver lets go first, and the desktop
         // picks the queue up from where the phone's player is.
         if (CastController.state.value.casting) CastController.disconnect(resumeHere = false)
@@ -262,6 +262,10 @@ object LanConnect {
     fun leavePeer(resumeHere: Boolean = true) {
         speaker?.takeIf { it.active }?.stop(resumeHere)
     }
+
+    /** Something else is the speaker, and this phone's player only keeps its queue. Main thread. */
+    internal fun phoneIsRemote(): Boolean =
+        speaker?.active == true || CastController.state.value.casting || WearBridge.watchOutput.value.active
 
     fun setPeerVolume(fraction: Float) {
         speaker?.takeIf { it.active }?.setVolume(fraction)
@@ -673,7 +677,7 @@ object LanConnect {
             is Release -> {
                 // The desktop took the music back from this phone, and what it
                 // handed over before that may still be on its way to the player.
-                loadGeneration++
+                handOvers++
                 if (speaker?.peerId != from || speaker?.active != true) withController { it.pause() }
             }
             is DeviceInfo -> {
@@ -694,9 +698,13 @@ object LanConnect {
         }
     }
 
-    /** Counts the queues handed to this phone: building a long one takes a while, and only the last counts. */
+    /**
+     * Counts the music changing hands, to a desktop or to this phone. Whatever was
+     * still being looked up or built for the player when it did is out of date.
+     */
     @Volatile
-    private var loadGeneration = 0
+    internal var handOvers = 0
+        private set
 
     /** A desktop handing its music to this phone. */
     private fun receiveLoad(from: String, load: Load) {
@@ -706,7 +714,7 @@ object LanConnect {
         val songs = load.tracks.map { it.toSong() }
         if (songs.isEmpty()) return
         val name = _peers.value.firstOrNull { it.id == from }?.name
-        val generation = ++loadGeneration
+        val generation = ++handOvers
         withController { c ->
             scope.launch(Dispatchers.Main) {
                 // The sender's order is already the one it plays in, and [Load.shuffle]
@@ -716,7 +724,7 @@ object LanConnect {
                     load.index.coerceIn(songs.indices),
                     load.positionMs.coerceAtLeast(0L),
                     play = load.playing,
-                ) { generation == loadGeneration }
+                ) { generation == handOvers }
                 if (!applied) return@launch
                 c.repeatMode = Repeat.toPlayer(load.repeat)
                 publishNow()
@@ -892,7 +900,7 @@ object LanConnect {
     private fun publish(force: Boolean, queue: Boolean = true) {
         val c = controller?.takeIf { it.isConnected } ?: return
         if (sessions.isEmpty()) return
-        val remote = speaker?.active == true || CastController.state.value.casting || WearBridge.watchOutput.value.active
+        val remote = phoneIsRemote()
         val item = c.currentMediaItem
         val now = android.os.SystemClock.elapsedRealtime()
         val state = State(

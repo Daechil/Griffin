@@ -25,6 +25,7 @@ import androidx.media3.session.MediaController
 import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionResult
 import androidx.media3.session.SessionToken
+import com.music.bitchord.connect.LanConnect
 import com.music.bitchord.data.model.ArtistRef
 import com.music.bitchord.data.model.NOTIFICATION_ART_PX
 import com.music.bitchord.data.model.PlaybackSourceType
@@ -1099,8 +1100,10 @@ fun mediaIdIn(uri: Uri): String? = if (uri.authority == "source") {
  * is where Media3 requires the call to be made.
  */
 suspend fun MediaController.playSongs(songs: List<Song>, startIndex: Int) {
+    // KO: building a long queue takes a while; the music handed over meanwhile is newer.
+    val handOvers = LanConnect.handOvers
     clearBoundedContext(songs)
-    startSongs(songs, startIndex)
+    startSongs(songs, startIndex) { handOvers == LanConnect.handOvers }
 }
 
 /**

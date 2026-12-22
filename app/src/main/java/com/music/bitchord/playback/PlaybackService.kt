@@ -3895,7 +3895,7 @@ class PlaybackService : MediaLibraryService() {
             } else {
                 // Never use the session wrapper's indexed seek: that is a semantic jump.
                 raw.setMediaItems(before.items, before.currentIndex, position)
-                raw.prepare()
+                raw.prepareHere(speakers.active)
                 raw.playWhenReady = !speakers.active && before.playWhenReady
                 if (speakers.active &&
                     !speakers.restoreQueueCurrent(raw.currentMediaItem, position, before.playWhenReady)
@@ -4142,7 +4142,7 @@ class PlaybackService : MediaLibraryService() {
         request: BoundedContextRequests.Request,
     ): MediaSession.MediaItemsWithStartPosition? {
         val exoPlayer = player ?: return null
-        if (CastController.state.value.casting || castPlayback.active) {
+        if (CastController.state.value.casting || speakers.active) {
             request.handoffToken?.let(BoundedContextRequests::discard)
             return null
         }
@@ -5650,21 +5650,24 @@ class PlaybackService : MediaLibraryService() {
                 // the outside that is indistinguishable from a hung app — which
                 // is what the report describes and what "it was stuck on my
                 // phone too" means. Moving on is the only honest answer.
-                skipReason(verdict, error, neverStarted, attempts)?.let { reason ->
-                    withContext(Dispatchers.Main) { skipPastUnplayable(mediaId, reason) }
+                withContext(Dispatchers.Main) {
+                    // Counted and reported only for the song still up: one left
+                    // meanwhile is nothing to tell the listener about.
+                    if (!failureStillMatters(mediaId, player?.currentMediaItem?.mediaId, speakers.active)) return@withContext
+                    skipReason(verdict, error, neverStarted, attempts)?.let { skipPastUnplayable(mediaId, it) }
                 }
                 return@launch
             }
             withContext(Dispatchers.Main) {
                 val player = this@PlaybackService.player ?: return@withContext
-                if (player.currentMediaItem?.mediaId != mediaId) return@withContext
+                if (!failureStillMatters(mediaId, player.currentMediaItem?.mediaId, speakers.active)) return@withContext
                 TrackLog.d("BitChord", "retrying $mediaId from ${position}ms")
                 // Claimed before the seek, so the transition it may fire is
                 // recognised as this retry rather than read as a fresh start and
                 // handed a fresh attempt budget.
                 retryingMediaId = mediaId
                 player.seekTo(player.currentMediaItemIndex, position)
-                player.prepare()
+                player.prepareHere(speakers.active)
             }
         }
     }
@@ -6036,7 +6039,7 @@ class PlaybackService : MediaLibraryService() {
      */
     private fun skipPastUnplayable(mediaId: String, reason: String) {
         val exoPlayer = player ?: return
-        if (exoPlayer.currentMediaItem?.mediaId != mediaId) return
+        if (!failureStillMatters(mediaId, exoPlayer.currentMediaItem?.mediaId, speakers.active)) return
         if (!exoPlayer.hasNextMediaItem()) {
             TrackLog.w("BitChord", "$reason — and nothing after it in the queue", about = mediaId)
             return
@@ -6046,7 +6049,7 @@ class PlaybackService : MediaLibraryService() {
         // No play() here: an error does not clear playWhenReady, so prepare()
         // resumes exactly as far as the listener had asked for. Calling play()
         // would un-pause a queue they had paused.
-        exoPlayer.prepare()
+        exoPlayer.prepareHere(speakers.active)
     }
 
     /**
@@ -6094,7 +6097,7 @@ class PlaybackService : MediaLibraryService() {
         }
         if (changed) {
             playbackListener.onTimelineChanged(player.currentTimeline, Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED)
-            if (prepare) player.prepare()
+            if (prepare) player.prepareHere(speakers.active)
         }
         return changed
     }
@@ -9041,7 +9044,7 @@ class PlaybackService : MediaLibraryService() {
         newCrossfade.start()
         switchSessionPlayer(newActive, newCrossfade)
         applyOutputRoute()
-        if (items.isNotEmpty()) newActive.prepare()
+        if (items.isNotEmpty()) newActive.prepareHere(speakers.active)
         // Retire both old focus owners before the new one starts playing.
         retireThenStart(oldActive, oldSpare, newActive, playWhenReady)
         TrackLog.i(
@@ -10486,6 +10489,11 @@ class PlaybackService : MediaLibraryService() {
             if (locked() && !ListenTogether.state.value.playback.isPlaying) onLockedRefusal()
         }
 
+        /** The phone's player stays idle while something else plays; an error left on it is still cleared this way. */
+        override fun prepare() {
+            if (!cast.active || playerError != null) super.prepare()
+        }
+
         override fun play() {
             // Locked, this plays only here — the party carries on untouched and
             // this device rejoins it wherever it has got to. See
@@ -11632,7 +11640,7 @@ class PlaybackService : MediaLibraryService() {
                     if (context.cookie != null && context.cookie != com.music.bitchord.data.innertube.Innertube.identity) throw ExpiredBrowseContextException()
                     // As the phone's playlist Shuffle button: shuffle on, for the queue about to start.
                     if (shuffleAll) QueueShuffle.enableForNextQueue()
-                    if (CastController.state.value.casting || castPlayback.active) return@withContext null
+                    if (CastController.state.value.casting || speakers.active) return@withContext null
                     val token = BoundedContextRequests.put(
                         BoundedContextRequests.Request(
                             songs = context.page.songs,
@@ -11653,7 +11661,7 @@ class PlaybackService : MediaLibraryService() {
                     )
                 }
                 if (bounded != null) return bounded
-                // Cast uses an explicit queue. Resolve browser-only ids to real tracks.
+                // Cast, a watch or a computer uses an explicit queue. Resolve browser-only ids to real tracks.
                 val songs = context.page.songs
                 val castIndex = if (shuffleAll) 0 else (0 until index).count { !songs[it].isUnresolvedSpotify }
                 val items = songs.filterNot { it.isUnresolvedSpotify }.map { it.toMediaItem() }
