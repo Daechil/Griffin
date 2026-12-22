@@ -1532,78 +1532,103 @@ object SourceResolver {
         if (source.kind != SourceKind.YOUTUBE && TrackMatcher.isUnnamed(target.artist)) return null
         // An unverified Tidal/Qobuz answers nothing and must not count as a clean miss.
         if (source is LosslessSource && !source.provider.session.verified.value) return null
-        // Kept across attempts: a runtime looked up for the first one holds for the rest.
-        var matchOn = target
-        suspend fun attemptAs(
-            asked: TrackMatcher.Target,
-            strict: Boolean,
-            drift: Int,
-            sharedArtist: Boolean = requireSharedArtist,
-        ): Attempt = matchTarget(
-            source,
-            asked,
-            request,
-            waitForAll,
-            strict,
-            sharedArtist,
-            drift,
-            lengthLater?.let { later -> suspend { later().also { matchOn = matchOn.copy(durationSec = it) } } },
-            checkFileLength,
-            baseline,
-        )
-
-        val shared = requireSharedArtist || source.kind != SourceKind.YOUTUBE
-        when (val first = attemptAs(target, strictLength, driftSec, sharedArtist = shared)) {
-            is Attempt.Found -> return first.stream
-            Attempt.Failed -> return null
-            Attempt.Missed -> Unit
-        }
-        // YouTube files the track under the names it was queued with.
-        if (source.kind == SourceKind.YOUTUBE) return null
-        // An unverified Tidal/Qobuz answers nothing worth asking again under other names.
-        if (source is LosslessSource && !source.provider.session.verified.value) return null
-        var found: MatchedStream? = null
-        var retryFailed = false
-        otherNames(matchOn, allowClaude) { alt ->
-            if (TrackMatcher.isUnnamed(alt.artist)) return@otherNames false
-            val renamed = matchOn.copy(title = alt.title, artist = alt.artist)
-            // A name from elsewhere is only as good as the runtime agreeing with it,
-            // and must still credit the resolved artist so missing tracks never hijack onto another artist.
-            val drift = if (strictLength) driftSec else SAME_RECORDING_SEC
-            val retry = attemptAs(
-                renamed,
-                strict = true,
-                drift = drift,
-                sharedArtist = true,
+        return coroutineScope {
+            // Kept across attempts: a runtime looked up for the first one holds for the rest.
+            var matchOn = target
+            suspend fun attemptAs(
+                asked: TrackMatcher.Target,
+                strict: Boolean,
+                drift: Int,
+                sharedArtist: Boolean = requireSharedArtist,
+            ): Attempt = matchTarget(
+                source,
+                asked,
+                request,
+                waitForAll,
+                strict,
+                sharedArtist,
+                drift,
+                lengthLater?.let { later -> suspend { later().also { matchOn = matchOn.copy(durationSec = it) } } },
+                checkFileLength,
+                baseline,
             )
-            when (retry) {
-                is Attempt.Found -> {
-                    found = retry.stream
-                    TrackLog.d(
-                        TAG,
-                        "${source.displayName}: 영문명 폴백 매칭 '${matchOn.title}' -> '${alt.title}' / '${alt.artist}'",
+
+            // Overlap only YouTube Music `hl=en` (Tier 1, 0 broker calls) with localized primary
+            // search. Evaluation order and results stay identical; cancelled with the lookup.
+            val videoId = target.videoId
+            val canPrefetchEnglish = source.kind != SourceKind.YOUTUBE &&
+                videoId != null &&
+                (otherNames === defaultOtherNames || prefetchEnglishName !== defaultPrefetchEnglishName) &&
+                shouldPrefetchEnglishName(target)
+            val englishPrefetch: Deferred<OriginalNames.Name?>? = if (canPrefetchEnglish) {
+                async {
+                    try {
+                        prefetchEnglishName(videoId, target.title, target.artist)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        null
+                    }
+                }
+            } else {
+                null
+            }
+
+            try {
+                val shared = requireSharedArtist || source.kind != SourceKind.YOUTUBE
+                when (val first = attemptAs(target, strictLength, driftSec, sharedArtist = shared)) {
+                    is Attempt.Found -> return@coroutineScope first.stream
+                    Attempt.Failed -> return@coroutineScope null
+                    Attempt.Missed -> Unit
+                }
+                // YouTube files the track under the names it was queued with.
+                if (source.kind == SourceKind.YOUTUBE) return@coroutineScope null
+                // An unverified Tidal/Qobuz answers nothing worth asking again under other names.
+                if (source is LosslessSource && !source.provider.session.verified.value) return@coroutineScope null
+                var found: MatchedStream? = null
+                var retryFailed = false
+                otherNames(matchOn, allowClaude) { alt ->
+                    if (TrackMatcher.isUnnamed(alt.artist)) return@otherNames false
+                    val renamed = matchOn.copy(title = alt.title, artist = alt.artist)
+                    // A name from elsewhere is only as good as the runtime agreeing with it,
+                    // and must still credit the resolved artist so missing tracks never hijack onto another artist.
+                    val drift = if (strictLength) driftSec else SAME_RECORDING_SEC
+                    val retry = attemptAs(
+                        renamed,
+                        strict = true,
+                        drift = drift,
+                        sharedArtist = true,
                     )
-                    true
+                    when (retry) {
+                        is Attempt.Found -> {
+                            found = retry.stream
+                            TrackLog.d(
+                                TAG,
+                                "${source.displayName}: 영문명 폴백 매칭 '${matchOn.title}' -> '${alt.title}' / '${alt.artist}'",
+                            )
+                            true
+                        }
+                        // A server in trouble is not asked under yet another name.
+                        Attempt.Failed -> {
+                            retryFailed = true
+                            true
+                        }
+                        Attempt.Missed -> false
+                    }
                 }
-                // A server in trouble is not asked under yet another name.
-                Attempt.Failed -> {
-                    retryFailed = true
-                    true
+                if (found == null && !retryFailed && source.kind.isLossless &&
+                    (source !is LosslessSource || source.provider.session.verified.value)
+                ) {
+                    cleanMissIds?.add(source.configId)
                 }
-                Attempt.Missed -> false
+                found
+            } finally {
+                englishPrefetch?.cancel()
             }
         }
-        if (found == null && !retryFailed && source.kind.isLossless &&
-            (source !is LosslessSource || source.provider.session.verified.value)
-        ) {
-            cleanMissIds?.add(source.configId)
-        }
-        return found
     }
 
-    /** Where a missed song's other-language names come from; replaced in tests. */
-    @Volatile
-    internal var otherNames: suspend (TrackMatcher.Target, Boolean, suspend (OriginalNames.Name) -> Boolean) -> Unit =
+    private val defaultOtherNames: suspend (TrackMatcher.Target, Boolean, suspend (OriginalNames.Name) -> Boolean) -> Unit =
         { target, allowClaude, onCandidate ->
             OriginalNames.forCrossCatalogue(
                 target.videoId,
@@ -1614,6 +1639,30 @@ object SourceResolver {
                 onCandidate = onCandidate,
             )
         }
+
+    /** Where a missed song's other-language names come from; replaced in tests. */
+    @Volatile
+    internal var otherNames: suspend (TrackMatcher.Target, Boolean, suspend (OriginalNames.Name) -> Boolean) -> Unit =
+        defaultOtherNames
+
+    private val defaultPrefetchEnglishName: suspend (String, String, String) -> OriginalNames.Name? =
+        { videoId, title, artist ->
+            OriginalNames.fromYouTubeMusicInEnglish(videoId, title, artist)
+        }
+
+    /** Pre-warms YouTube Music `hl=en` (Tier 1 only) alongside localized primary search; replaced in tests. */
+    @Volatile
+    internal var prefetchEnglishName: suspend (String, String, String) -> OriginalNames.Name? =
+        defaultPrefetchEnglishName
+
+    /** Whether [prefetchEnglishName] should overlap with primary search for [target]; replaced in tests. */
+    @Volatile
+    internal var shouldPrefetchEnglishName: (TrackMatcher.Target) -> Boolean = { target ->
+        val id = target.videoId
+        !id.isNullOrBlank() &&
+            OriginalNames.worthTrying(target.title, target.artist) &&
+            OriginalNames.englishWorthTrying(id)
+    }
 
     /** What one source answered for one set of names. */
     private sealed interface Attempt {
