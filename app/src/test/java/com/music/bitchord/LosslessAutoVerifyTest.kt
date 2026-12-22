@@ -9,6 +9,8 @@ import androidx.lifecycle.LifecycleOwner
 import com.music.bitchord.auth.VerifyBannerUiState
 import com.music.bitchord.auth.resolveBannerProgress
 import com.music.bitchord.auth.resolveVerifyBannerUiState
+import com.music.bitchord.ui.screens.LosslessRowStatus
+import com.music.bitchord.ui.screens.resolveLosslessRowStatus
 import com.music.bitchord.auth.shouldStopSilentVerifyOnStop
 import com.music.bitchord.auth.silentVerifyStage
 import com.music.bitchord.data.sources.BackgroundVerifyOutcome
@@ -1552,5 +1554,117 @@ class LosslessAutoVerifyTest {
             assertNull(LosslessRenewLink.activeProgress.value)
             assertEquals(listOf("start", "end"), events)
         }
+    }
+
+    @Test
+    fun `resolveLosslessRowStatus shows active and queued verification neutrally and keeps other states`() {
+        val pendingBoth = listOf(LosslessProvider.Tidal, LosslessProvider.Qobuz)
+        val tidalActive = LosslessVerifyProgress(
+            provider = LosslessProvider.Tidal,
+            stage = LosslessVerifyStage.VERIFYING,
+            queueIndex = 1,
+            queueTotal = 2,
+        )
+
+        val activeRow = resolveLosslessRowStatus(
+            provider = LosslessProvider.Tidal,
+            enabled = true,
+            verified = false,
+            expired = true,
+            autoVerify = true,
+            pending = pendingBoth,
+            activeProgress = tidalActive,
+        )
+        assertEquals(LosslessRowStatus.VERIFYING, activeRow)
+        assertFalse(activeRow.isError)
+
+        val queuedRow = resolveLosslessRowStatus(
+            provider = LosslessProvider.Qobuz,
+            enabled = true,
+            verified = false,
+            expired = true,
+            autoVerify = true,
+            pending = pendingBoth,
+            activeProgress = tidalActive,
+        )
+        assertEquals(LosslessRowStatus.QUEUED, queuedRow)
+        assertFalse(queuedRow.isError)
+
+        // When activeProgress is null (e.g. manual dialog open for the head of pending), head stays active and tail stays queued.
+        assertEquals(
+            LosslessRowStatus.VERIFYING,
+            resolveLosslessRowStatus(
+                provider = LosslessProvider.Tidal,
+                enabled = true,
+                verified = false,
+                expired = false,
+                autoVerify = true,
+                pending = pendingBoth,
+                activeProgress = null,
+            ),
+        )
+        assertEquals(
+            LosslessRowStatus.QUEUED,
+            resolveLosslessRowStatus(
+                provider = LosslessProvider.Qobuz,
+                enabled = true,
+                verified = false,
+                expired = false,
+                autoVerify = true,
+                pending = pendingBoth,
+                activeProgress = null,
+            ),
+        )
+
+        // Once finished without verification, falls back to waiting (error colour).
+        val waitingRow = resolveLosslessRowStatus(
+            provider = LosslessProvider.Tidal,
+            enabled = true,
+            verified = false,
+            expired = false,
+            autoVerify = true,
+            pending = emptyList(),
+            activeProgress = null,
+        )
+        assertEquals(LosslessRowStatus.AUTO_VERIFY_WAITING, waitingRow)
+        assertTrue(waitingRow.isError)
+
+        // Other states keep their existing status.
+        assertEquals(
+            LosslessRowStatus.VERIFIED,
+            resolveLosslessRowStatus(
+                provider = LosslessProvider.Tidal,
+                enabled = true,
+                verified = true,
+                expired = false,
+                autoVerify = true,
+                pending = pendingBoth,
+                activeProgress = tidalActive,
+            ),
+        )
+        assertEquals(
+            LosslessRowStatus.EXPIRED,
+            resolveLosslessRowStatus(
+                provider = LosslessProvider.Tidal,
+                enabled = false,
+                verified = false,
+                expired = true,
+                autoVerify = false,
+                pending = pendingBoth,
+                activeProgress = tidalActive,
+            ),
+        )
+        assertEquals(
+            LosslessRowStatus.VERIFY_ON_ENABLE,
+            resolveLosslessRowStatus(
+                provider = LosslessProvider.Qobuz,
+                enabled = false,
+                verified = false,
+                expired = false,
+                autoVerify = false,
+                pending = emptyList(),
+                activeProgress = null,
+            ),
+        )
     }
 }

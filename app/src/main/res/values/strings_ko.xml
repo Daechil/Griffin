@@ -790,6 +790,8 @@ Adding: %4$s
     <string name="lossless_auto_verify_on">Verifies again by itself when a session ends</string>
     <string name="lossless_auto_verify_off">When a session ends, the source turns off</string>
     <string name="lossless_auto_verify_waiting">Needs verifying · asked next time the app opens</string>
+    <string name="lossless_auto_verify_verifying">Verifying…</string>
+    <string name="lossless_auto_verify_queued">Waiting to verify</string>
     <string name="lossless_read_ahead">Read ahead</string>
     <string name="lossless_read_ahead_off">Off · tracks switch to lossless mid-song</string>
     <string name="lossless_read_ahead_on">The next %1$d track(s) are read ahead in lossless</string>

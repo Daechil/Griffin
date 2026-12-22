@@ -83,8 +83,11 @@ import com.music.bitchord.data.sources.SourceKind
 import com.music.bitchord.data.sources.SourceRegistry
 import com.music.bitchord.data.sources.LosslessSource
 import com.music.bitchord.data.sources.LosslessAutoVerify
+import com.music.bitchord.data.sources.LosslessRenewLink
+import com.music.bitchord.data.sources.LosslessVerifyProgress
 import com.music.bitchord.data.sources.lossless.LosslessProvider
 import com.music.bitchord.auth.LosslessVerifyDialog
+import com.music.bitchord.auth.resolveBannerProgress
 import com.music.bitchord.ui.components.AddonEditorAlert
 import dev.chrisbanes.haze.HazeState
 import kotlinx.coroutines.Dispatchers
@@ -156,6 +159,10 @@ fun SourcesScreen(
     val tidalUntil by LosslessProvider.Tidal.session.expiresAtMs.collectAsStateWithLifecycle()
     val qobuzUntil by LosslessProvider.Qobuz.session.expiresAtMs.collectAsStateWithLifecycle()
     val autoVerify by LosslessAutoVerify.enabled.collectAsStateWithLifecycle()
+    val pendingVerify by LosslessAutoVerify.pending.collectAsStateWithLifecycle()
+    val autoVerifyProgress by LosslessAutoVerify.activeProgress.collectAsStateWithLifecycle()
+    val renewProgress by LosslessRenewLink.activeProgress.collectAsStateWithLifecycle()
+    val bannerProgress = resolveBannerProgress(autoVerifyProgress, renewProgress)
     // The built-in Tidal/Qobuz source being verified, and its row: closed
     // without a session, the switch goes back off — unless a grant exchange is
     // already in flight, in which case its result decides the switch state.
@@ -265,27 +272,45 @@ fun SourcesScreen(
 
             val row: @Composable (Int, SourceConfig, (@Composable () -> Unit)?) -> Unit =
                 { position, config, handle ->
+                    val losslessStatus = if (config.kind.isLossless) {
+                        val qobuz = config.kind == SourceKind.QOBUZ
+                        resolveLosslessRowStatus(
+                            provider = LosslessSource.providerFor(config.kind),
+                            enabled = config.enabled,
+                            verified = if (qobuz) qobuzVerified else tidalVerified,
+                            expired = if (qobuz) qobuzExpired else tidalExpired,
+                            autoVerify = autoVerify,
+                            pending = pendingVerify,
+                            activeProgress = bannerProgress,
+                        )
+                    } else {
+                        null
+                    }
+                    val qobuz = config.kind == SourceKind.QOBUZ
                     SourceRow(
                         position = position,
                         config = config,
-                        health = if (config.kind.isLossless) {
-                            val qobuz = config.kind == SourceKind.QOBUZ
-                            when {
-                                config.enabled && (if (qobuz) qobuzVerified else tidalVerified) -> SourceHealth.Ok(
-                                    (if (qobuz) qobuzUntil else tidalUntil)
-                                        ?.let { stringResource(R.string.lossless_verified_until, LosslessSource.shortDateTime(it)) }
-                                        ?: stringResource(R.string.lossless_verified),
-                                )
-                                // KO: auto verify keeps the switch on without a session; "turn it
-                                // on again" would be wrong, the check comes up on the next open.
-                                config.enabled && autoVerify ->
-                                    SourceHealth.Rejected(stringResource(R.string.lossless_auto_verify_waiting))
-                                (if (qobuz) qobuzExpired else tidalExpired) ->
-                                    SourceHealth.Rejected(stringResource(R.string.lossless_verify_expired))
-                                else -> SourceHealth.Rejected(stringResource(R.string.lossless_verify_on_enable))
-                            }
-                        } else {
-                            health[config.id]
+                        health = when (losslessStatus) {
+                            LosslessRowStatus.VERIFIED -> SourceHealth.Ok(
+                                (if (qobuz) qobuzUntil else tidalUntil)
+                                    ?.let { stringResource(R.string.lossless_verified_until, LosslessSource.shortDateTime(it)) }
+                                    ?: stringResource(R.string.lossless_verified),
+                            )
+                            LosslessRowStatus.VERIFYING, LosslessRowStatus.QUEUED -> null
+                            // KO: auto verify keeps the switch on without a session; "turn it
+                            // on again" would be wrong, the check comes up on the next open.
+                            LosslessRowStatus.AUTO_VERIFY_WAITING ->
+                                SourceHealth.Rejected(stringResource(R.string.lossless_auto_verify_waiting))
+                            LosslessRowStatus.EXPIRED ->
+                                SourceHealth.Rejected(stringResource(R.string.lossless_verify_expired))
+                            LosslessRowStatus.VERIFY_ON_ENABLE ->
+                                SourceHealth.Rejected(stringResource(R.string.lossless_verify_on_enable))
+                            null -> health[config.id]
+                        },
+                        neutralStatus = when (losslessStatus) {
+                            LosslessRowStatus.VERIFYING -> stringResource(R.string.lossless_auto_verify_verifying)
+                            LosslessRowStatus.QUEUED -> stringResource(R.string.lossless_auto_verify_queued)
+                            else -> null
                         },
                         // Switched on, but not reached on this connection. Said
                         // on the row rather than by moving the switch, so the
@@ -877,6 +902,7 @@ private fun SourceRow(
     position: Int,
     config: SourceConfig,
     health: SourceHealth?,
+    neutralStatus: String? = null,
     onClick: (() -> Unit)?,
     onChooseQuality: () -> Unit,
     onEditProxy: () -> Unit,
@@ -1010,6 +1036,7 @@ private fun SourceRow(
                         stringResource(if (onMetered) R.string.mobile_data else R.string.wifi),
                         ceiling.localizedLabel(),
                     )
+                    neutralStatus != null -> neutralStatus
                     else -> config.statusLine(health)
                 },
                 style = MaterialTheme.typography.bodyMedium,
@@ -1023,6 +1050,7 @@ private fun SourceRow(
                     // painting that red trains people to ignore the colour by
                     // the time it means something.
                     skippedByQuality -> MaterialTheme.colorScheme.onSurfaceVariant
+                    neutralStatus != null -> MaterialTheme.colorScheme.onSurfaceVariant
                     health is SourceHealth.Rejected -> MaterialTheme.colorScheme.error
                     else -> MaterialTheme.colorScheme.onSurfaceVariant
                 },
@@ -1154,6 +1182,33 @@ private fun SourceKind.localizedLabels(): List<String> = when (this) {
         stringResource(R.string.source_label_radio),
     )
     else -> labels
+}
+
+internal enum class LosslessRowStatus(val isError: Boolean) {
+    VERIFIED(isError = false),
+    VERIFYING(isError = false),
+    QUEUED(isError = false),
+    AUTO_VERIFY_WAITING(isError = true),
+    EXPIRED(isError = true),
+    VERIFY_ON_ENABLE(isError = true),
+}
+
+internal fun resolveLosslessRowStatus(
+    provider: LosslessProvider,
+    enabled: Boolean,
+    verified: Boolean,
+    expired: Boolean,
+    autoVerify: Boolean,
+    pending: List<LosslessProvider>,
+    activeProgress: LosslessVerifyProgress?,
+): LosslessRowStatus = when {
+    enabled && verified -> LosslessRowStatus.VERIFIED
+    enabled && (activeProgress?.provider == provider || (activeProgress == null && pending.firstOrNull() == provider)) ->
+        LosslessRowStatus.VERIFYING
+    enabled && provider in pending -> LosslessRowStatus.QUEUED
+    enabled && autoVerify -> LosslessRowStatus.AUTO_VERIFY_WAITING
+    expired -> LosslessRowStatus.EXPIRED
+    else -> LosslessRowStatus.VERIFY_ON_ENABLE
 }
 
 /** The second line of a row: what this source is, or what is wrong with it. */
