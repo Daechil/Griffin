@@ -350,14 +350,18 @@ sealed class LosslessProvider(val id: String, val label: String, appVersion: Str
                     TrackLog.w(TAG, "Tidal: $trackId is a DASH manifest that could not be saved; skipping")
                     return null
                 }
-                return LosslessStream(url = file, format = format, transport = "dash")
+                return LosslessStream(
+                    url = file,
+                    format = tidalFormat(manifest, format.sampleRateHz, format.bitDepth),
+                    transport = "dash",
+                )
             }
             val bts = json.parseToJsonElement(manifest).jsonObject
             val url = bts["urls"]?.jsonArray?.firstOrNull()?.jsonPrimitive?.contentOrNull ?: return null
             val mime = bts.str("mimeType").lowercase()
             return LosslessStream(
                 url = url,
-                format = if ("flac" in mime || mime.isBlank()) format else format.copy(codec = mime.substringAfter('/')),
+                format = if ("flac" in mime || mime.isBlank()) format else format.copy(codec = mime.substringAfter('/'), bitDepth = null),
             )
         }
     }
@@ -537,3 +541,20 @@ sealed class LosslessProvider(val id: String, val label: String, appVersion: Str
         }
     }
 }
+
+/**
+ * What a Tidal DASH manifest holds, by its own `codecs`: asked for lossless,
+ * Tidal still answers AAC for a track it has nothing better of. The bit depth
+ * comes with the answer, not the manifest, and only means something for FLAC.
+ */
+internal fun tidalFormat(manifest: String, sampleRateHz: Int?, bitDepth: Int?): StreamFormat {
+    val stated = CODECS.findAll(manifest).map { it.groupValues[1].lowercase() }.toList()
+    val codec = when {
+        stated.any { "flac" in it } -> "flac"
+        stated.any { it.startsWith("mp4a") } -> "aac"
+        else -> stated.firstOrNull()
+    }
+    return StreamFormat(codec, sampleRateHz = sampleRateHz, bitDepth = bitDepth.takeIf { codec == "flac" })
+}
+
+private val CODECS = Regex("""\bcodecs\s*=\s*["']([^"']+)["']""")

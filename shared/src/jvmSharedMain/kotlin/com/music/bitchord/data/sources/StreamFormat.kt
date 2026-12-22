@@ -47,7 +47,8 @@ data class StreamFormat(
     val summary: String
         get() = if (isDolbyAtmos) "Dolby Atmos" else listOfNotNull(
             codec?.uppercase(Locale.ROOT),
-            bitDepth?.let { "$it-bit" },
+            // A lossy codec has none; a source that states one means its decoder's or its master's.
+            bitDepth?.takeIf { isLossless != false }?.let { "$it-bit" },
             sampleRateHz?.let { "${"%.1f".format(Locale.ROOT, it / 1000f).removeSuffix(".0")} kHz" },
             kbps?.takeIf { isLossless != true }?.let { "$it kbps" },
         ).joinToString(" · ").ifEmpty { "Unknown format" }

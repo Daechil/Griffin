@@ -11,6 +11,7 @@
 package com.music.bitchord.playback.audio
 
 import android.media.AudioFormat
+import com.music.bitchord.data.NerdStats
 import com.music.bitchord.data.settings.OutputPcmMode
 import com.music.bitchord.playback.AudioOutputPolicy
 import com.music.bitchord.playback.AudioRouting
@@ -272,7 +273,7 @@ object OutputNegotiator {
             }
             val fallbackDetail = when {
                 requestedMode == OutputPcmMode.PCM_16 && isSourceHighRes ->
-                    "${source.bitDepth ?: "High-res"}-bit source reduced to direct 16-bit by the output setting"
+                    "${source.reducedLabel} reduced to direct 16-bit by the output setting"
                 requestedMode == OutputPcmMode.FLOAT_32 ->
                     "Route does not expose direct Float32 or 24-bit PCM (using direct 16-bit PCM)"
                 isSourceHighRes ->
@@ -344,7 +345,7 @@ object OutputNegotiator {
             isSourceHighRes && requestedMode == OutputPcmMode.PCM_16 -> {
                 Pair(
                     FallbackReason.USER_PREFERENCE,
-                    "${source.bitDepth ?: "High-res"}-bit source reduced to 16-bit by the output setting",
+                    "${source.reducedLabel} reduced to 16-bit by the output setting",
                 )
             }
             routeKind == AudioRouting.Kind.USB ->
@@ -387,3 +388,14 @@ object OutputNegotiator {
         )
     }
 }
+
+/**
+ * What a 16-bit output is said to have reduced. A lossy stream's depth here is
+ * the decoder's (32-bit float for any AAC), not something the source had.
+ */
+internal val SourceDescriptor.reducedLabel: String
+    get() = when {
+        encoding.startsWith("audio/") && !NerdStats.isLosslessMime(encoding) -> "Decoded audio"
+        bitDepth == null -> "High-res source"
+        else -> "$bitDepth-bit source"
+    }
