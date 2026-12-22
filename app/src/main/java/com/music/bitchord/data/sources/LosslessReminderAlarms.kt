@@ -13,6 +13,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import com.music.bitchord.MainActivity
 import com.music.bitchord.R
+import com.music.bitchord.data.TrackLog
 import com.music.bitchord.data.sources.lossless.LosslessProvider
 import com.music.bitchord.data.sources.lossless.LosslessReminders
 import kotlinx.coroutines.CoroutineScope
@@ -26,17 +27,150 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.atomic.AtomicLong
 
+internal enum class VerifyNotificationKind {
+    PROGRESS,
+    SUCCEEDED,
+    NEEDS_PERSON,
+    FAILED,
+}
+
+internal enum class VerifyTapAction {
+    OPEN_APP_ONLY,
+    OPEN_MANUAL_VERIFY,
+    RETRY_VERIFY,
+}
+
+internal enum class NotificationBlockReason {
+    ALLOWED,
+    NOTIFICATIONS_DISABLED,
+    CHANNEL_DISABLED,
+}
+
+internal data class VerifyNotificationSpec(
+    val shouldPost: Boolean,
+    val channelId: String,
+    val ongoing: Boolean,
+    val silent: Boolean,
+    val indeterminate: Boolean,
+    val progressMax: Int,
+    val progressCurrent: Int,
+    val timeoutMs: Long?,
+    val cancelProgressBeforePost: Boolean,
+    val tapAction: VerifyTapAction,
+)
+
+internal enum class NotificationIntentAction {
+    NONE,
+    OPEN_MANUAL_VERIFY,
+    RETRY_VERIFY,
+    RENEW_SESSION,
+}
+
+internal fun verifyNotificationSpec(
+    kind: VerifyNotificationKind,
+    foreground: Boolean,
+    queueIndex: Int = 1,
+    queueTotal: Int = 1,
+    alreadyAlerted: Boolean = false,
+): VerifyNotificationSpec {
+    val shouldPost = !foreground
+    return when (kind) {
+        VerifyNotificationKind.PROGRESS -> {
+            val multi = queueTotal > 1
+            VerifyNotificationSpec(
+                shouldPost = shouldPost,
+                channelId = LosslessReminderAlarms.CHANNEL_PROGRESS_ID,
+                ongoing = true,
+                silent = true,
+                indeterminate = !multi,
+                progressMax = if (multi) queueTotal else 0,
+                progressCurrent = if (multi) (queueIndex - 1).coerceIn(0, queueTotal) else 0,
+                timeoutMs = LosslessReminderAlarms.PROGRESS_TIMEOUT_MS,
+                cancelProgressBeforePost = false,
+                tapAction = VerifyTapAction.OPEN_APP_ONLY,
+            )
+        }
+        VerifyNotificationKind.SUCCEEDED -> VerifyNotificationSpec(
+            shouldPost = shouldPost,
+            channelId = LosslessReminderAlarms.CHANNEL_ID,
+            ongoing = false,
+            silent = true,
+            indeterminate = false,
+            progressMax = 0,
+            progressCurrent = 0,
+            timeoutMs = LosslessReminderAlarms.SUCCESS_TIMEOUT_MS,
+            cancelProgressBeforePost = true,
+            tapAction = VerifyTapAction.OPEN_APP_ONLY,
+        )
+        VerifyNotificationKind.NEEDS_PERSON -> VerifyNotificationSpec(
+            shouldPost = shouldPost,
+            channelId = LosslessReminderAlarms.CHANNEL_ID,
+            ongoing = false,
+            silent = alreadyAlerted,
+            indeterminate = false,
+            progressMax = 0,
+            progressCurrent = 0,
+            timeoutMs = null,
+            cancelProgressBeforePost = true,
+            tapAction = VerifyTapAction.OPEN_MANUAL_VERIFY,
+        )
+        VerifyNotificationKind.FAILED -> VerifyNotificationSpec(
+            shouldPost = shouldPost,
+            channelId = LosslessReminderAlarms.CHANNEL_ID,
+            ongoing = false,
+            silent = alreadyAlerted,
+            indeterminate = false,
+            progressMax = 0,
+            progressCurrent = 0,
+            timeoutMs = null,
+            cancelProgressBeforePost = true,
+            tapAction = VerifyTapAction.RETRY_VERIFY,
+        )
+    }
+}
+
+internal fun notificationBlockReason(
+    notificationsEnabled: Boolean,
+    channelImportance: Int?,
+): NotificationBlockReason = when {
+    !notificationsEnabled -> NotificationBlockReason.NOTIFICATIONS_DISABLED
+    channelImportance == NotificationManager.IMPORTANCE_NONE -> NotificationBlockReason.CHANNEL_DISABLED
+    else -> NotificationBlockReason.ALLOWED
+}
+
+internal fun classifyNotificationTap(
+    verifyProviderId: String?,
+    needsPerson: Boolean,
+    renewProviderId: String?,
+): Pair<NotificationIntentAction, String?> = when {
+    !verifyProviderId.isNullOrBlank() -> (
+        if (needsPerson) NotificationIntentAction.OPEN_MANUAL_VERIFY
+        else NotificationIntentAction.RETRY_VERIFY
+    ) to verifyProviderId
+    !renewProviderId.isNullOrBlank() -> NotificationIntentAction.RENEW_SESSION to renewProviderId
+    else -> NotificationIntentAction.NONE to null
+}
+
 /**
  * Android's half of [LosslessReminders]: an alarm at each lead renews the session in the background, which needs
  * no captcha, and a notification goes up only when that fails. Tapping it opens the app, which tries once more and
  * says how it went ([LosslessRenewLink]).
  */
 object LosslessReminderAlarms {
-    private const val CHANNEL_ID = "lossless_sessions"
+    private const val TAG = "BitChord"
+    internal const val CHANNEL_ID = "lossless_sessions"
     internal const val CHANNEL_PROGRESS_ID = "lossless_verify_progress"
     private const val PROGRESS_NOTIFICATION_ID_BASE = 200_000
     internal const val EXTRA_PROVIDER = "lossless_provider"
     internal const val EXTRA_MINUTES = "lossless_minutes"
+    internal const val EXTRA_VERIFY_PROVIDER = "lossless_verify_provider"
+    internal const val EXTRA_VERIFY_NEEDS_PERSON = "lossless_verify_needs_person"
+    internal const val PROGRESS_TIMEOUT_MS = 120_000L
+    internal const val SUCCESS_TIMEOUT_MS = 4_000L
+    private const val REQ_CODE_PROGRESS = 1
+    private const val REQ_CODE_NEEDS_VERIFY = 2
+    private const val REQ_CODE_VERIFY_FAILED = 3
+    private const val REQ_CODE_SUCCEEDED = 4
 
     /** Call once at startup, after the sources are loaded. */
     fun install(context: Context, scope: CoroutineScope) {
@@ -76,13 +210,53 @@ object LosslessReminderAlarms {
         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
     )
 
-    private fun requestCode(provider: LosslessProvider, minutes: Int) = provider.id.hashCode() * 1000 + minutes
+    private fun requestCode(provider: LosslessProvider, code: Int) = provider.id.hashCode() * 1000 + code
 
-    internal fun notifyFailed(context: Context, provider: LosslessProvider, minutes: Int) {
-        val manager = context.getSystemService(NotificationManager::class.java)
+    private fun ensureSessionsChannel(context: Context, manager: NotificationManager) {
         manager.createNotificationChannel(
             NotificationChannel(CHANNEL_ID, context.getString(R.string.lossless_channel), NotificationManager.IMPORTANCE_DEFAULT),
         )
+    }
+
+    private fun ensureProgressChannel(context: Context, manager: NotificationManager) {
+        val channel = NotificationChannel(
+            CHANNEL_PROGRESS_ID,
+            context.getString(R.string.lossless_verify_progress_channel),
+            NotificationManager.IMPORTANCE_LOW,
+        ).apply {
+            setShowBadge(false)
+        }
+        manager.createNotificationChannel(channel)
+    }
+
+    internal fun blockReason(
+        context: Context,
+        channelId: String = CHANNEL_PROGRESS_ID,
+    ): NotificationBlockReason {
+        val manager = context.applicationContext.getSystemService(NotificationManager::class.java)
+            ?: return NotificationBlockReason.NOTIFICATIONS_DISABLED
+        val enabled = manager.areNotificationsEnabled()
+        val channelImportance = manager.getNotificationChannel(channelId)?.importance
+        return notificationBlockReason(enabled, channelImportance)
+    }
+
+    fun canShowVerifyNotification(
+        context: Context,
+        channelId: String = CHANNEL_PROGRESS_ID,
+    ): Boolean = blockReason(context, channelId) == NotificationBlockReason.ALLOWED
+
+    private fun openAppOnlyIntent(context: Context, provider: LosslessProvider, reqCode: Int): PendingIntent =
+        PendingIntent.getActivity(
+            context,
+            requestCode(provider, reqCode),
+            Intent(context, MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
+    internal fun notifyFailed(context: Context, provider: LosslessProvider, minutes: Int) {
+        val manager = context.getSystemService(NotificationManager::class.java) ?: return
+        ensureSessionsChannel(context, manager)
         val open = PendingIntent.getActivity(
             context,
             requestCode(provider, minutes),
@@ -102,24 +276,105 @@ object LosslessReminderAlarms {
         runCatching { NotificationManagerCompat.from(context).notify(provider.id.hashCode(), notification) }
     }
 
-    /** KO: auto verify couldn't renew [provider] in the background; tapping opens the app, which opens the check. */
-    internal fun notifyNeedsVerify(context: Context, provider: LosslessProvider) {
-        val manager = context.getSystemService(NotificationManager::class.java)
-        manager.createNotificationChannel(
-            NotificationChannel(CHANNEL_ID, context.getString(R.string.lossless_channel), NotificationManager.IMPORTANCE_DEFAULT),
+    /** Background verification succeeded: cancel progress ID and post a silent 4-second completion notice. */
+    internal fun notifySucceeded(context: Context, provider: LosslessProvider) {
+        val spec = verifyNotificationSpec(
+            kind = VerifyNotificationKind.SUCCEEDED,
+            foreground = LosslessAutoVerify.foreground.value,
         )
+        if (spec.cancelProgressBeforePost) cancelVerifying(context, provider)
+        if (!spec.shouldPost) return
+        val manager = context.getSystemService(NotificationManager::class.java) ?: return
+        ensureSessionsChannel(context, manager)
+        val reason = blockReason(context, spec.channelId)
+        if (reason != NotificationBlockReason.ALLOWED) {
+            TrackLog.d(TAG, "Skip verify succeeded notification for ${provider.label}: $reason")
+            return
+        }
+        val builder = NotificationCompat.Builder(context, spec.channelId)
+            .setSmallIcon(R.drawable.ic_notification_logo)
+            .setContentTitle(context.getString(R.string.lossless_verified_toast, provider.label))
+            .setSilent(spec.silent)
+            .setAutoCancel(true)
+            .setContentIntent(openAppOnlyIntent(context, provider, REQ_CODE_SUCCEEDED))
+        spec.timeoutMs?.let { builder.setTimeoutAfter(it) }
+        runCatching { NotificationManagerCompat.from(context).notify(provider.id.hashCode(), builder.build()) }
+    }
+
+    /** KO: auto verify couldn't finish [provider] without a captcha; tapping opens the captcha dialog directly. */
+    internal fun notifyNeedsVerify(
+        context: Context,
+        provider: LosslessProvider,
+        alreadyAlerted: Boolean = false,
+    ) {
+        val spec = verifyNotificationSpec(
+            kind = VerifyNotificationKind.NEEDS_PERSON,
+            foreground = LosslessAutoVerify.foreground.value,
+            alreadyAlerted = alreadyAlerted,
+        )
+        if (spec.cancelProgressBeforePost) cancelVerifying(context, provider)
+        if (!spec.shouldPost) return
+        val manager = context.getSystemService(NotificationManager::class.java) ?: return
+        ensureSessionsChannel(context, manager)
+        val reason = blockReason(context, spec.channelId)
+        if (reason != NotificationBlockReason.ALLOWED) {
+            TrackLog.d(TAG, "Skip needs-verify notification for ${provider.label}: $reason")
+            return
+        }
         val open = PendingIntent.getActivity(
             context,
-            requestCode(provider, 0),
+            requestCode(provider, REQ_CODE_NEEDS_VERIFY),
             Intent(context, MainActivity::class.java)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-                .putExtra(EXTRA_PROVIDER, provider.id),
+                .putExtra(EXTRA_VERIFY_PROVIDER, provider.id)
+                .putExtra(EXTRA_VERIFY_NEEDS_PERSON, true),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        val notification = NotificationCompat.Builder(context, CHANNEL_ID)
+        val notification = NotificationCompat.Builder(context, spec.channelId)
             .setSmallIcon(R.drawable.ic_notification_logo)
             .setContentTitle(context.getString(R.string.lossless_needs_verify_title, provider.label))
             .setContentText(context.getString(R.string.lossless_needs_verify_body))
+            .setSilent(spec.silent)
+            .setContentIntent(open)
+            .setAutoCancel(true)
+            .build()
+        runCatching { NotificationManagerCompat.from(context).notify(provider.id.hashCode(), notification) }
+    }
+
+    /** Background verification or grant exchange failed; tapping opens the app and retries verification. */
+    internal fun notifyVerifyFailed(
+        context: Context,
+        provider: LosslessProvider,
+        alreadyAlerted: Boolean = false,
+    ) {
+        val spec = verifyNotificationSpec(
+            kind = VerifyNotificationKind.FAILED,
+            foreground = LosslessAutoVerify.foreground.value,
+            alreadyAlerted = alreadyAlerted,
+        )
+        if (spec.cancelProgressBeforePost) cancelVerifying(context, provider)
+        if (!spec.shouldPost) return
+        val manager = context.getSystemService(NotificationManager::class.java) ?: return
+        ensureSessionsChannel(context, manager)
+        val reason = blockReason(context, spec.channelId)
+        if (reason != NotificationBlockReason.ALLOWED) {
+            TrackLog.d(TAG, "Skip verify-failed notification for ${provider.label}: $reason")
+            return
+        }
+        val open = PendingIntent.getActivity(
+            context,
+            requestCode(provider, REQ_CODE_VERIFY_FAILED),
+            Intent(context, MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                .putExtra(EXTRA_VERIFY_PROVIDER, provider.id)
+                .putExtra(EXTRA_VERIFY_NEEDS_PERSON, false),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val notification = NotificationCompat.Builder(context, spec.channelId)
+            .setSmallIcon(R.drawable.ic_notification_logo)
+            .setContentTitle("${provider.label}: ${context.getString(R.string.lossless_verify_failed)}")
+            .setContentText(context.getString(R.string.lossless_needs_verify_body))
+            .setSilent(spec.silent)
             .setContentIntent(open)
             .setAutoCancel(true)
             .build()
@@ -131,7 +386,7 @@ object LosslessReminderAlarms {
         return if (candidate == providerId.hashCode()) candidate + 1 else candidate
     }
 
-    /** Quiet ongoing progress notification while [provider] is verifying or renewing. */
+    /** Quiet ongoing progress notification while [provider] is verifying or renewing in the background. */
     internal fun showVerifying(
         context: Context,
         provider: LosslessProvider,
@@ -139,24 +394,25 @@ object LosslessReminderAlarms {
         queueIndex: Int = 1,
         queueTotal: Int = 1,
     ) {
-        val manager = context.getSystemService(NotificationManager::class.java)
-        val channel = NotificationChannel(
-            CHANNEL_PROGRESS_ID,
-            context.getString(R.string.lossless_verify_progress_channel),
-            NotificationManager.IMPORTANCE_LOW,
-        ).apply {
-            setShowBadge(false)
-        }
-        manager.createNotificationChannel(channel)
-        // Deliberately omit EXTRA_PROVIDER so tapping the progress notification only brings the app to front
-        // without re-triggering LosslessRenewLink.consume.
-        val open = PendingIntent.getActivity(
-            context,
-            verifyProgressNotificationId(provider.id),
-            Intent(context, MainActivity::class.java)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        val spec = verifyNotificationSpec(
+            kind = VerifyNotificationKind.PROGRESS,
+            foreground = LosslessAutoVerify.foreground.value,
+            queueIndex = queueIndex,
+            queueTotal = queueTotal,
         )
+        if (!spec.shouldPost) return
+        val manager = context.getSystemService(NotificationManager::class.java) ?: return
+        ensureProgressChannel(context, manager)
+        val reason = blockReason(context, spec.channelId)
+        if (reason != NotificationBlockReason.ALLOWED) {
+            TrackLog.d(TAG, "Skip verify progress notification for ${provider.label}: $reason")
+            return
+        }
+        // Clear any earlier auth result for this provider so at most one notification stays visible.
+        dismiss(context, provider)
+        // Deliberately omit EXTRA_PROVIDER / EXTRA_VERIFY_PROVIDER so tapping the progress notification
+        // only brings the app to front without triggering a renew loop.
+        val open = openAppOnlyIntent(context, provider, REQ_CODE_PROGRESS)
         val title = when (stage) {
             LosslessVerifyStage.VERIFYING -> if (queueTotal > 1) {
                 context.getString(R.string.lossless_verifying_progress_multi, provider.label, queueIndex, queueTotal)
@@ -171,19 +427,19 @@ object LosslessReminderAlarms {
             LosslessVerifyStage.EXCHANGING -> context.getString(R.string.lossless_verifying_exchanging_body)
             LosslessVerifyStage.RENEWING -> context.getString(R.string.lossless_verifying_renewing_body)
         }
-        val notification = NotificationCompat.Builder(context, CHANNEL_PROGRESS_ID)
+        val builder = NotificationCompat.Builder(context, spec.channelId)
             .setSmallIcon(R.drawable.ic_notification_logo)
             .setContentTitle(title)
             .setContentText(body)
-            .setOngoing(true)
+            .setOngoing(spec.ongoing)
             .setOnlyAlertOnce(true)
-            .setSilent(true)
-            .setProgress(0, 0, true)
+            .setSilent(spec.silent)
+            .setProgress(spec.progressMax, spec.progressCurrent, spec.indeterminate)
             .setCategory(NotificationCompat.CATEGORY_PROGRESS)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setContentIntent(open)
-            .build()
-        runCatching { NotificationManagerCompat.from(context).notify(verifyProgressNotificationId(provider.id), notification) }
+        spec.timeoutMs?.let { builder.setTimeoutAfter(it) }
+        runCatching { NotificationManagerCompat.from(context).notify(verifyProgressNotificationId(provider.id), builder.build()) }
     }
 
     internal fun cancelVerifying(context: Context, provider: LosslessProvider) {
@@ -191,7 +447,7 @@ object LosslessReminderAlarms {
     }
 
     internal fun dismiss(context: Context, provider: LosslessProvider) {
-        NotificationManagerCompat.from(context).cancel(provider.id.hashCode())
+        runCatching { NotificationManagerCompat.from(context).cancel(provider.id.hashCode()) }
     }
 }
 
@@ -246,7 +502,7 @@ class LosslessBootReceiver : BroadcastReceiver() {
     }
 }
 
-/** The failure notification, tapped: renew once more and say how it went. */
+/** Handles notification taps for verification alerts and session-renewal failures. */
 object LosslessRenewLink {
     private val lock = Any()
     private val tokenCounter = AtomicLong(0L)
@@ -256,29 +512,48 @@ object LosslessRenewLink {
     val activeProgress: StateFlow<LosslessVerifyProgress?> = _activeProgress.asStateFlow()
 
     fun consume(activity: MainActivity, intent: Intent?) {
-        val provider = intent?.getStringExtra(LosslessReminderAlarms.EXTRA_PROVIDER)?.let(LosslessReminders::provider) ?: return
-        intent.removeExtra(LosslessReminderAlarms.EXTRA_PROVIDER)
+        if (intent == null) return
+        val verifyProviderId = intent.getStringExtra(LosslessReminderAlarms.EXTRA_VERIFY_PROVIDER)
+        val needsPerson = intent.getBooleanExtra(LosslessReminderAlarms.EXTRA_VERIFY_NEEDS_PERSON, false)
+        val renewProviderId = intent.getStringExtra(LosslessReminderAlarms.EXTRA_PROVIDER)
+        val (action, providerId) = classifyNotificationTap(verifyProviderId, needsPerson, renewProviderId)
+        if (action == NotificationIntentAction.NONE || providerId == null) return
+
         val app = activity.applicationContext
-        LosslessReminderAlarms.dismiss(app, provider)
-        MainScope().launch {
-            val outcome = runRenewing(
-                provider = provider,
-                onStart = { LosslessReminderAlarms.showVerifying(app, provider, LosslessVerifyStage.RENEWING) },
-                onEnd = { LosslessReminderAlarms.cancelVerifying(app, provider) },
-            ) {
-                LosslessReminders.renew(provider)
-            }
-            val message = when (outcome) {
-                is LosslessReminders.Outcome.Renewed -> app.getString(
-                    R.string.lossless_renewed_until, provider.label, formatEnd(app, outcome.untilMs),
-                )
-                LosslessReminders.Outcome.Failed -> {
-                    // KO: a transient renew failure leaves a valid session intact; only re-verify once it is no longer verified.
-                    if (requestVerifyOnRenewFailure(provider)) return@launch
-                    app.getString(R.string.lossless_renew_failed, provider.label)
+        when (action) {
+            NotificationIntentAction.OPEN_MANUAL_VERIFY, NotificationIntentAction.RETRY_VERIFY -> {
+                intent.removeExtra(LosslessReminderAlarms.EXTRA_VERIFY_PROVIDER)
+                intent.removeExtra(LosslessReminderAlarms.EXTRA_VERIFY_NEEDS_PERSON)
+                val provider = LosslessReminders.provider(providerId) ?: return
+                LosslessReminderAlarms.dismiss(app, provider)
+                if (action == NotificationIntentAction.OPEN_MANUAL_VERIFY) {
+                    LosslessAutoVerify.requestManualVerify(provider)
+                } else {
+                    LosslessAutoVerify.request(provider)
                 }
             }
-            Toast.makeText(app, message, Toast.LENGTH_LONG).show()
+            NotificationIntentAction.RENEW_SESSION -> {
+                intent.removeExtra(LosslessReminderAlarms.EXTRA_PROVIDER)
+                val provider = LosslessReminders.provider(providerId) ?: return
+                LosslessReminderAlarms.dismiss(app, provider)
+                MainScope().launch {
+                    val outcome = runRenewing(provider = provider) {
+                        LosslessReminders.renew(provider)
+                    }
+                    val message = when (outcome) {
+                        is LosslessReminders.Outcome.Renewed -> app.getString(
+                            R.string.lossless_renewed_until, provider.label, formatEnd(app, outcome.untilMs),
+                        )
+                        LosslessReminders.Outcome.Failed -> {
+                            // KO: a transient renew failure leaves a valid session intact; only re-verify once it is no longer verified.
+                            if (requestVerifyOnRenewFailure(provider)) return@launch
+                            app.getString(R.string.lossless_renew_failed, provider.label)
+                        }
+                    }
+                    Toast.makeText(app, message, Toast.LENGTH_LONG).show()
+                }
+            }
+            NotificationIntentAction.NONE -> Unit
         }
     }
 

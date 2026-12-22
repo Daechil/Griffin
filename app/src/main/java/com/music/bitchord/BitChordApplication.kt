@@ -157,17 +157,44 @@ class BitChordApplication : Application(), SingletonImageLoader.Factory, Configu
             }
             com.music.bitchord.data.sources.LosslessAutoVerify.install(
                 CoroutineScope(Dispatchers.Main),
-                needsPerson = { com.music.bitchord.data.sources.LosslessReminderAlarms.notifyNeedsVerify(this, it) },
-                onVerifyingChanged = { provider, active ->
-                    if (active) {
-                        com.music.bitchord.data.sources.LosslessReminderAlarms.showVerifying(
-                            context = this,
-                            provider = provider,
-                            stage = com.music.bitchord.data.sources.LosslessVerifyStage.VERIFYING,
-                        )
+                onBackgroundOutcome = { provider, outcome, alreadyAlerted ->
+                    when (outcome) {
+                        com.music.bitchord.data.sources.BackgroundVerifyOutcome.Granted ->
+                            com.music.bitchord.data.sources.LosslessReminderAlarms.notifySucceeded(this, provider)
+                        is com.music.bitchord.data.sources.BackgroundVerifyOutcome.NeedsPerson ->
+                            com.music.bitchord.data.sources.LosslessReminderAlarms.notifyNeedsVerify(this, provider, alreadyAlerted)
+                        is com.music.bitchord.data.sources.BackgroundVerifyOutcome.Failed ->
+                            com.music.bitchord.data.sources.LosslessReminderAlarms.notifyVerifyFailed(this, provider, alreadyAlerted)
+                    }
+                },
+                onForegroundResult = { provider, succeeded, errorMessage ->
+                    if (succeeded) {
+                        android.widget.Toast.makeText(
+                            this,
+                            getString(R.string.lossless_verified_toast, provider.label),
+                            android.widget.Toast.LENGTH_SHORT,
+                        ).show()
                     } else {
+                        com.music.bitchord.auth.toastVerifyFailed(this, provider, errorMessage)
+                    }
+                },
+                onProgressNotificationOps = { ops ->
+                    ops.cancel.forEach { provider ->
                         com.music.bitchord.data.sources.LosslessReminderAlarms.cancelVerifying(this, provider)
                     }
+                    ops.show?.let { progress ->
+                        com.music.bitchord.data.sources.LosslessReminderAlarms.showVerifying(
+                            context = this,
+                            provider = progress.provider,
+                            stage = progress.stage,
+                            queueIndex = progress.queueIndex,
+                            queueTotal = progress.queueTotal,
+                        )
+                    }
+                },
+                onSourceCancelled = { provider ->
+                    com.music.bitchord.data.sources.LosslessReminderAlarms.cancelVerifying(this, provider)
+                    com.music.bitchord.data.sources.LosslessReminderAlarms.dismiss(this, provider)
                 },
             )
             // Renews a session before it ends even with the app closed; a failure is a notification.

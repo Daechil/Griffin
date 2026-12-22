@@ -1,6 +1,8 @@
 package com.music.bitchord.auth
 
+import android.app.Activity
 import android.content.Context
+import android.content.ContextWrapper
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
@@ -33,7 +35,6 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -50,14 +51,15 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.music.bitchord.R
 import com.music.bitchord.data.TrackLog
-import com.music.bitchord.data.runCatchingCancellable
+import com.music.bitchord.data.sources.BootstrapResult
+import com.music.bitchord.data.sources.ForegroundReturnAction
+import com.music.bitchord.data.sources.InFlightKind
 import com.music.bitchord.data.sources.LosslessAutoVerify
-import com.music.bitchord.data.sources.LosslessQueuePosition
-import com.music.bitchord.data.sources.LosslessReminderAlarms
 import com.music.bitchord.data.sources.LosslessRenewLink
 import com.music.bitchord.data.sources.LosslessVerifyProgress
 import com.music.bitchord.data.sources.LosslessVerifyStage
 import com.music.bitchord.data.sources.lossless.LosslessProvider
+import com.music.bitchord.data.sources.resolveForegroundReturn
 import kotlinx.coroutines.delay
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
@@ -93,6 +95,22 @@ internal fun resolveBannerProgress(
     renewProgress: LosslessVerifyProgress?,
 ): LosslessVerifyProgress? = autoProgress ?: renewProgress
 
+/** Whether `ON_STOP` means the app actually moved to the background rather than recreating for a config change. */
+internal fun shouldStopSilentVerifyOnStop(
+    isChangingConfigurations: Boolean,
+    exchanging: Boolean,
+    settled: Boolean,
+): Boolean = !isChangingConfigurations && !exchanging && !settled
+
+internal fun Context.findActivity(): Activity? {
+    var current: Context? = this
+    while (current is ContextWrapper) {
+        if (current is Activity) return current
+        current = current.baseContext
+    }
+    return current as? Activity
+}
+
 /** How long the check may try without a person before it is shown. */
 private const val SILENT_MS = 12_000L
 private const val TAG = "BitChord"
@@ -108,11 +126,22 @@ fun LosslessAutoVerifyHost() {
     val pending by LosslessAutoVerify.pending.collectAsStateWithLifecycle()
     val autoProgress by LosslessAutoVerify.activeProgress.collectAsStateWithLifecycle()
     val renewProgress by LosslessRenewLink.activeProgress.collectAsStateWithLifecycle()
+    val manualRequested by LosslessAutoVerify.manualVerifyRequested.collectAsStateWithLifecycle()
     val provider = pending.firstOrNull()
     if (provider != null) {
         key(provider) {
-            var needsPerson by remember { mutableStateOf(false) }
-            var challengeUrl by remember { mutableStateOf<String?>(null) }
+            val initialManual = remember(provider) { LosslessAutoVerify.consumeManualVerify(provider) }
+            var needsPerson by remember { mutableStateOf(initialManual.first) }
+            var challengeUrl by remember { mutableStateOf(initialManual.second) }
+            LaunchedEffect(provider, manualRequested) {
+                if (provider in manualRequested) {
+                    val (direct, cachedUrl) = LosslessAutoVerify.consumeManualVerify(provider)
+                    if (direct) {
+                        if (!cachedUrl.isNullOrBlank()) challengeUrl = cachedUrl
+                        needsPerson = true
+                    }
+                }
+            }
             val done = { LosslessAutoVerify.finished(provider) }
             if (needsPerson) {
                 LosslessVerifyDialog(provider, initialUrl = challengeUrl, onDone = done)
@@ -232,18 +261,18 @@ private class UnseenWebView(context: Context) : WebView(context) {
 private fun SilentLosslessVerify(provider: LosslessProvider, onDone: () -> Unit, onNeedsPerson: (String?) -> Unit) {
     val context = LocalContext.current
     val root = LocalView.current.rootView as? ViewGroup
-    val scope = rememberCoroutineScope()
     val queuePositions by LosslessAutoVerify.queuePositions.collectAsStateWithLifecycle()
-    val position = queuePositions[provider] ?: LosslessQueuePosition(index = 1, total = 1)
+    val position = queuePositions[provider]
     var url by remember { mutableStateOf<String?>(null) }
-    var exchanging by remember { mutableStateOf(false) }
+    var exchanging by remember {
+        mutableStateOf(LosslessAutoVerify.inFlight.value[provider] == InFlightKind.EXCHANGING)
+    }
     var stopped by remember { mutableStateOf(false) }
     var settled by remember { mutableStateOf(false) }
     var tries by remember { mutableIntStateOf(0) }
     val unseen = remember { AtomicReference<WebView?>(null) }
     fun clearIndicators() {
         LosslessAutoVerify.clearProgress(provider)
-        LosslessReminderAlarms.cancelVerifying(context, provider)
     }
     fun drop() {
         unseen.getAndSet(null)?.let {
@@ -261,24 +290,24 @@ private fun SilentLosslessVerify(provider: LosslessProvider, onDone: () -> Unit,
     LaunchedEffect(provider, stage, position) {
         if (stage != null) {
             LosslessAutoVerify.reportStage(provider, stage)
-            LosslessReminderAlarms.showVerifying(
-                context = context,
-                provider = provider,
-                stage = stage,
-                queueIndex = position.index,
-                queueTotal = position.total,
-            )
-        } else {
+        } else if (LosslessAutoVerify.inFlight.value[provider] != InFlightKind.EXCHANGING) {
             clearIndicators()
         }
     }
     DisposableEffect(provider) {
-        onDispose { clearIndicators() }
+        onDispose {
+            if (LosslessAutoVerify.inFlight.value[provider] != InFlightKind.EXCHANGING) {
+                clearIndicators()
+            }
+        }
     }
 
     // Done here, not by leaving the composition: nothing recomposes while the app is stopped.
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) {
-        if (!exchanging) {
+        val changingConfig = context.findActivity()?.isChangingConfigurations == true
+        if (changingConfig) {
+            drop()
+        } else if (shouldStopSilentVerifyOnStop(isChangingConfigurations = false, exchanging = exchanging, settled = settled)) {
             TrackLog.d(TAG, "Auto verify ${provider.label}: stopped, app in the background")
             stopped = true
             clearIndicators()
@@ -287,32 +316,72 @@ private fun SilentLosslessVerify(provider: LosslessProvider, onDone: () -> Unit,
     }
     LifecycleEventEffect(Lifecycle.Event.ON_START) {
         if (stopped) {
-            stopped = false
-            url = null
-            tries++
+            val (directNeeds, cachedUrl) = LosslessAutoVerify.consumeManualVerify(provider)
+            when (
+                resolveForegroundReturn(
+                    verified = provider.session.verified.value,
+                    inFlight = LosslessAutoVerify.inFlight.value[provider],
+                    directNeedsPerson = directNeeds,
+                )
+            ) {
+                ForegroundReturnAction.ALREADY_VERIFIED_DONE -> {
+                    settled = true
+                    clearIndicators()
+                    onDone()
+                }
+                ForegroundReturnAction.WAIT_IN_FLIGHT_EXCHANGE -> {
+                    exchanging = true
+                    stopped = false
+                }
+                ForegroundReturnAction.AWAIT_IN_FLIGHT_BOOTSTRAP -> {
+                    stopped = false
+                    tries++
+                }
+                ForegroundReturnAction.OPEN_MANUAL_DIALOG -> {
+                    settled = true
+                    clearIndicators()
+                    onNeedsPerson(cachedUrl)
+                }
+                ForegroundReturnAction.START_OR_RESUME_SILENT -> {
+                    stopped = false
+                    url = null
+                    tries++
+                }
+            }
         }
     }
 
     LaunchedEffect(provider, tries) {
-        runCatchingCancellable { provider.session.verificationUrl() }
-            .onSuccess {
-                if (it.isNotEmpty()) {
-                    url = it
-                } else {
-                    TrackLog.d(TAG, "Auto verify ${provider.label}: granted outright")
-                    settled = true
-                    clearIndicators()
-                    Toast.makeText(context, context.getString(R.string.lossless_verified_toast, provider.label), Toast.LENGTH_SHORT).show()
-                    onDone()
-                }
+        if (settled || exchanging) return@LaunchedEffect
+        if (provider.session.verified.value) {
+            settled = true
+            clearIndicators()
+            onDone()
+            return@LaunchedEffect
+        }
+        when (val result = LosslessAutoVerify.awaitBootstrap(provider)) {
+            is BootstrapResult.Challenge -> {
+                if (stopped || !LosslessAutoVerify.foreground.value) return@LaunchedEffect
+                LosslessAutoVerify.recordChallengeUrl(provider, result.url)
+                url = result.url
             }
-            .onFailure {
+            BootstrapResult.Granted -> {
+                if (stopped || !LosslessAutoVerify.foreground.value) return@LaunchedEffect
+                TrackLog.d(TAG, "Auto verify ${provider.label}: granted outright")
+                settled = true
+                clearIndicators()
+                Toast.makeText(context, context.getString(R.string.lossless_verified_toast, provider.label), Toast.LENGTH_SHORT).show()
+                onDone()
+            }
+            is BootstrapResult.Failed -> {
+                if (stopped || !LosslessAutoVerify.foreground.value) return@LaunchedEffect
                 TrackLog.d(TAG, "Auto verify ${provider.label}: bootstrap failed")
                 settled = true
                 clearIndicators()
-                toastVerifyFailed(context, provider, it.message)
+                toastVerifyFailed(context, provider, result.message)
                 onDone()
             }
+        }
     }
 
     val current = url ?: return
@@ -330,9 +399,8 @@ private fun SilentLosslessVerify(provider: LosslessProvider, onDone: () -> Unit,
             if (!gate.tryClaimGrant()) return@loadVerification
             TrackLog.d(TAG, "Auto verify ${provider.label}: passed without a person")
             exchanging = true
-            scope.exchangeGrant(context, provider, grant) {
+            LosslessAutoVerify.exchangeGrant(provider, grant) {
                 settled = true
-                onDone()
             }
         }
         root.addView(view, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))

@@ -1,25 +1,46 @@
+@file:OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+
 package com.music.bitchord
 
+import android.app.NotificationManager
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import com.music.bitchord.auth.resolveBannerProgress
+import com.music.bitchord.auth.shouldStopSilentVerifyOnStop
 import com.music.bitchord.auth.silentVerifyStage
+import com.music.bitchord.data.sources.BackgroundVerifyOutcome
+import com.music.bitchord.data.sources.BootstrapResult
+import com.music.bitchord.data.sources.ForegroundReturnAction
+import com.music.bitchord.data.sources.InFlightKind
 import com.music.bitchord.data.sources.LosslessAutoVerify
 import com.music.bitchord.data.sources.LosslessQueuePosition
 import com.music.bitchord.data.sources.LosslessReminderAlarms
 import com.music.bitchord.data.sources.LosslessRenewLink
 import com.music.bitchord.data.sources.LosslessVerifyProgress
 import com.music.bitchord.data.sources.LosslessVerifyStage
+import com.music.bitchord.data.sources.NotificationBlockReason
+import com.music.bitchord.data.sources.NotificationIntentAction
+import com.music.bitchord.data.sources.ProgressNotificationOps
 import com.music.bitchord.data.sources.SourceConfig
 import com.music.bitchord.data.sources.SourceKind
 import com.music.bitchord.data.sources.SourceRegistry
+import com.music.bitchord.data.sources.VerifyNotificationKind
+import com.music.bitchord.data.sources.VerifyTapAction
+import com.music.bitchord.data.sources.classifyNotificationTap
 import com.music.bitchord.data.sources.lossless.LosslessProvider
 import com.music.bitchord.data.sources.lossless.LosslessReminders
 import com.music.bitchord.data.sources.lossless.LosslessStore
+import com.music.bitchord.data.sources.notificationBlockReason
+import com.music.bitchord.data.sources.resolveForegroundReturn
+import com.music.bitchord.data.sources.resolveProgressNotificationOps
+import com.music.bitchord.data.sources.shouldRunBackgroundVerify
+import com.music.bitchord.data.sources.verifyNotificationSpec
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -35,6 +56,7 @@ import org.junit.Test
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
 
 class LosslessAutoVerifyTest {
@@ -42,6 +64,7 @@ class LosslessAutoVerifyTest {
 
     @Before
     fun wire() {
+        LosslessAutoVerify.resetForTest()
         LosslessStore.read = { store[it] }
         LosslessStore.write = { k, v -> if (v == null) store.remove(k) else store[k] = v }
     }
@@ -49,7 +72,8 @@ class LosslessAutoVerifyTest {
     @After
     fun reset() {
         LosslessAutoVerify.setEnabled(false)
-        LosslessAutoVerify.clearProgress()
+        LosslessAutoVerify.resetForTest()
+        LosslessProvider.all.forEach { it.session.forget() }
         LosslessStore.read = { null }
         LosslessStore.write = { _, _ -> }
     }
@@ -243,6 +267,530 @@ class LosslessAutoVerifyTest {
         assertNull(resolveBannerProgress(null, null))
     }
 
+    // ---- Plan 5.2 #1-#4: verifyNotificationSpec -----------------------------
+
+    @Test
+    fun `verifyNotificationSpec suppresses all kinds while app is in foreground`() {
+        for (kind in VerifyNotificationKind.entries) {
+            val spec = verifyNotificationSpec(kind = kind, foreground = true)
+            assertFalse("$kind must not post in foreground", spec.shouldPost)
+        }
+    }
+
+    @Test
+    fun `verifyNotificationSpec builds background single and multi-provider progress specs`() {
+        val single = verifyNotificationSpec(
+            kind = VerifyNotificationKind.PROGRESS,
+            foreground = false,
+            queueIndex = 1,
+            queueTotal = 1,
+        )
+        assertTrue(single.shouldPost)
+        assertEquals(LosslessReminderAlarms.CHANNEL_PROGRESS_ID, single.channelId)
+        assertTrue(single.ongoing)
+        assertTrue(single.silent)
+        assertTrue(single.indeterminate)
+        assertEquals(LosslessReminderAlarms.PROGRESS_TIMEOUT_MS, single.timeoutMs)
+        assertFalse(single.cancelProgressBeforePost)
+        assertEquals(VerifyTapAction.OPEN_APP_ONLY, single.tapAction)
+
+        val multi = verifyNotificationSpec(
+            kind = VerifyNotificationKind.PROGRESS,
+            foreground = false,
+            queueIndex = 2,
+            queueTotal = 3,
+        )
+        assertTrue(multi.shouldPost)
+        assertFalse(multi.indeterminate)
+        assertEquals(3, multi.progressMax)
+        assertEquals(1, multi.progressCurrent)
+        assertEquals(LosslessReminderAlarms.PROGRESS_TIMEOUT_MS, multi.timeoutMs)
+    }
+
+    @Test
+    fun `verifyNotificationSpec configures succeeded, needs-person, and failed alerts with repeat muting`() {
+        val succeeded = verifyNotificationSpec(VerifyNotificationKind.SUCCEEDED, foreground = false)
+        assertTrue(succeeded.shouldPost)
+        assertEquals(LosslessReminderAlarms.CHANNEL_ID, succeeded.channelId)
+        assertFalse(succeeded.ongoing)
+        assertTrue(succeeded.silent)
+        assertEquals(LosslessReminderAlarms.SUCCESS_TIMEOUT_MS, succeeded.timeoutMs)
+        assertTrue(succeeded.cancelProgressBeforePost)
+        assertEquals(VerifyTapAction.OPEN_APP_ONLY, succeeded.tapAction)
+
+        val needsFirst = verifyNotificationSpec(VerifyNotificationKind.NEEDS_PERSON, foreground = false, alreadyAlerted = false)
+        val needsSecond = verifyNotificationSpec(VerifyNotificationKind.NEEDS_PERSON, foreground = false, alreadyAlerted = true)
+        assertEquals(LosslessReminderAlarms.CHANNEL_ID, needsFirst.channelId)
+        assertFalse(needsFirst.ongoing)
+        assertFalse(needsFirst.silent)
+        assertTrue(needsFirst.cancelProgressBeforePost)
+        assertEquals(VerifyTapAction.OPEN_MANUAL_VERIFY, needsFirst.tapAction)
+        assertTrue(needsSecond.silent)
+        assertEquals(VerifyTapAction.OPEN_MANUAL_VERIFY, needsSecond.tapAction)
+
+        val failFirst = verifyNotificationSpec(VerifyNotificationKind.FAILED, foreground = false, alreadyAlerted = false)
+        val failSecond = verifyNotificationSpec(VerifyNotificationKind.FAILED, foreground = false, alreadyAlerted = true)
+        assertEquals(LosslessReminderAlarms.CHANNEL_ID, failFirst.channelId)
+        assertFalse(failFirst.ongoing)
+        assertFalse(failFirst.silent)
+        assertTrue(failFirst.cancelProgressBeforePost)
+        assertEquals(VerifyTapAction.RETRY_VERIFY, failFirst.tapAction)
+        assertTrue(failSecond.silent)
+        assertEquals(VerifyTapAction.RETRY_VERIFY, failSecond.tapAction)
+    }
+
+    // ---- Plan 5.2 #5: resolveProgressNotificationOps ------------------------
+
+    @Test
+    fun `resolveProgressNotificationOps ignores initial null and only cancels previously shown progress`() {
+        val tidal = LosslessVerifyProgress(LosslessProvider.Tidal, LosslessVerifyStage.VERIFYING)
+        val qobuz = LosslessVerifyProgress(LosslessProvider.Qobuz, LosslessVerifyStage.VERIFYING)
+
+        // 1. Initial startup null in background -> complete no-op (never wipes existing alerts).
+        assertEquals(
+            ProgressNotificationOps(show = null, cancel = emptySet(), nextShown = emptySet()),
+            resolveProgressNotificationOps(prevShown = emptySet(), activeProgress = null, foreground = false),
+        )
+        // 2. Tidal starts in background -> show Tidal, cancel none.
+        assertEquals(
+            ProgressNotificationOps(show = tidal, cancel = emptySet(), nextShown = setOf(LosslessProvider.Tidal)),
+            resolveProgressNotificationOps(prevShown = emptySet(), activeProgress = tidal, foreground = false),
+        )
+        // 3. Tidal finishes in background -> cancel only Tidal's progress ID.
+        assertEquals(
+            ProgressNotificationOps(show = null, cancel = setOf(LosslessProvider.Tidal), nextShown = emptySet()),
+            resolveProgressNotificationOps(prevShown = setOf(LosslessProvider.Tidal), activeProgress = null, foreground = false),
+        )
+        // 4. App returns to foreground while Tidal active -> cancel Tidal progress notification.
+        assertEquals(
+            ProgressNotificationOps(show = null, cancel = setOf(LosslessProvider.Tidal), nextShown = emptySet()),
+            resolveProgressNotificationOps(prevShown = setOf(LosslessProvider.Tidal), activeProgress = tidal, foreground = true),
+        )
+        // 5. Queue advances Tidal -> Qobuz in background -> cancel Tidal, show Qobuz.
+        assertEquals(
+            ProgressNotificationOps(show = qobuz, cancel = setOf(LosslessProvider.Tidal), nextShown = setOf(LosslessProvider.Qobuz)),
+            resolveProgressNotificationOps(prevShown = setOf(LosslessProvider.Tidal), activeProgress = qobuz, foreground = false),
+        )
+    }
+
+    // ---- Plan 5.2 #6: notificationBlockReason -------------------------------
+
+    @Test
+    fun `notificationBlockReason distinguishes disabled notifications, disabled channel, and allowed`() {
+        assertEquals(
+            NotificationBlockReason.NOTIFICATIONS_DISABLED,
+            notificationBlockReason(notificationsEnabled = false, channelImportance = NotificationManager.IMPORTANCE_DEFAULT),
+        )
+        assertEquals(
+            NotificationBlockReason.CHANNEL_DISABLED,
+            notificationBlockReason(notificationsEnabled = true, channelImportance = NotificationManager.IMPORTANCE_NONE),
+        )
+        assertEquals(
+            NotificationBlockReason.ALLOWED,
+            notificationBlockReason(notificationsEnabled = true, channelImportance = NotificationManager.IMPORTANCE_LOW),
+        )
+        assertEquals(
+            NotificationBlockReason.ALLOWED,
+            notificationBlockReason(notificationsEnabled = true, channelImportance = null),
+        )
+    }
+
+    // ---- Plan 5.2 #7 & #8: shouldRunBackgroundVerify & manual dialog guard --
+
+    @Test
+    fun `shouldRunBackgroundVerify handles expiry and inPending while blocking when manual dialog is open`() {
+        assertTrue(
+            shouldRunBackgroundVerify(
+                wanted = true,
+                foreground = false,
+                verified = false,
+                expired = false,
+                inPending = true,
+                manualDialogOpen = false,
+            ),
+        )
+        assertTrue(
+            shouldRunBackgroundVerify(
+                wanted = true,
+                foreground = false,
+                verified = false,
+                expired = true,
+                inPending = false,
+                manualDialogOpen = false,
+            ),
+        )
+        assertFalse(
+            "manual dialog open must block background verify even when expired and inPending",
+            shouldRunBackgroundVerify(
+                wanted = true,
+                foreground = false,
+                verified = false,
+                expired = true,
+                inPending = true,
+                manualDialogOpen = true,
+            ),
+        )
+        assertFalse(
+            shouldRunBackgroundVerify(
+                wanted = true,
+                foreground = true,
+                verified = false,
+                expired = true,
+                inPending = true,
+                manualDialogOpen = false,
+            ),
+        )
+        assertFalse(
+            shouldRunBackgroundVerify(
+                wanted = true,
+                foreground = false,
+                verified = true,
+                expired = true,
+                inPending = true,
+                manualDialogOpen = false,
+            ),
+        )
+        assertFalse(
+            shouldRunBackgroundVerify(
+                wanted = false,
+                foreground = false,
+                verified = false,
+                expired = true,
+                inPending = true,
+                manualDialogOpen = false,
+            ),
+        )
+    }
+
+    @Test
+    fun `leaving while manual dialog is open skips that provider, keeps it in pending, and still verifies other queued sources`() = runTest {
+        LosslessAutoVerify.setEnabled(true)
+        LosslessAutoVerify.setForegroundForTest(false)
+        LosslessAutoVerify.request(LosslessProvider.Tidal)
+        LosslessAutoVerify.request(LosslessProvider.Qobuz)
+        LosslessAutoVerify.setManualDialogOpen(LosslessProvider.Tidal, true)
+
+        val tidalCalls = AtomicInteger(0)
+        val qobuzCalls = AtomicInteger(0)
+        val outcomes = mutableListOf<Pair<LosslessProvider, BackgroundVerifyOutcome>>()
+
+        val tidalResult = LosslessAutoVerify.tryInBackground(
+            provider = LosslessProvider.Tidal,
+            verificationUrl = { tidalCalls.incrementAndGet(); "" },
+            onOutcome = { p, o, _ -> outcomes += p to o },
+        )
+        assertNull("Tidal with manual dialog open must no-op", tidalResult)
+        assertEquals(0, tidalCalls.get())
+        assertTrue("Tidal must remain in pending so dialog survives return", LosslessProvider.Tidal in LosslessAutoVerify.pending.value)
+
+        val qobuzResult = LosslessAutoVerify.tryInBackground(
+            provider = LosslessProvider.Qobuz,
+            verificationUrl = { qobuzCalls.incrementAndGet(); "" },
+            onOutcome = { p, o, _ -> outcomes += p to o },
+        )
+        assertEquals(BackgroundVerifyOutcome.Granted, qobuzResult)
+        assertEquals(1, qobuzCalls.get())
+        assertEquals(listOf(LosslessProvider.Tidal), LosslessAutoVerify.pending.value)
+        assertEquals(listOf(LosslessProvider.Qobuz to BackgroundVerifyOutcome.Granted), outcomes)
+    }
+
+    // ---- Plan 5.2 #9: alert sound once per unverified window ----------------
+
+    @Test
+    fun `markAndCheckAlreadyAlerted sounds once until verified, source off, or auto verify off`() = runTest {
+        // 1. First alert sounds (alreadyAlerted = false), second is muted (alreadyAlerted = true).
+        assertFalse(LosslessAutoVerify.markAndCheckAlreadyAlerted(LosslessProvider.Tidal))
+        assertTrue(LosslessAutoVerify.markAndCheckAlreadyAlerted(LosslessProvider.Tidal))
+        // Independent per provider.
+        assertFalse(LosslessAutoVerify.markAndCheckAlreadyAlerted(LosslessProvider.Qobuz))
+
+        // 2. Manual clear / auto verify off resets suppression.
+        LosslessAutoVerify.setEnabled(false)
+        assertFalse(LosslessAutoVerify.markAndCheckAlreadyAlerted(LosslessProvider.Tidal))
+        assertTrue(LosslessAutoVerify.markAndCheckAlreadyAlerted(LosslessProvider.Tidal))
+        LosslessAutoVerify.clearAlerted(LosslessProvider.Tidal)
+
+        // 3. Session verified or source switched off resets suppression via install().
+        val configsBefore = SourceRegistry.configs.value
+        SourceRegistry.configs.value = listOf(
+            SourceConfig(kind = SourceKind.TIDAL, enabled = true),
+            SourceConfig(kind = SourceKind.QOBUZ, enabled = true),
+        )
+        try {
+            LosslessAutoVerify.setEnabled(true)
+            val cancelled = mutableListOf<LosslessProvider>()
+            LosslessAutoVerify.install(
+                backgroundScope,
+                onSourceCancelled = { cancelled += it },
+            ) {}
+            runCurrent()
+
+            assertFalse(LosslessAutoVerify.markAndCheckAlreadyAlerted(LosslessProvider.Tidal))
+            assertTrue(LosslessAutoVerify.markAndCheckAlreadyAlerted(LosslessProvider.Tidal))
+            // Tidal verified -> reset
+            store["zarz_session_tidal-web"] =
+                """{"install_id":"i","session_id":"s","session_secret":"k","expires_at":"2999-01-01T00:00:00Z"}"""
+            LosslessProvider.Tidal.session.reload()
+            runCurrent()
+            assertFalse("verified must reset alert sound suppression", LosslessAutoVerify.markAndCheckAlreadyAlerted(LosslessProvider.Tidal))
+
+            // Qobuz switched off -> reset and cancel callback fired
+            assertFalse(LosslessAutoVerify.markAndCheckAlreadyAlerted(LosslessProvider.Qobuz))
+            assertTrue(LosslessAutoVerify.markAndCheckAlreadyAlerted(LosslessProvider.Qobuz))
+            SourceRegistry.configs.value = listOf(
+                SourceConfig(kind = SourceKind.TIDAL, enabled = true),
+                SourceConfig(kind = SourceKind.QOBUZ, enabled = false),
+            )
+            runCurrent()
+            assertTrue(LosslessProvider.Qobuz in cancelled)
+            assertFalse("source off must reset alert sound suppression", LosslessAutoVerify.markAndCheckAlreadyAlerted(LosslessProvider.Qobuz))
+        } finally {
+            SourceRegistry.configs.value = configsBefore
+            LosslessProvider.Tidal.session.forget()
+        }
+    }
+
+    // ---- Plan 5.2 #10: resolveForegroundReturn ------------------------------
+
+    @Test
+    fun `resolveForegroundReturn covers verified, in-flight exchange, in-flight bootstrap, manual, and silent resume`() {
+        assertEquals(
+            ForegroundReturnAction.ALREADY_VERIFIED_DONE,
+            resolveForegroundReturn(verified = true, inFlight = null, directNeedsPerson = false),
+        )
+        assertEquals(
+            ForegroundReturnAction.WAIT_IN_FLIGHT_EXCHANGE,
+            resolveForegroundReturn(verified = false, inFlight = InFlightKind.EXCHANGING, directNeedsPerson = false),
+        )
+        assertEquals(
+            ForegroundReturnAction.AWAIT_IN_FLIGHT_BOOTSTRAP,
+            resolveForegroundReturn(verified = false, inFlight = InFlightKind.BOOTSTRAP, directNeedsPerson = false),
+        )
+        assertEquals(
+            ForegroundReturnAction.OPEN_MANUAL_DIALOG,
+            resolveForegroundReturn(verified = false, inFlight = null, directNeedsPerson = true),
+        )
+        assertEquals(
+            ForegroundReturnAction.START_OR_RESUME_SILENT,
+            resolveForegroundReturn(verified = false, inFlight = null, directNeedsPerson = false),
+        )
+    }
+
+    // ---- Plan 5.2 #11: awaitBootstrap single-flight -------------------------
+
+    @Test
+    fun `awaitBootstrap coalesces concurrent calls for the same provider into one broker request`() = runTest {
+        val gate = CompletableDeferred<String>()
+        val calls = AtomicInteger(0)
+
+        val first = async {
+            LosslessAutoVerify.awaitBootstrap(LosslessProvider.Tidal) {
+                calls.incrementAndGet()
+                gate.await()
+            }
+        }
+        val second = async {
+            LosslessAutoVerify.awaitBootstrap(LosslessProvider.Tidal) {
+                calls.incrementAndGet()
+                gate.await()
+            }
+        }
+        runCurrent()
+        assertEquals(1, calls.get())
+        assertEquals(InFlightKind.BOOTSTRAP, LosslessAutoVerify.inFlight.value[LosslessProvider.Tidal])
+
+        gate.complete("https://api.zarz.moe/v2/challenge?id=sf1")
+        assertEquals(BootstrapResult.Challenge("https://api.zarz.moe/v2/challenge?id=sf1"), first.await())
+        assertEquals(BootstrapResult.Challenge("https://api.zarz.moe/v2/challenge?id=sf1"), second.await())
+        assertNull(LosslessAutoVerify.inFlight.value[LosslessProvider.Tidal])
+    }
+
+    // ---- Plan 5.2 #12 & #13: tryInBackground 4 branches + cached challenge --
+
+    @Test
+    fun `tryInBackground splits Granted, NeedsPerson, Failed, and rethrows CancellationException while always cleaning up`() = runTest {
+        LosslessAutoVerify.setForegroundForTest(false)
+
+        // 1. Granted outright -> removes from pending and resets alert sound suppression.
+        run {
+            LosslessAutoVerify.request(LosslessProvider.Tidal)
+            LosslessAutoVerify.markAndCheckAlreadyAlerted(LosslessProvider.Tidal)
+            val events = mutableListOf<String>()
+            val outcome = LosslessAutoVerify.tryInBackground(
+                provider = LosslessProvider.Tidal,
+                onVerifyingChanged = { p, active -> events += "verifying:${p.id}:$active" },
+                verificationUrl = { "" },
+                onOutcome = { p, o, alerted -> events += "outcome:${p.id}:$o:$alerted" },
+            )
+            assertEquals(BackgroundVerifyOutcome.Granted, outcome)
+            assertEquals(
+                listOf(
+                    "verifying:tidal:true",
+                    "verifying:tidal:false",
+                    "outcome:tidal:Granted:false",
+                ),
+                events,
+            )
+            assertFalse(LosslessProvider.Tidal in LosslessAutoVerify.pending.value)
+            assertNull(LosslessAutoVerify.activeProgress.value)
+            assertFalse("granted must clear alerted state", LosslessAutoVerify.markAndCheckAlreadyAlerted(LosslessProvider.Tidal))
+            LosslessAutoVerify.clearAlerted(LosslessProvider.Tidal)
+        }
+
+        // 2. Challenge URL returned -> verifying cleared BEFORE NeedsPerson outcome.
+        run {
+            val events = mutableListOf<String>()
+            val outcome = LosslessAutoVerify.tryInBackground(
+                provider = LosslessProvider.Qobuz,
+                onVerifyingChanged = { p, active -> events += "verifying:${p.id}:$active" },
+                verificationUrl = { "https://api.zarz.moe/verify" },
+                onOutcome = { p, o, alerted -> events += "outcome:${p.id}:$o:$alerted" },
+            )
+            assertEquals(BackgroundVerifyOutcome.NeedsPerson("https://api.zarz.moe/verify"), outcome)
+            assertEquals(
+                listOf(
+                    "verifying:qobuz:true",
+                    "verifying:qobuz:false",
+                    "outcome:qobuz:NeedsPerson(challengeUrl=https://api.zarz.moe/verify):false",
+                ),
+                events,
+            )
+            assertNull(LosslessAutoVerify.activeProgress.value)
+        }
+
+        // 3. Regular exception -> verifying cleared and reported as Failed (not NeedsPerson).
+        run {
+            LosslessAutoVerify.resetForTest()
+            val events = mutableListOf<String>()
+            val outcome = LosslessAutoVerify.tryInBackground(
+                provider = LosslessProvider.Tidal,
+                onVerifyingChanged = { p, active -> events += "verifying:${p.id}:$active" },
+                verificationUrl = { throw IllegalStateException("broker down") },
+                onOutcome = { p, o, alerted -> events += "outcome:${p.id}:$o:$alerted" },
+            )
+            assertEquals(BackgroundVerifyOutcome.Failed("broker down"), outcome)
+            assertEquals(
+                listOf(
+                    "verifying:tidal:true",
+                    "verifying:tidal:false",
+                    "outcome:tidal:Failed(message=broker down):false",
+                ),
+                events,
+            )
+            assertNull(LosslessAutoVerify.activeProgress.value)
+        }
+
+        // 4. Cancellation -> verifying still cleared in finally and cancellation rethrown.
+        run {
+            LosslessAutoVerify.resetForTest()
+            val events = mutableListOf<String>()
+            val thrown = runCatching {
+                LosslessAutoVerify.tryInBackground(
+                    provider = LosslessProvider.Tidal,
+                    onVerifyingChanged = { p, active -> events += "verifying:${p.id}:$active" },
+                    verificationUrl = { throw CancellationException("cancelled") },
+                    onOutcome = { p, o, alerted -> events += "outcome:${p.id}:$o:$alerted" },
+                )
+            }.exceptionOrNull()
+            assertTrue(thrown is CancellationException)
+            assertEquals(listOf("verifying:tidal:true", "verifying:tidal:false"), events)
+            assertNull(LosslessAutoVerify.activeProgress.value)
+        }
+    }
+
+    @Test
+    fun `tryInBackground reuses recorded challenge URL without calling broker again`() = runTest {
+        LosslessAutoVerify.setForegroundForTest(false)
+        LosslessAutoVerify.recordChallengeUrl(LosslessProvider.Tidal, "https://api.zarz.moe/v2/challenge?id=cached")
+        val calls = AtomicInteger(0)
+        val outcomes = mutableListOf<Pair<BackgroundVerifyOutcome, Boolean>>()
+
+        val first = LosslessAutoVerify.tryInBackground(
+            provider = LosslessProvider.Tidal,
+            verificationUrl = { calls.incrementAndGet(); "" },
+            onOutcome = { _, o, alerted -> outcomes += o to alerted },
+        )
+        val second = LosslessAutoVerify.tryInBackground(
+            provider = LosslessProvider.Tidal,
+            verificationUrl = { calls.incrementAndGet(); "" },
+            onOutcome = { _, o, alerted -> outcomes += o to alerted },
+        )
+
+        assertEquals(0, calls.get())
+        assertEquals(BackgroundVerifyOutcome.NeedsPerson("https://api.zarz.moe/v2/challenge?id=cached"), first)
+        assertEquals(BackgroundVerifyOutcome.NeedsPerson("https://api.zarz.moe/v2/challenge?id=cached"), second)
+        assertEquals(
+            listOf(
+                BackgroundVerifyOutcome.NeedsPerson("https://api.zarz.moe/v2/challenge?id=cached") to false,
+                BackgroundVerifyOutcome.NeedsPerson("https://api.zarz.moe/v2/challenge?id=cached") to true,
+            ),
+            outcomes,
+        )
+    }
+
+    // ---- Plan 5.2 #14: exchangeGrant result routing -------------------------
+
+    @Test
+    fun `exchangeGrant routes results to foreground Toast or background notification and clears inFlight`() = runTest {
+        val fgEvents = mutableListOf<Triple<LosslessProvider, Boolean, String?>>()
+        val bgEvents = mutableListOf<Triple<LosslessProvider, BackgroundVerifyOutcome, Boolean>>()
+        LosslessAutoVerify.install(
+            backgroundScope,
+            onBackgroundOutcome = { p, o, alerted -> bgEvents += Triple(p, o, alerted) },
+            onForegroundResult = { p, ok, msg -> fgEvents += Triple(p, ok, msg) },
+        ) {}
+        runCurrent()
+
+        // 1. Foreground success
+        LosslessAutoVerify.setForegroundForTest(true)
+        LosslessAutoVerify.exchangeGrant(LosslessProvider.Tidal, "gr_1", complete = { _, _ -> })
+        runCurrent()
+        assertEquals(listOf(Triple(LosslessProvider.Tidal, true, null)), fgEvents)
+        assertTrue(bgEvents.isEmpty())
+        assertNull(LosslessAutoVerify.inFlight.value[LosslessProvider.Tidal])
+        assertNull(LosslessAutoVerify.activeProgress.value)
+
+        // 2. Foreground failure
+        fgEvents.clear()
+        LosslessAutoVerify.exchangeGrant(LosslessProvider.Tidal, "gr_2", complete = { _, _ -> throw IllegalStateException("bad grant") })
+        runCurrent()
+        assertEquals(listOf(Triple(LosslessProvider.Tidal, false, "bad grant")), fgEvents)
+        assertTrue(bgEvents.isEmpty())
+
+        // 3. Background success (leaving mid-exchange finishes and notifies in background)
+        fgEvents.clear()
+        val gate = CompletableDeferred<Unit>()
+        LosslessAutoVerify.setForegroundForTest(true)
+        LosslessAutoVerify.exchangeGrant(LosslessProvider.Qobuz, "gr_3", complete = { _, _ -> gate.await() })
+        assertEquals(InFlightKind.EXCHANGING, LosslessAutoVerify.inFlight.value[LosslessProvider.Qobuz])
+        assertEquals(LosslessVerifyStage.EXCHANGING, LosslessAutoVerify.activeProgress.value?.stage)
+        // User leaves app while exchange is in flight
+        LosslessAutoVerify.setForegroundForTest(false)
+        gate.complete(Unit)
+        runCurrent()
+        assertTrue(fgEvents.isEmpty())
+        assertEquals(listOf(Triple(LosslessProvider.Qobuz, BackgroundVerifyOutcome.Granted, false)), bgEvents)
+        assertNull(LosslessAutoVerify.inFlight.value[LosslessProvider.Qobuz])
+        assertNull(LosslessAutoVerify.activeProgress.value)
+
+        // 4. Background failure -> 1st sounds, 2nd silent
+        bgEvents.clear()
+        LosslessAutoVerify.exchangeGrant(LosslessProvider.Tidal, "gr_4", complete = { _, _ -> throw IllegalStateException("timeout") })
+        runCurrent()
+        LosslessAutoVerify.exchangeGrant(LosslessProvider.Tidal, "gr_5", complete = { _, _ -> throw IllegalStateException("timeout2") })
+        runCurrent()
+        assertTrue(fgEvents.isEmpty())
+        assertEquals(
+            listOf(
+                Triple(LosslessProvider.Tidal, BackgroundVerifyOutcome.Failed("timeout"), false),
+                Triple(LosslessProvider.Tidal, BackgroundVerifyOutcome.Failed("timeout2"), true),
+            ),
+            bgEvents,
+        )
+    }
+
+    // ---- Plan 5.2 #15: progress vs result notification IDs ------------------
+
     @Test
     fun `verifyProgressNotificationId avoids collisions with failure IDs and separates providers`() {
         val tidalProgress = LosslessReminderAlarms.verifyProgressNotificationId(LosslessProvider.Tidal.id)
@@ -254,64 +802,93 @@ class LosslessAutoVerifyTest {
         assertEquals("lossless_verify_progress", LosslessReminderAlarms.CHANNEL_PROGRESS_ID)
     }
 
+    // ---- Pure rules: config change, notification tap routing, manual request -
+
     @Test
-    fun `tryInBackground always releases verifying callback in finally on success, failure, error, and cancellation`() = runTest {
-        // 1. Granted outright
-        run {
-            val events = mutableListOf<String>()
-            LosslessAutoVerify.tryInBackground(
-                provider = LosslessProvider.Tidal,
-                needsPerson = { events += "needsPerson:${it.id}" },
-                onVerifyingChanged = { p, active -> events += "verifying:${p.id}:$active" },
-                verificationUrl = { "" },
-            )
-            assertEquals(listOf("verifying:tidal:true", "verifying:tidal:false"), events)
-        }
+    fun `configuration change is not treated as leaving the app`() {
+        assertFalse(
+            "config change must not stop silent verification",
+            shouldStopSilentVerifyOnStop(isChangingConfigurations = true, exchanging = false, settled = false),
+        )
+        assertFalse(
+            "active token exchange must not stop on background",
+            shouldStopSilentVerifyOnStop(isChangingConfigurations = false, exchanging = true, settled = false),
+        )
+        assertFalse(
+            shouldStopSilentVerifyOnStop(isChangingConfigurations = false, exchanging = false, settled = true),
+        )
+        assertTrue(
+            shouldStopSilentVerifyOnStop(isChangingConfigurations = false, exchanging = false, settled = false),
+        )
+    }
 
-        // 2. Challenge URL returned -> verifying cleared BEFORE needsPerson notification
-        run {
-            val events = mutableListOf<String>()
-            LosslessAutoVerify.tryInBackground(
-                provider = LosslessProvider.Qobuz,
-                needsPerson = { events += "needsPerson:${it.id}" },
-                onVerifyingChanged = { p, active -> events += "verifying:${p.id}:$active" },
-                verificationUrl = { "https://api.zarz.moe/verify" },
-            )
-            assertEquals(
-                listOf("verifying:qobuz:true", "verifying:qobuz:false", "needsPerson:qobuz"),
-                events,
-            )
-        }
+    @Test
+    fun `classifyNotificationTap routes needs-person directly to captcha and never loops progress taps into renew`() {
+        assertEquals(
+            NotificationIntentAction.OPEN_MANUAL_VERIFY to "tidal",
+            classifyNotificationTap(verifyProviderId = "tidal", needsPerson = true, renewProviderId = null),
+        )
+        assertEquals(
+            NotificationIntentAction.RETRY_VERIFY to "qobuz",
+            classifyNotificationTap(verifyProviderId = "qobuz", needsPerson = false, renewProviderId = null),
+        )
+        assertEquals(
+            NotificationIntentAction.RENEW_SESSION to "tidal",
+            classifyNotificationTap(verifyProviderId = null, needsPerson = false, renewProviderId = "tidal"),
+        )
+        // Progress / success notification has no extras -> NONE (never triggers renew loop).
+        assertEquals(
+            NotificationIntentAction.NONE to null,
+            classifyNotificationTap(verifyProviderId = null, needsPerson = false, renewProviderId = null),
+        )
+    }
 
-        // 3. Regular exception -> verifying cleared and falls back to needsPerson
-        run {
-            val events = mutableListOf<String>()
-            LosslessAutoVerify.tryInBackground(
-                provider = LosslessProvider.Tidal,
-                needsPerson = { events += "needsPerson:${it.id}" },
-                onVerifyingChanged = { p, active -> events += "verifying:${p.id}:$active" },
-                verificationUrl = { throw IllegalStateException("broker down") },
-            )
-            assertEquals(
-                listOf("verifying:tidal:true", "verifying:tidal:false", "needsPerson:tidal"),
-                events,
-            )
-        }
+    @Test
+    fun `requestManualVerify queues provider at front and consumeManualVerify delivers cached challenge once`() {
+        LosslessAutoVerify.request(LosslessProvider.Qobuz)
+        LosslessAutoVerify.recordChallengeUrl(LosslessProvider.Tidal, "https://api.zarz.moe/v2/challenge?id=tap1")
+        LosslessAutoVerify.requestManualVerify(LosslessProvider.Tidal)
 
-        // 4. Cancellation -> verifying still cleared in finally and cancellation rethrown
-        run {
-            val events = mutableListOf<String>()
-            val thrown = runCatching {
-                LosslessAutoVerify.tryInBackground(
-                    provider = LosslessProvider.Tidal,
-                    needsPerson = { events += "needsPerson:${it.id}" },
-                    onVerifyingChanged = { p, active -> events += "verifying:${p.id}:$active" },
-                    verificationUrl = { throw CancellationException("cancelled") },
-                )
-            }.exceptionOrNull()
-            assertTrue(thrown is CancellationException)
-            assertEquals(listOf("verifying:tidal:true", "verifying:tidal:false"), events)
-        }
+        assertEquals(listOf(LosslessProvider.Tidal, LosslessProvider.Qobuz), LosslessAutoVerify.pending.value)
+        assertEquals(
+            true to "https://api.zarz.moe/v2/challenge?id=tap1",
+            LosslessAutoVerify.consumeManualVerify(LosslessProvider.Tidal),
+        )
+        assertEquals(
+            false to "https://api.zarz.moe/v2/challenge?id=tap1",
+            LosslessAutoVerify.consumeManualVerify(LosslessProvider.Tidal),
+        )
+    }
+
+    @Test
+    fun `central progress notification observer stays silent at startup and cancels only shown providers on foreground return`() = runTest {
+        val opsLog = mutableListOf<ProgressNotificationOps>()
+        LosslessAutoVerify.install(
+            backgroundScope,
+            onProgressNotificationOps = { opsLog += it },
+        ) {}
+        runCurrent()
+        assertTrue("startup null must not emit cancel ops", opsLog.isEmpty())
+
+        // Progress in foreground -> no notification ops.
+        LosslessAutoVerify.setForegroundForTest(true)
+        LosslessAutoVerify.reportStage(LosslessProvider.Tidal, LosslessVerifyStage.VERIFYING)
+        runCurrent()
+        assertTrue("foreground progress must never post notifications", opsLog.isEmpty())
+
+        // Leave to background while active -> show Tidal progress notification.
+        LosslessAutoVerify.setForegroundForTest(false)
+        runCurrent()
+        assertEquals(1, opsLog.size)
+        assertEquals(LosslessProvider.Tidal, opsLog[0].show?.provider)
+        assertTrue(opsLog[0].cancel.isEmpty())
+
+        // Return to foreground -> cancel only Tidal's progress notification.
+        LosslessAutoVerify.setForegroundForTest(true)
+        runCurrent()
+        assertEquals(2, opsLog.size)
+        assertNull(opsLog[1].show)
+        assertEquals(setOf(LosslessProvider.Tidal), opsLog[1].cancel)
     }
 
     @Test
