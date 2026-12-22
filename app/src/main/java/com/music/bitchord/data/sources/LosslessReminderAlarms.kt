@@ -166,20 +166,37 @@ object LosslessReminderAlarms {
         val app = context.applicationContext
         LosslessReminders.watch(
             scope,
-            cancel = { provider -> LosslessReminders.LEADS_MINUTES.forEach { alarms(app).cancel(alarm(app, provider, it)) } },
+            cancel = { provider -> cancelAll(app, provider) },
             schedule = { provider, minutes, at -> schedule(app, provider, minutes, at) },
         )
     }
 
-    /** A reboot drops every alarm: set again each lead still ahead of the sessions held now. */
+    /** A reboot or upgrade drops or changes alarms: clear old slots (including retired 360m) and re-arm active leads. */
     fun rearm(context: Context) {
         val app = context.applicationContext
         val now = System.currentTimeMillis()
         LosslessProvider.all.forEach { provider ->
+            cancelAll(app, provider)
             val end = provider.session.expiresAtMs.value ?: return@forEach
-            LosslessReminders.LEADS_MINUTES.forEach { lead ->
-                val at = end - lead * 60_000L
-                if (at > now) schedule(app, provider, lead, at)
+            LosslessReminders.leadsToSchedule(end, now).forEach { (lead, at) ->
+                schedule(app, provider, lead, at)
+            }
+        }
+    }
+
+    private fun cancelAll(context: Context, provider: LosslessProvider) {
+        val manager = alarms(context)
+        (LosslessReminders.LEADS_MINUTES + LosslessReminders.RETIRED_LEADS_MINUTES).forEach { minutes ->
+            PendingIntent.getBroadcast(
+                context,
+                requestCode(provider, minutes),
+                Intent(context, LosslessReminderReceiver::class.java)
+                    .putExtra(EXTRA_PROVIDER, provider.id)
+                    .putExtra(EXTRA_MINUTES, minutes),
+                PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE,
+            )?.let { existing ->
+                manager.cancel(existing)
+                existing.cancel()
             }
         }
     }
@@ -449,7 +466,7 @@ class LosslessReminderReceiver : BroadcastReceiver() {
         val pending = goAsync()
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             try {
-                // GRIFFIN: silent early-renewal slots (360m, 180m) must never show failure notifications.
+                // GRIFFIN: silent early-renewal slot (180m) and retired slots (360m) must never show failure notifications.
                 LosslessReminders.handleAlarm(provider, minutes) {
                     LosslessReminderAlarms.notifyFailed(app, provider, minutes)
                 }

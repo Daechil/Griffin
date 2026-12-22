@@ -11,6 +11,10 @@ import com.music.bitchord.data.sources.SourceStream
 import com.music.bitchord.data.sources.StreamFormat
 import com.music.bitchord.data.sources.StreamRequest
 import com.music.bitchord.data.sources.TrackMatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -36,6 +40,8 @@ class LosslessCore5Test {
         LosslessStore.write = { key, value -> store[key] = value }
         ZarzSession.sharedThrottle.reset()
         LosslessProvider.httpForTest = null
+        LosslessProvider.Tidal.session.clock = System::currentTimeMillis
+        LosslessProvider.Qobuz.session.clock = System::currentTimeMillis
         LosslessProvider.Tidal.session.transportReplyForTest = null
         LosslessProvider.Qobuz.session.transportReplyForTest = null
         LosslessProvider.Tidal.session.forget()
@@ -46,6 +52,8 @@ class LosslessCore5Test {
     fun tearDown() {
         runBlocking { LosslessProvider.Tidal.tokenCache.clear() }
         LosslessProvider.httpForTest = null
+        LosslessProvider.Tidal.session.clock = System::currentTimeMillis
+        LosslessProvider.Qobuz.session.clock = System::currentTimeMillis
         LosslessProvider.Tidal.session.transportReplyForTest = null
         LosslessProvider.Qobuz.session.transportReplyForTest = null
         LosslessProvider.Tidal.session.forget()
@@ -162,9 +170,9 @@ class LosslessCore5Test {
 
     @Test
     fun silentEarlyLeadsNeverFireFailureNotificationsWhileFinalLeadsDo() = runBlocking {
-        assertEquals(listOf(360, 180), LosslessReminders.SILENT_LEADS_MINUTES)
+        assertEquals(listOf(180), LosslessReminders.SILENT_LEADS_MINUTES)
         assertEquals(listOf(60, 30), LosslessReminders.NOTIFYING_LEADS_MINUTES)
-        assertEquals(listOf(360, 180, 60, 30), LosslessReminders.LEADS_MINUTES)
+        assertEquals(listOf(180, 60, 30), LosslessReminders.LEADS_MINUTES)
 
         // Unverified session guarantees renew() returns Outcome.Failed.
         LosslessProvider.Tidal.session.forget()
@@ -174,13 +182,169 @@ class LosslessCore5Test {
             val outcome = LosslessReminders.handleAlarm(LosslessProvider.Tidal, silentLead) { notifications++ }
             assertTrue(outcome is LosslessReminders.Outcome.Failed)
         }
-        assertEquals("silent 6h/3h leads must never fire failure notifications", 0, notifications)
+        assertEquals("silent 3h and retired 6h leads must never fire failure notifications", 0, notifications)
 
         for (notifyingLead in listOf(60, 30)) {
             val outcome = LosslessReminders.handleAlarm(LosslessProvider.Tidal, notifyingLead) { notifications++ }
             assertTrue(outcome is LosslessReminders.Outcome.Failed)
         }
         assertEquals("60m and 30m leads must notify on failure", 2, notifications)
+
+        // Retired 360m alarm firing on a verified session must not trigger a broker renewal either.
+        val future = Instant.now().plus(Duration.ofHours(6)).toString()
+        store["zarz_session_tidal-web"] =
+            """{"install_id":"0123456789abcdef0123456789abcdef","session_id":"t1","session_secret":"tk1","expires_at":"$future"}"""
+        LosslessProvider.Tidal.session.reload()
+        var brokerCalls = 0
+        LosslessProvider.Tidal.session.transportReplyForTest = { _, _, _, _ ->
+            brokerCalls++
+            ZarzSession.TestReply(200, """{"session_id":"t2","session_secret":"tk2","expires_at":"$future"}""")
+        }
+        val retiredOutcome = LosslessReminders.handleAlarm(LosslessProvider.Tidal, 360) { notifications++ }
+        assertTrue(retiredOutcome is LosslessReminders.Outcome.Failed)
+        assertEquals("retired 360m alarm must not call broker", 0, brokerCalls)
+        assertEquals("retired 360m alarm must not notify", 2, notifications)
+    }
+
+    @Test
+    fun alarmDrivenRenewalsNeverLoopAcrossSessionLengthsAndClockSkews() = runBlocking {
+        val baseNow = Instant.parse("2026-12-23T00:00:00Z").toEpochMilli()
+        val horizonMs = 24L * 60L * 60_000L
+        val androidMinAlarmDelayMs = 5_000L
+        val sessionLengthsMin = listOf(360L, 180L, 60L, 30L)
+        val deviceClockSkewsMs = listOf(-2_000L, 0L, 2_000L) // negative = device behind server
+
+        // Boundary check for the shared 15-minute scheduling guard.
+        assertTrue(
+            LosslessReminders.leadsToSchedule(
+                endMs = baseNow + 180L * 60_000L + 15L * 60_000L - 1L,
+                nowMs = baseNow,
+            ).none { it.first == 180 },
+        )
+        assertTrue(
+            LosslessReminders.leadsToSchedule(
+                endMs = baseNow + 180L * 60_000L + 15L * 60_000L,
+                nowMs = baseNow,
+            ).any { it.first == 180 },
+        )
+
+        for (sessionLenMin in sessionLengthsMin) {
+            val sessionLenMs = sessionLenMin * 60_000L
+            for (skewMs in deviceClockSkewsMs) {
+                LosslessProvider.Tidal.session.forget()
+                LosslessProvider.Qobuz.session.forget()
+                ZarzSession.sharedThrottle.reset()
+
+                var deviceNow = baseNow
+                LosslessProvider.Tidal.session.clock = { deviceNow }
+
+                var seq = 0
+                val initialExpiry = Instant.ofEpochMilli(deviceNow - skewMs + sessionLenMs).toString()
+                store["zarz_session_tidal-web"] =
+                    """{"install_id":"0123456789abcdef0123456789abcdef","session_id":"s0","session_secret":"k0","expires_at":"$initialExpiry"}"""
+                LosslessProvider.Tidal.session.reload()
+
+                val renewalTimes = mutableListOf<Long>()
+                LosslessProvider.Tidal.session.transportReplyForTest = { _, _, _, _ ->
+                    seq++
+                    renewalTimes += deviceNow
+                    val nextExpiry = Instant.ofEpochMilli(deviceNow - skewMs + sessionLenMs).toString()
+                    ZarzSession.TestReply(
+                        200,
+                        """{"session_id":"s$seq","session_secret":"k$seq","expires_at":"$nextExpiry"}""",
+                    )
+                }
+
+                // Simulated AlarmManager per provider: lead -> clamped fireAtMs.
+                val alarms = mutableMapOf<Int, Long>()
+                val watchScope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+                try {
+                    LosslessReminders.watch(
+                        scope = watchScope,
+                        cancel = { provider -> if (provider == LosslessProvider.Tidal) alarms.clear() },
+                        schedule = { provider, lead, at ->
+                            if (provider == LosslessProvider.Tidal) {
+                                alarms[lead] = maxOf(at, deviceNow + androidMinAlarmDelayMs)
+                            }
+                        },
+                        nowMs = { deviceNow },
+                    )
+
+                    var steps = 0
+                    while (steps < 200) {
+                        val next = alarms.entries.minByOrNull { it.value } ?: break
+                        if (next.value > baseNow + horizonMs) break
+                        alarms.remove(next.key)
+                        deviceNow = next.value
+                        steps++
+                        val outcome = LosslessReminders.handleAlarm(LosslessProvider.Tidal, next.key) {}
+                        assertTrue("session=${sessionLenMin}m skew=${skewMs}ms step=$steps", outcome is LosslessReminders.Outcome.Renewed)
+                    }
+                    assertTrue(
+                        "alarm storm detected for session=${sessionLenMin}m skew=${skewMs}ms (steps=$steps)",
+                        steps < 200,
+                    )
+                } finally {
+                    watchScope.cancel()
+                }
+
+                val maxExpected = when (sessionLenMin) {
+                    360L -> 10
+                    180L -> 14
+                    60L -> 52
+                    30L -> 0
+                    else -> error("unexpected length")
+                }
+                assertTrue(
+                    "session=${sessionLenMin}m skew=${skewMs}ms had ${renewalTimes.size} renewals (> $maxExpected)",
+                    renewalTimes.size <= maxExpected,
+                )
+                for (i in 1 until renewalTimes.size) {
+                    val gap = renewalTimes[i] - renewalTimes[i - 1]
+                    assertTrue(
+                        "session=${sessionLenMin}m skew=${skewMs}ms renewal gap ${gap}ms < 15m",
+                        gap >= LosslessReminders.MIN_ALARM_DELAY_MS,
+                    )
+                }
+            }
+        }
+    }
+
+    @Test
+    fun shortSessionDueRefreshIsThrottledToFifteenMinutes() = runBlocking {
+        var nowMs = Instant.parse("2026-12-23T00:00:00Z").toEpochMilli()
+        val sessionLenMs = 30L * 60_000L
+        LosslessProvider.Tidal.session.clock = { nowMs }
+        val initialExpiry = Instant.ofEpochMilli(nowMs + sessionLenMs).toString()
+        store["zarz_session_tidal-web"] =
+            """{"install_id":"0123456789abcdef0123456789abcdef","session_id":"s0","session_secret":"k0","expires_at":"$initialExpiry"}"""
+        LosslessProvider.Tidal.session.reload()
+
+        var seq = 0
+        val refreshTimes = mutableListOf<Long>()
+        LosslessProvider.Tidal.session.transportReplyForTest = { _, url, _, _ ->
+            if ("/session/refresh" in url) {
+                seq++
+                refreshTimes += nowMs
+                val nextExpiry = Instant.ofEpochMilli(nowMs + sessionLenMs).toString()
+                ZarzSession.TestReply(200, """{"session_id":"s$seq","session_secret":"k$seq","expires_at":"$nextExpiry"}""")
+            } else {
+                ZarzSession.TestReply(200, """{"ok":true}""")
+            }
+        }
+
+        // Simulate 5-minute watchExpiry ticks + API calls over 2 hours on a 30-minute session.
+        repeat(24) {
+            LosslessProvider.Tidal.session.renewOrCheck()
+            LosslessProvider.Tidal.session.get("/qbz/track/search")
+            nowMs += 5L * 60_000L
+        }
+
+        assertTrue("expected <= 8 due refreshes over 2h, got ${refreshTimes.size}", refreshTimes.size in 1..8)
+        for (i in 1 until refreshTimes.size) {
+            val gap = refreshTimes[i] - refreshTimes[i - 1]
+            assertTrue("due refresh gap ${gap}ms < 15m", gap >= ZarzSession.MIN_DUE_REFRESH_INTERVAL_MS)
+        }
     }
 
     @Test

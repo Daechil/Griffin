@@ -271,6 +271,7 @@ class ZarzSession(
     private var forgetGeneration = 0L
     private var lastEarlyRenewAttemptMs = Long.MIN_VALUE
     private var lastBootstrapFailureMs = Long.MIN_VALUE
+    private var lastRefreshSuccessMs = Long.MIN_VALUE
     private var activeRefresh: Deferred<RefreshOutcome>? = null
     @Volatile private var record: Record = LosslessStore.read(key)
         ?.let { runCatching { json.decodeFromString(Record.serializer(), it) }.getOrNull() }
@@ -453,6 +454,7 @@ class ZarzSession(
             forgetGeneration++
             lastEarlyRenewAttemptMs = Long.MIN_VALUE
             lastBootstrapFailureMs = Long.MIN_VALUE
+            lastRefreshSuccessMs = Long.MIN_VALUE
             val next = record.cleared()
             next to applyStateLocked(next, clearExpiredIfValid = false)
         }
@@ -484,6 +486,7 @@ class ZarzSession(
         if (session.isNotBlank() && body.str("session_secret").isNotBlank()) {
             val committed = synchronized(stateLock) {
                 if (forgetGeneration != startForgetGen) return@synchronized null
+                lastRefreshSuccessMs = clock()
                 val next = record.copy(
                     sessionId = session,
                     sessionSecret = body.str("session_secret"),
@@ -525,6 +528,7 @@ class ZarzSession(
         }
         val committed = synchronized(stateLock) {
             if (forgetGeneration != startForgetGen) return@synchronized null
+            lastRefreshSuccessMs = clock()
             val next = record.copy(
                 sessionId = fields.str("session_id"),
                 sessionSecret = fields.str("session_secret"),
@@ -885,6 +889,7 @@ class ZarzSession(
         if (sessionId.isNotBlank() && sessionSecret.isNotBlank()) {
             val committed = synchronized(stateLock) {
                 if (forgetGeneration != startForgetGen) return@synchronized null
+                lastRefreshSuccessMs = clock()
                 val next = record.copy(
                     sessionId = sessionId,
                     sessionSecret = sessionSecret,
@@ -901,6 +906,19 @@ class ZarzSession(
         if (challenge.isNotBlank()) RecoveryResult.Challenge(challenge) else RecoveryResult.Rejected
     }
 
+    /** Must be called while holding [stateLock]. */
+    private fun isDueRefreshLocked(snap: Record, now: Instant): Boolean {
+        val expiry = snap.expiry() ?: return false
+        if (Duration.between(now, expiry) > Duration.ofHours(1)) return false
+        val nowMs = now.toEpochMilli()
+        if (lastRefreshSuccessMs != Long.MIN_VALUE && nowMs >= lastRefreshSuccessMs &&
+            nowMs - lastRefreshSuccessMs < MIN_DUE_REFRESH_INTERVAL_MS
+        ) {
+            return false
+        }
+        return true
+    }
+
     /** Mornye refreshes within the last hour of a session's life; a failure leaves the old one in use. */
     private suspend fun refresh(onlyIfDue: Boolean, foreground: Boolean = false): Boolean =
         runSingleFlightRefresh(onlyIfDue = onlyIfDue, foreground = foreground) is RefreshOutcome.Renewed
@@ -915,12 +933,11 @@ class ZarzSession(
         var startedHere = false
         val deferred: Deferred<RefreshOutcome> = synchronized(refreshLock) {
             activeRefresh?.takeIf { it.isActive }?.let { return@synchronized it }
-            val snap = synchronized(stateLock) { record }
-            if (!snap.usable(now)) return RefreshOutcome.Skipped
-            val expiry = snap.expiry()
-            if (onlyIfDue && (expiry == null || Duration.between(now, expiry) > Duration.ofHours(1))) {
-                return RefreshOutcome.NotDue
+            val (snap, due) = synchronized(stateLock) {
+                record to (!onlyIfDue || isDueRefreshLocked(record, now))
             }
+            if (!snap.usable(now)) return RefreshOutcome.Skipped
+            if (!due) return RefreshOutcome.NotDue
             val created = refreshScope.async(start = CoroutineStart.LAZY) {
                 performRefreshLocked(onlyIfDue = onlyIfDue, foreground = foreground)
             }
@@ -939,28 +956,33 @@ class ZarzSession(
 
     private suspend fun performRefreshLocked(onlyIfDue: Boolean, foreground: Boolean): RefreshOutcome = mutex.withLock {
         val now = nowInstant()
-        val (snap, startGen, startForgetGen) = synchronized(stateLock) {
-            Triple(record, generation, forgetGeneration)
+        lateinit var currentSnap: Record
+        var gen = 0L
+        var forgetGen = 0L
+        var due = false
+        synchronized(stateLock) {
+            currentSnap = record
+            gen = generation
+            forgetGen = forgetGeneration
+            due = !onlyIfDue || isDueRefreshLocked(record, now)
         }
-        if (!snap.usable(now)) return@withLock RefreshOutcome.Skipped
-        val expiry = snap.expiry()
-        if (onlyIfDue && (expiry == null || Duration.between(now, expiry) > Duration.ofHours(1))) {
-            return@withLock RefreshOutcome.NotDue
-        }
-        val text = buildJsonObject { put("install_id", snap.installId) }.toString()
+        if (!currentSnap.usable(now)) return@withLock RefreshOutcome.Skipped
+        if (!due) return@withLock RefreshOutcome.NotDue
+        val text = buildJsonObject { put("install_id", currentSnap.installId) }.toString()
         try {
             throttle.beforeRequest(foreground)
-            val signed = signedHeaders(snap, "POST", "/v2/session/refresh", text, now.toEpochMilli(), randomHex(12))
+            val signed = signedHeaders(currentSnap, "POST", "/v2/session/refresh", text, now.toEpochMilli(), randomHex(12))
             val response = send("POST", "$BASE/session/refresh", text, signed)
             if (response.code in 200..299) {
                 val fields = parse(response)
                 val committed = synchronized(stateLock) {
-                    if (forgetGeneration != startForgetGen) return@synchronized RefreshCommit.Forgotten
-                    if (generation != startGen) return@synchronized RefreshCommit.Stale
-                    val next = snap.copy(
-                        sessionId = fields.str("session_id").ifBlank { snap.sessionId },
-                        sessionSecret = fields.str("session_secret").ifBlank { snap.sessionSecret },
-                        expiresAt = fields.str("expires_at").ifBlank { snap.expiresAt },
+                    if (forgetGeneration != forgetGen) return@synchronized RefreshCommit.Forgotten
+                    if (generation != gen) return@synchronized RefreshCommit.Stale
+                    lastRefreshSuccessMs = clock()
+                    val next = currentSnap.copy(
+                        sessionId = fields.str("session_id").ifBlank { currentSnap.sessionId },
+                        sessionSecret = fields.str("session_secret").ifBlank { currentSnap.sessionSecret },
+                        expiresAt = fields.str("expires_at").ifBlank { currentSnap.expiresAt },
                     )
                     RefreshCommit.Committed(next, applyStateLocked(next))
                 }
@@ -1086,6 +1108,8 @@ class ZarzSession(
         const val CALLBACK = "mornye://session-grant"
         internal const val UNRECOGNIZED = "<unrecognized>"
         internal const val EARLY_RENEW_INTERVAL_MS = 60L * 60_000L
+        /** Floor between automatic `onlyIfDue` refreshes so <=1h sessions cannot loop every 5m or per request. */
+        internal const val MIN_DUE_REFRESH_INTERVAL_MS = 15L * 60_000L
         internal const val BOOTSTRAP_COOLDOWN_MS = 2_000L
         internal const val MAX_PROVIDER_RETRY_SECONDS = 3L
         internal const val MAX_TICKET_SESSION_RETRIES = 2
