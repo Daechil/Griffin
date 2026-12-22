@@ -240,6 +240,7 @@ sealed class LosslessProvider(val id: String, val label: String, appVersion: Str
     )
 
     suspend fun search(query: String, limit: Int): List<LosslessTrack> {
+        if (session.isRefused()) return emptyList()
         val foreground = coroutineContext[LosslessPriority]?.foreground ?: true
         val cacheKey = "$limit:${query.trim().lowercase(Locale.ROOT)}"
         return searchCache.get(cacheKey, foreground) { fetchSearch(query, limit) }
@@ -376,7 +377,7 @@ sealed class LosslessProvider(val id: String, val label: String, appVersion: Str
             val body = runCatchingCancellable { session.get("/qbz/track/search?$params&app_id=$APP_ID") }
                 .onFailure { err ->
                     if (err is VerificationRequired) throw err
-                    if ((err is ZarzException && err.rateLimited) || isRateLimited) throw err
+                    if ((err is ZarzException && err.rateLimited) || isRateLimited || session.isRefused()) throw err
                     TrackLog.w(TAG, "Qobuz: signed search failed: ${err.message}")
                 }
                 .getOrNull()

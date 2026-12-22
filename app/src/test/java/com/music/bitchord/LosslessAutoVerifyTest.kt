@@ -1667,4 +1667,52 @@ class LosslessAutoVerifyTest {
             ),
         )
     }
+
+    @Test
+    fun `resolveLosslessRowStatus shows refused neutrally and returns to verified once refusal elapses`() {
+        val nowMs = 1_700_000_000_000L
+        val untilMs = nowMs + 30L * 60_000L
+
+        val refusedRow = resolveLosslessRowStatus(
+            provider = LosslessProvider.Qobuz,
+            enabled = true,
+            verified = true,
+            expired = false,
+            autoVerify = true,
+            pending = emptyList(),
+            activeProgress = null,
+            refusedUntilMs = untilMs,
+            nowMs = nowMs,
+        )
+        assertEquals(LosslessRowStatus.REFUSED, refusedRow)
+        assertFalse("refused row must be neutral, not error colour", refusedRow.isError)
+
+        // Returns to VERIFIED automatically once nowMs reaches refusedUntilMs.
+        val recoveredRow = resolveLosslessRowStatus(
+            provider = LosslessProvider.Qobuz,
+            enabled = true,
+            verified = true,
+            expired = false,
+            autoVerify = true,
+            pending = emptyList(),
+            activeProgress = null,
+            refusedUntilMs = untilMs,
+            nowMs = untilMs,
+        )
+        assertEquals(LosslessRowStatus.VERIFIED, recoveredRow)
+
+        // If the session truly expired meanwhile, EXPIRED wins over a stale refusal timestamp.
+        val expiredRow = resolveLosslessRowStatus(
+            provider = LosslessProvider.Qobuz,
+            enabled = false,
+            verified = false,
+            expired = true,
+            autoVerify = false,
+            pending = emptyList(),
+            activeProgress = null,
+            refusedUntilMs = untilMs,
+            nowMs = nowMs,
+        )
+        assertEquals(LosslessRowStatus.EXPIRED, expiredRow)
+    }
 }

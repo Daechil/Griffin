@@ -1485,7 +1485,9 @@ object SourceResolver {
         }
         // Do not search or try alternate names for an unidentified external substitution.
         if (source.kind != SourceKind.YOUTUBE && TrackMatcher.isUnnamed(target.artist)) return null
-        if (source is LosslessSource && !source.provider.session.verified.value) return null
+        if (source is LosslessSource && (!source.provider.session.verified.value || source.provider.session.isRefused())) {
+            return null
+        }
         return coroutineScope {
             // Kept across attempts: a runtime looked up for the first one holds for the rest.
             var matchOn = target
@@ -1537,8 +1539,10 @@ object SourceResolver {
                 }
                 // YouTube files the track under the names it was queued with.
                 if (source.kind == SourceKind.YOUTUBE) return@coroutineScope null
-                // An unverified Tidal/Qobuz answers nothing worth asking again under other names.
-                if (source is LosslessSource && !source.provider.session.verified.value) return@coroutineScope null
+                // An unverified or refused Tidal/Qobuz answers nothing worth asking again under other names.
+                if (source is LosslessSource && (!source.provider.session.verified.value || source.provider.session.isRefused())) {
+                    return@coroutineScope null
+                }
                 var found: MatchedStream? = null
                 otherNames(matchOn, allowClaude) { alt ->
                     if (TrackMatcher.isUnnamed(alt.artist)) return@otherNames false
@@ -1794,6 +1798,7 @@ object SourceResolver {
         var skipped = false
         val attempts = ordered.take(STREAM_ATTEMPTS)
         for (index in attempts.indices) {
+            if (source is LosslessSource && source.provider.session.isRefused()) break
             val row = attempts[index]
             val match = row.song
             // Lower-confidence rows are fallbacks only when the stronger recording failed to open.

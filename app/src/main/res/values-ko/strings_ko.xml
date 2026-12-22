@@ -791,6 +791,7 @@
     <string name="lossless_auto_verify_waiting">인증 필요 · 다음에 앱을 열 때 물어봐요</string>
     <string name="lossless_auto_verify_verifying">인증 중이에요</string>
     <string name="lossless_auto_verify_queued">인증 대기 중이에요</string>
+    <string name="lossless_refused_until">요청이 거절돼 %1$s까지 건너뛰고 있어요</string>
     <string name="lossless_read_ahead">다음 곡 미리 받기</string>
     <string name="lossless_read_ahead_off">꺼짐 · 곡 중간에 무손실로 바뀌어요</string>
     <string name="lossless_read_ahead_on">다음 %1$d곡을 무손실로 미리 받아 둬요</string>

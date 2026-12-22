@@ -792,6 +792,7 @@ Adding: %4$s
     <string name="lossless_auto_verify_waiting">Needs verifying · asked next time the app opens</string>
     <string name="lossless_auto_verify_verifying">Verifying…</string>
     <string name="lossless_auto_verify_queued">Waiting to verify</string>
+    <string name="lossless_refused_until">Refusing requests · skipped until %1$s</string>
     <string name="lossless_read_ahead">Read ahead</string>
     <string name="lossless_read_ahead_off">Off · tracks switch to lossless mid-song</string>
     <string name="lossless_read_ahead_on">The next %1$d track(s) are read ahead in lossless</string>

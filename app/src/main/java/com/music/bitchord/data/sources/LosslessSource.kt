@@ -54,7 +54,7 @@ class LosslessSource(
         request: StreamRequest?,
         target: TrackMatcher.Target?,
     ): List<Song> {
-        if (!provider.session.verified.value) return emptyList()
+        if (!provider.session.verified.value || provider.session.isRefused()) return emptyList()
         return provider.search(query, limit).map { track ->
             if (track.maxBitDepth != null || track.maxSampleRateHz != null) {
                 rowFormats[track.id] = StreamFormat(
@@ -79,7 +79,7 @@ class LosslessSource(
     }
 
     override suspend fun stream(trackId: String, request: StreamRequest): SourceStream? {
-        if (!provider.session.verified.value) return null
+        if (!provider.session.verified.value || provider.session.isRefused()) return null
         val stream = try {
             provider.stream(trackId)
         } catch (e: VerificationRequired) {
@@ -137,6 +137,11 @@ class LosslessSource(
         /** A session's end as the Sources screen and reminders show it: the device's short date and time. */
         fun shortDateTime(epochMs: Long): String =
             java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT, java.text.DateFormat.SHORT)
+                .format(java.util.Date(epochMs))
+
+        /** A near-term time on the Sources screen (e.g. a 30-minute refusal cooldown). */
+        fun shortTime(epochMs: Long): String =
+            java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT)
                 .format(java.util.Date(epochMs))
 
         /** How often a held session's end date is compared with the clock. */

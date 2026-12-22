@@ -65,6 +65,10 @@ object LosslessReminders {
         onFailureNotify: () -> Unit,
     ): Outcome {
         if (leadMinutes in RETIRED_LEADS_MINUTES) return Outcome.Failed
+        if (provider.session.isRefused()) {
+            provider.session.check()
+            return Outcome.Failed
+        }
         val outcome = renew(provider)
         if (outcome is Outcome.Failed && shouldNotifyOnFailure(leadMinutes)) {
             onFailureNotify()
@@ -86,7 +90,7 @@ object LosslessReminders {
         for (provider in providers) {
             val end = provider.session.expiresAtMs.value ?: continue
             if (end - nowMs() <= NEAR_EXPIRY_RENEW_MS) {
-                if (runCatchingCancellable { provider.session.renewNow() }.getOrNull() != null) {
+                if (runCatchingCancellable { provider.session.renewEarly() }.getOrDefault(false)) {
                     renewedAny = true
                 }
             }

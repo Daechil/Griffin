@@ -50,6 +50,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -91,6 +92,7 @@ import com.music.bitchord.auth.resolveBannerProgress
 import com.music.bitchord.ui.components.AddonEditorAlert
 import dev.chrisbanes.haze.HazeState
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
@@ -158,6 +160,17 @@ fun SourcesScreen(
     val qobuzExpired by LosslessProvider.Qobuz.session.expired.collectAsStateWithLifecycle()
     val tidalUntil by LosslessProvider.Tidal.session.expiresAtMs.collectAsStateWithLifecycle()
     val qobuzUntil by LosslessProvider.Qobuz.session.expiresAtMs.collectAsStateWithLifecycle()
+    val tidalRefusedUntil by LosslessProvider.Tidal.session.refusedUntilMs.collectAsStateWithLifecycle()
+    val qobuzRefusedUntil by LosslessProvider.Qobuz.session.refusedUntilMs.collectAsStateWithLifecycle()
+    var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    val nextRefusalEnd = listOfNotNull(tidalRefusedUntil, qobuzRefusedUntil).filter { it > nowMs }.minOrNull()
+    LaunchedEffect(nextRefusalEnd) {
+        val end = nextRefusalEnd ?: return@LaunchedEffect
+        delay((end - System.currentTimeMillis()).coerceAtLeast(0L) + 50L)
+        nowMs = System.currentTimeMillis()
+        LosslessProvider.Tidal.session.isRefused()
+        LosslessProvider.Qobuz.session.isRefused()
+    }
     val autoVerify by LosslessAutoVerify.enabled.collectAsStateWithLifecycle()
     val pendingVerify by LosslessAutoVerify.pending.collectAsStateWithLifecycle()
     val autoVerifyProgress by LosslessAutoVerify.activeProgress.collectAsStateWithLifecycle()
@@ -272,8 +285,9 @@ fun SourcesScreen(
 
             val row: @Composable (Int, SourceConfig, (@Composable () -> Unit)?) -> Unit =
                 { position, config, handle ->
+                    val qobuz = config.kind == SourceKind.QOBUZ
+                    val refusedUntil = if (qobuz) qobuzRefusedUntil else tidalRefusedUntil
                     val losslessStatus = if (config.kind.isLossless) {
-                        val qobuz = config.kind == SourceKind.QOBUZ
                         resolveLosslessRowStatus(
                             provider = LosslessSource.providerFor(config.kind),
                             enabled = config.enabled,
@@ -282,11 +296,12 @@ fun SourcesScreen(
                             autoVerify = autoVerify,
                             pending = pendingVerify,
                             activeProgress = bannerProgress,
+                            refusedUntilMs = refusedUntil,
+                            nowMs = nowMs,
                         )
                     } else {
                         null
                     }
-                    val qobuz = config.kind == SourceKind.QOBUZ
                     SourceRow(
                         position = position,
                         config = config,
@@ -296,7 +311,7 @@ fun SourcesScreen(
                                     ?.let { stringResource(R.string.lossless_verified_until, LosslessSource.shortDateTime(it)) }
                                     ?: stringResource(R.string.lossless_verified),
                             )
-                            LosslessRowStatus.VERIFYING, LosslessRowStatus.QUEUED -> null
+                            LosslessRowStatus.VERIFYING, LosslessRowStatus.QUEUED, LosslessRowStatus.REFUSED -> null
                             // KO: auto verify keeps the switch on without a session; "turn it
                             // on again" would be wrong, the check comes up on the next open.
                             LosslessRowStatus.AUTO_VERIFY_WAITING ->
@@ -310,6 +325,9 @@ fun SourcesScreen(
                         neutralStatus = when (losslessStatus) {
                             LosslessRowStatus.VERIFYING -> stringResource(R.string.lossless_auto_verify_verifying)
                             LosslessRowStatus.QUEUED -> stringResource(R.string.lossless_auto_verify_queued)
+                            LosslessRowStatus.REFUSED -> refusedUntil?.let {
+                                stringResource(R.string.lossless_refused_until, LosslessSource.shortTime(it))
+                            }
                             else -> null
                         },
                         // Switched on, but not reached on this connection. Said
@@ -1186,6 +1204,7 @@ private fun SourceKind.localizedLabels(): List<String> = when (this) {
 
 internal enum class LosslessRowStatus(val isError: Boolean) {
     VERIFIED(isError = false),
+    REFUSED(isError = false),
     VERIFYING(isError = false),
     QUEUED(isError = false),
     AUTO_VERIFY_WAITING(isError = true),
@@ -1201,7 +1220,10 @@ internal fun resolveLosslessRowStatus(
     autoVerify: Boolean,
     pending: List<LosslessProvider>,
     activeProgress: LosslessVerifyProgress?,
+    refusedUntilMs: Long? = null,
+    nowMs: Long = System.currentTimeMillis(),
 ): LosslessRowStatus = when {
+    enabled && verified && refusedUntilMs != null && refusedUntilMs > nowMs -> LosslessRowStatus.REFUSED
     enabled && verified -> LosslessRowStatus.VERIFIED
     enabled && (activeProgress?.provider == provider || (activeProgress == null && pending.firstOrNull() == provider)) ->
         LosslessRowStatus.VERIFYING

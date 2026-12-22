@@ -323,6 +323,7 @@ class ZarzSessionTest {
         }
 
         val err = runCatching { session.get("/dl/tid") }.exceptionOrNull()
+        yield()
         assertTrue("expected VerificationRequired, got $err", err is VerificationRequired)
         assertEquals(1, refreshCalls)
         assertEquals(2, dlCalls)
@@ -712,5 +713,225 @@ class ZarzSessionTest {
         assertEquals(2, tidalRefreshes)
         assertTrue(tidal.verified.value)
         assertFalse(tidal.expired.value)
+    }
+
+    // ---- 5. Opaque 403 refusal rules & V2_BUSY 429 logging ------------------
+
+    @Test
+    fun opaque403RefusalCountsOnlyRefreshAndTicketsNotDlOrSessionRejections() = runBlocking {
+        var nowMs = Instant.parse("2026-12-23T02:00:00Z").toEpochMilli()
+        val throttle = BrokerThrottle(clock = { nowMs }, sleeper = { nowMs += it })
+        seedRecord("qobuz-web@1.2.21", expiresAt = "2026-12-23T08:00:00Z")
+        val qobuz = ZarzSession("qobuz-web@1.2.21", throttle = throttle, clock = { nowMs })
+
+        // /dl/qbz 403 and /qbz/track/search 403 must NOT count toward opaque refusal.
+        qobuz.transportReplyForTest = { _, _, _, _ -> ZarzSession.TestReply(403, """{"error":"Forbidden"}""") }
+        repeat(3) { runCatching { qobuz.post("/dl/qbz", buildJsonObject { put("id", "1") }) } }
+        repeat(3) { runCatching { qobuz.get("/qbz/track/search?query=a") } }
+        assertFalse("/dl/* and search 403 must not refuse provider", qobuz.isRefused())
+        assertNull(qobuz.refusedUntilMs.value)
+
+        // 403 REQUEST_AUTH_INVALID keeps today's gateway recovery path, not opaque refusal.
+        qobuz.transportReplyForTest = { _, url, _, _ ->
+            when {
+                url.endsWith("/session/refresh") -> ZarzSession.TestReply(
+                    200,
+                    """{"session_id":"sess_2","session_secret":"sec_2","expires_at":"2026-12-23T10:00:00Z"}""",
+                )
+                else -> ZarzSession.TestReply(403, """{"code":"REQUEST_AUTH_INVALID","origin":"gateway"}""")
+            }
+        }
+        val authErr = runCatching { qobuz.post("/tickets", buildJsonObject { put("provider", "qbz") }) }.exceptionOrNull()
+        assertTrue("403 REQUEST_AUTH_INVALID must keep session-rejection path, got $authErr", authErr is VerificationRequired)
+        assertFalse(qobuz.isRefused())
+
+        // Re-seed: opaque 403 from /session/refresh + opaque 403 from /tickets triggers 30m refusal.
+        seedRecord("qobuz-web@1.2.21", expiresAt = "2026-12-23T08:00:00Z")
+        val fresh = ZarzSession("qobuz-web@1.2.21", throttle = throttle, clock = { nowMs })
+        fresh.transportReplyForTest = { _, _, _, _ -> ZarzSession.TestReply(403, """{"error":"Forbidden"}""") }
+        assertFalse(fresh.renewEarly())
+        assertFalse("1 opaque 403 must not refuse yet", fresh.isRefused())
+        runCatching { fresh.post("/tickets", buildJsonObject { put("provider", "qbz") }) }
+        assertTrue("2 opaque 403s across refresh and tickets must refuse", fresh.isRefused())
+        assertEquals(nowMs + ZarzSession.REFUSAL_COOLDOWN_MS, fresh.refusedUntilMs.value)
+        assertTrue("session stays verified while refused", fresh.verified.value)
+        assertFalse("session stays non-expired while refused", fresh.expired.value)
+    }
+
+    @Test
+    fun opaqueRefusalRequiresTwoInARowAndResetsOnlyOnRefreshOrTicket2xx() = runBlocking {
+        var nowMs = Instant.parse("2026-12-23T02:00:00Z").toEpochMilli()
+        val throttle = BrokerThrottle(clock = { nowMs }, sleeper = { nowMs += it })
+        seedRecord("qobuz-web@1.2.21", expiresAt = "2026-12-23T08:00:00Z")
+        val qobuz = ZarzSession("qobuz-web@1.2.21", throttle = throttle, clock = { nowMs })
+
+        // 1st opaque 403 -> search 200 (must NOT reset) -> network/500/429 (neither count nor reset) -> 2nd opaque 403 -> refused.
+        var step = 0
+        qobuz.transportReplyForTest = { _, url, _, _ ->
+            if ("/qbz/track/search" in url) {
+                ZarzSession.TestReply(200, """{"tracks":{"items":[]}}""")
+            } else {
+                when (++step) {
+                    1 -> ZarzSession.TestReply(403, """{"error":"Forbidden"}""")
+                    2 -> throw IOException("temporary drop")
+                    3 -> ZarzSession.TestReply(500, """{"error":"boom"}""")
+                    4 -> ZarzSession.TestReply(429, """{"code":"RATE_LIMITED","retry_after_seconds":30}""")
+                    else -> ZarzSession.TestReply(403, """{"error":"Forbidden"}""")
+                }
+            }
+        }
+        runCatching { qobuz.post("/tickets", buildJsonObject { put("provider", "qbz") }) }
+        assertFalse(qobuz.isRefused())
+        qobuz.get("/qbz/track/search?query=test")
+        assertFalse(qobuz.isRefused())
+        runCatching { qobuz.post("/tickets", buildJsonObject { put("provider", "qbz") }) } // IOException
+        runCatching { qobuz.post("/tickets", buildJsonObject { put("provider", "qbz") }) } // 500
+        runCatching { qobuz.post("/tickets", buildJsonObject { put("provider", "qbz") }) } // 429
+        assertFalse("IOException, 500 and 429 must not count as opaque 403", qobuz.isRefused())
+        nowMs += 31_000L // past 30s 429 cooldown
+        runCatching { qobuz.post("/tickets", buildJsonObject { put("provider", "qbz") }) } // 2nd opaque 403
+        assertTrue("2nd opaque 403 after non-resetting events must refuse", qobuz.isRefused())
+
+        // In-memory only: store has no refusal state and a fresh ZarzSession is not refused.
+        assertFalse(store["zarz_session_qobuz-web"]!!.contains("refused"))
+        val reloaded = ZarzSession("qobuz-web@1.2.21", throttle = throttle, clock = { nowMs })
+        assertFalse("refusal must be in-memory only", reloaded.isRefused())
+
+        // 2xx from /tickets resets the count before hitting 2 in a row.
+        var ticketStep = 0
+        reloaded.transportReplyForTest = { _, _, _, _ ->
+            when (++ticketStep) {
+                1 -> ZarzSession.TestReply(403, """{"error":"Forbidden"}""")
+                2 -> ZarzSession.TestReply(200, """{"ticket_id":"t1"}""")
+                else -> ZarzSession.TestReply(403, """{"error":"Forbidden"}""")
+            }
+        }
+        runCatching { reloaded.post("/tickets", buildJsonObject { put("provider", "qbz") }) }
+        reloaded.post("/tickets", buildJsonObject { put("provider", "qbz") })
+        runCatching { reloaded.post("/tickets", buildJsonObject { put("provider", "qbz") }) }
+        assertFalse("2xx from /tickets must reset consecutive refusal count", reloaded.isRefused())
+    }
+
+    @Test
+    fun refusalEndsOnTimeVerificationForgetExplicitRenewNowAndAllowsTrueExpiry() = runBlocking {
+        var nowMs = Instant.parse("2026-12-23T02:00:00Z").toEpochMilli()
+        val throttle = BrokerThrottle(clock = { nowMs }, sleeper = { nowMs += it })
+        seedRecord("qobuz-web@1.2.21", expiresAt = "2026-12-23T08:00:00Z")
+        val qobuz = ZarzSession("qobuz-web@1.2.21", throttle = throttle, clock = { nowMs })
+
+        val losses = mutableListOf<Unit>()
+        val collector = launch(start = CoroutineStart.UNDISPATCHED) { qobuz.lost.collect { losses += it } }
+
+        var calls = 0
+        qobuz.transportReplyForTest = { _, _, _, _ ->
+            calls++
+            ZarzSession.TestReply(403, """{"error":"Forbidden"}""")
+        }
+        repeat(2) { runCatching { qobuz.post("/tickets", buildJsonObject { put("provider", "qbz") }) } }
+        assertTrue(qobuz.isRefused())
+        assertEquals(2, calls)
+
+        // While refused: scheduled renewEarly/renewOrCheck/broker calls make 0 network calls and emit no lost.
+        assertFalse(qobuz.renewEarly())
+        qobuz.renewOrCheck()
+        runCatching { qobuz.post("/tickets", buildJsonObject { put("provider", "qbz") }) }
+        assertEquals("no broker calls while refused", 2, calls)
+        assertTrue(losses.isEmpty())
+
+        // Explicit renewNow() makes 1 real call: opaque 403 starts a new 30m window.
+        nowMs += 10L * 60_000L
+        assertNull(qobuz.renewNow())
+        assertEquals(3, calls)
+        assertEquals(nowMs + ZarzSession.REFUSAL_COOLDOWN_MS, qobuz.refusedUntilMs.value)
+
+        // Explicit renewNow() returning 2xx ends the refusal immediately.
+        qobuz.transportReplyForTest = { _, _, _, _ ->
+            calls++
+            ZarzSession.TestReply(
+                200,
+                """{"session_id":"sess_ok","session_secret":"sec_ok","expires_at":"2026-12-23T09:00:00Z"}""",
+            )
+        }
+        assertNotNull(qobuz.renewNow())
+        assertEquals(4, calls)
+        assertFalse(qobuz.isRefused())
+        assertNull(qobuz.refusedUntilMs.value)
+
+        // Re-enter refusal -> ends after 30 minutes.
+        qobuz.transportReplyForTest = { _, _, _, _ -> ZarzSession.TestReply(403, """{"error":"Forbidden"}""") }
+        repeat(2) { runCatching { qobuz.post("/tickets", buildJsonObject { put("provider", "qbz") }) } }
+        assertTrue(qobuz.isRefused())
+        nowMs += ZarzSession.REFUSAL_COOLDOWN_MS
+        assertFalse("refusal must end after 30 minutes", qobuz.isRefused())
+        assertNull(qobuz.refusedUntilMs.value)
+
+        // Re-enter refusal -> ends on completeGrant() (new verification).
+        repeat(2) { runCatching { qobuz.post("/tickets", buildJsonObject { put("provider", "qbz") }) } }
+        assertTrue(qobuz.isRefused())
+        qobuz.transportReplyForTest = { _, _, _, _ ->
+            ZarzSession.TestReply(
+                200,
+                """{"session_id":"sess_v","session_secret":"sec_v","expires_at":"2026-12-23T03:00:00Z"}""",
+            )
+        }
+        qobuz.completeGrant("gr_test")
+        assertFalse("new verification must clear refusal", qobuz.isRefused())
+
+        // Re-enter refusal -> ends on forget() (switch off).
+        qobuz.transportReplyForTest = { _, _, _, _ -> ZarzSession.TestReply(403, """{"error":"Forbidden"}""") }
+        repeat(2) { runCatching { qobuz.post("/tickets", buildJsonObject { put("provider", "qbz") }) } }
+        assertTrue(qobuz.isRefused())
+        qobuz.forget()
+        assertFalse("switch off / forget must clear refusal", qobuz.isRefused())
+        assertTrue(losses.isEmpty())
+
+        // If the session really expires while refused, normal expired flow applies unchanged.
+        seedRecord("qobuz-web@1.2.21", expiresAt = "2026-12-23T03:00:00Z")
+        val expiring = ZarzSession("qobuz-web@1.2.21", throttle = throttle, clock = { nowMs })
+        val expLosses = mutableListOf<Unit>()
+        val expCollector = launch(start = CoroutineStart.UNDISPATCHED) { expiring.lost.collect { expLosses += it } }
+        expiring.transportReplyForTest = { _, _, _, _ -> ZarzSession.TestReply(403, """{"error":"Forbidden"}""") }
+        repeat(2) { runCatching { expiring.post("/tickets", buildJsonObject { put("provider", "qbz") }) } }
+        assertTrue(expiring.isRefused())
+        nowMs = Instant.parse("2026-12-23T03:00:01Z").toEpochMilli()
+        expiring.renewOrCheck()
+        yield()
+        assertFalse("true expiry while refused must drop session", expiring.verified.value)
+        assertTrue(expiring.expired.value)
+        assertEquals(1, expLosses.size)
+        assertNull(expiring.refusedUntilMs.value)
+
+        collector.cancel()
+        expCollector.cancel()
+    }
+
+    @Test
+    fun recognizesV2BusyAndIncludesRetrySecondsIn429Message() = runBlocking {
+        var nowMs = Instant.parse("2026-12-23T02:51:00Z").toEpochMilli()
+        val slept = mutableListOf<Long>()
+        val throttle = BrokerThrottle(clock = { nowMs }, sleeper = { ms -> slept += ms; nowMs += ms })
+        seedRecord("tidal-web@1.2.5", expiresAt = "2026-12-23T09:00:00Z")
+        val tidal = ZarzSession("tidal-web@1.2.5", throttle = throttle, clock = { nowMs }, sleeper = { nowMs += it })
+
+        var attempts = 0
+        tidal.transportReplyForTest = { _, _, _, _ ->
+            attempts++
+            ZarzSession.TestReply(
+                429,
+                """{"error":"Server busy, retry shortly","code":"V2_BUSY","retry_after_seconds":7,"retry_after":7}""",
+                mapOf("Retry-After" to "7"),
+            )
+        }
+        val err = runCatching { tidal.post("/dl/tid", buildJsonObject { put("id", "1") }) }.exceptionOrNull() as? ZarzException
+        assertNotNull(err)
+        assertTrue(err!!.rateLimited)
+        assertEquals(7L, err.retryAfterSeconds)
+        val msg = err.message.orEmpty()
+        assertTrue("expected code=V2_BUSY in $msg", msg.contains("code=V2_BUSY"))
+        assertTrue("expected retryAfter=7s in $msg", msg.contains("retryAfter=7s"))
+        assertFalse("V2_BUSY must not be <unrecognized>: $msg", msg.contains("<unrecognized>"))
+        // Existing 429 retry count (2 retries = 3 attempts) remains unchanged.
+        assertEquals(3, attempts)
+        assertEquals(listOf(7_000L, 7_000L), slept)
     }
 }

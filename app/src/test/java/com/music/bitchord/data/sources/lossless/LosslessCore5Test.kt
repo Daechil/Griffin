@@ -2,10 +2,15 @@ package com.music.bitchord.data.sources.lossless
 
 import android.content.Intent
 import com.music.bitchord.data.model.Song
+import com.music.bitchord.data.settings.AppSettings
+import com.music.bitchord.data.settings.AudioQuality
 import com.music.bitchord.data.sources.LosslessBootReceiver
+import com.music.bitchord.data.sources.LosslessSource
 import com.music.bitchord.data.sources.MusicSource
+import com.music.bitchord.data.sources.SourceConfig
 import com.music.bitchord.data.sources.SourceHealth
 import com.music.bitchord.data.sources.SourceKind
+import com.music.bitchord.data.sources.SourceRegistry
 import com.music.bitchord.data.sources.SourceResolver
 import com.music.bitchord.data.sources.SourceStream
 import com.music.bitchord.data.sources.StreamFormat
@@ -518,5 +523,201 @@ class LosslessCore5Test {
             assertEquals(1, maxConcurrent.get())
             assertTrue(events.indexOf("Tidal:end") < events.indexOf("Qobuz:start"))
         }
+    }
+
+    // ---- Opaque 403 refusal: lookup skip, alarm silence, & 0.7s refresh dedup ----
+
+    @Test
+    fun refusedProviderSkipsAllLookupPathsWithoutFallbackNameLookupOrCachedMiss() = runBlocking {
+        var nowMs = Instant.parse("2026-12-23T02:00:00Z").toEpochMilli()
+        val future = Instant.ofEpochMilli(nowMs).plus(Duration.ofHours(6)).toString()
+        store["zarz_session_qobuz-web"] =
+            """{"install_id":"0123456789abcdef0123456789abcdef","session_id":"q1","session_secret":"qk1","expires_at":"$future"}"""
+        store["zarz_session_tidal-web"] =
+            """{"install_id":"0123456789abcdef0123456789abcdef","session_id":"t1","session_secret":"tk1","expires_at":"$future"}"""
+        LosslessProvider.Qobuz.session.clock = { nowMs }
+        LosslessProvider.Tidal.session.clock = { nowMs }
+        LosslessProvider.Qobuz.searchCache.clock = { nowMs }
+        LosslessProvider.Qobuz.session.reload()
+        LosslessProvider.Tidal.session.reload()
+
+        val otherNamesBefore = SourceResolver.otherNames
+        val prefetchEnglishBefore = SourceResolver.prefetchEnglishName
+        val shouldPrefetchBefore = SourceResolver.shouldPrefetchEnglishName
+        val configsBefore = SourceRegistry.configs.value
+        val wifiBefore = AppSettings.audioQualityWifi.value
+        val meteredBefore = AppSettings.meteredConnection.value
+        val overrideBefore = AppSettings.streamCeilingOverride.value
+        try {
+            var qobuzSearchCalls = 0
+            var qobuzTicketCalls = 0
+            var qobuzFallbackCalls = 0
+            var nameLookupCalls = 0
+            var tidalTicketCalls = 0
+            var refuseQobuz = true
+
+            LosslessProvider.Qobuz.session.transportReplyForTest = { _, url, _, _ ->
+                when {
+                    "/qbz/track/search" in url -> {
+                        qobuzSearchCalls++
+                        ZarzSession.TestReply(
+                            200,
+                            """{"tracks":{"items":[
+                                {"id":"101","title":"Refused Song","performer":{"name":"Artist"},"duration":200,"streamable":true},
+                                {"id":"102","title":"Refused Song","performer":{"name":"Artist"},"duration":200,"streamable":true},
+                                {"id":"103","title":"Refused Song","performer":{"name":"Artist"},"duration":200,"streamable":true}
+                            ]}}""",
+                        )
+                    }
+                    "/tickets" in url -> {
+                        qobuzTicketCalls++
+                        if (refuseQobuz) ZarzSession.TestReply(403, """{"error":"Forbidden"}""")
+                        else ZarzSession.TestReply(200, """{"ticket_id":"qt1"}""")
+                    }
+                    "/dl/qbz" in url -> ZarzSession.TestReply(
+                        200,
+                        """{"url":"https://cdn.qobuz.example/101.flac","bit_depth":24,"sampling_rate":96}""",
+                    )
+                    else -> ZarzSession.TestReply(403, """{"error":"Forbidden"}""")
+                }
+            }
+            LosslessProvider.Tidal.session.transportReplyForTest = { _, url, _, _ ->
+                when {
+                    "/tickets" in url -> {
+                        tidalTicketCalls++
+                        ZarzSession.TestReply(200, """{"ticket_id":"tt1"}""")
+                    }
+                    else -> {
+                        val bts = java.util.Base64.getEncoder().encodeToString(
+                            """{"mimeType":"audio/flac","urls":["https://cdn.tidal.example/201.flac"]}""".toByteArray(),
+                        )
+                        ZarzSession.TestReply(200, """{"data":{"manifest":"$bts","bitDepth":16,"sampleRate":44100}}""")
+                    }
+                }
+            }
+            LosslessProvider.httpForTest = { url, _, _, _ ->
+                when {
+                    "qobuz.com" in url -> {
+                        qobuzFallbackCalls++
+                        200 to """{"tracks":{"items":[]}}"""
+                    }
+                    "auth.tidal.com" in url -> 200 to """{"access_token":"tok","expires_in":3600}"""
+                    else -> 200 to """{"items":[{"id":"201","title":"Refused Song","artist":{"name":"Artist"},"duration":200,"streamReady":true}]}"""
+                }
+            }
+            SourceResolver.otherNames = { _, _, _ -> nameLookupCalls++ }
+            SourceResolver.prefetchEnglishName = { _, _, _ -> nameLookupCalls++; null }
+            SourceResolver.shouldPrefetchEnglishName = { true }
+
+            val qobuzSource = LosslessSource(SourceConfig(id = "qobuz", kind = SourceKind.QOBUZ, enabled = true))
+            val tidalSource = LosslessSource(SourceConfig(id = "tidal", kind = SourceKind.TIDAL, enabled = true))
+            val target = TrackMatcher.Target("Refused Song", "Artist", durationSec = 200, videoId = "vid_ref")
+
+            // 1. Song #1: Qobuz hits 2 opaque 403s on /tickets -> drops 3rd candidate at once and Tidal wins.
+            val first = SourceResolver.bestAcross(listOf(qobuzSource, tidalSource), target, StreamRequest.Lossless, waitForAll = true)
+            assertEquals("Tidal", first?.first?.displayName)
+            assertEquals("3rd candidate must be dropped at once after 2nd 403", 2, qobuzTicketCalls)
+            assertTrue(LosslessProvider.Qobuz.session.isRefused())
+            assertEquals(1, tidalTicketCalls)
+
+            // 2. While refused: playing song, next song (prefetchSubstitute), download, source search all make 0 Qobuz calls, 0 fallback, 0 name lookups, and cache no miss.
+            val qobuzSearchBefore = qobuzSearchCalls
+            val qobuzTicketsBefore = qobuzTicketCalls
+            val nameLookupsBefore = nameLookupCalls
+            val target2 = TrackMatcher.Target("Another Song", "Artist", durationSec = 200, videoId = "vid_ref2")
+            AppSettings.audioQualityWifi.value = AudioQuality.LOSSLESS
+            AppSettings.meteredConnection.value = false
+            AppSettings.streamCeilingOverride.value = null
+            SourceRegistry.configs.value = listOf(
+                SourceConfig(id = "qobuz", kind = SourceKind.QOBUZ, enabled = true),
+                SourceConfig(id = "youtube", kind = SourceKind.YOUTUBE, enabled = true),
+            )
+            SourceResolver.bestAcross(listOf(qobuzSource), target2, StreamRequest.Lossless, waitForAll = true)
+            assertNull(SourceResolver.prefetchSubstitute(target2))
+            SourceResolver.resolveBitExactForDownload(listOf(qobuzSource), target2, StreamRequest.Lossless, strictLength = true)
+            assertTrue(qobuzSource.search("Another Song", 10).isEmpty())
+            assertTrue(LosslessProvider.Qobuz.search("Another Song", 10).isEmpty())
+            assertEquals(qobuzSearchBefore, qobuzSearchCalls)
+            assertEquals(qobuzTicketsBefore, qobuzTicketCalls)
+            assertEquals(0, qobuzFallbackCalls)
+            assertEquals("no OriginalNames lookup made only for refused provider", nameLookupsBefore, nameLookupCalls)
+
+            // 3. Scheduled alarms while refused: 0 broker calls and 0 "couldn't renew" notifications.
+            var alarmNotifications = 0
+            for (lead in listOf(180, 60, 30)) {
+                val out = LosslessReminders.handleAlarm(LosslessProvider.Qobuz, lead) { alarmNotifications++ }
+                assertTrue(out is LosslessReminders.Outcome.Failed)
+            }
+            assertEquals(0, alarmNotifications)
+            assertEquals(qobuzTicketsBefore, qobuzTicketCalls)
+
+            // 4. After 30 minutes: "Another Song" was not cached as a miss and can be looked up on Qobuz again.
+            refuseQobuz = false
+            nowMs += ZarzSession.REFUSAL_COOLDOWN_MS
+            val afterSearch = LosslessProvider.Qobuz.search("Another Song", 10)
+            assertEquals(3, afterSearch.size)
+            assertEquals(qobuzSearchBefore + 1, qobuzSearchCalls)
+        } finally {
+            SourceRegistry.configs.value = configsBefore
+            AppSettings.audioQualityWifi.value = wifiBefore
+            AppSettings.meteredConnection.value = meteredBefore
+            AppSettings.streamCeilingOverride.value = overrideBefore
+            LosslessProvider.Qobuz.searchCache.clock = System::currentTimeMillis
+            SourceResolver.otherNames = otherNamesBefore
+            SourceResolver.prefetchEnglishName = prefetchEnglishBefore
+            SourceResolver.shouldPrefetchEnglishName = shouldPrefetchBefore
+        }
+    }
+
+    @Test
+    fun updateInstallRestoreAndForegroundRenewalDoNotDoubleRefreshWithinOneHour() = runBlocking {
+        var nowMs = Instant.parse("2026-12-23T01:46:45Z").toEpochMilli()
+        val nearExpiry = Instant.ofEpochMilli(nowMs).plus(Duration.ofHours(4)).toString()
+        val extended = Instant.ofEpochMilli(nowMs).plus(Duration.ofHours(6)).toString()
+        LosslessProvider.Tidal.session.clock = { nowMs }
+        LosslessProvider.Qobuz.session.clock = { nowMs }
+
+        store["zarz_session_tidal-web"] =
+            """{"install_id":"0123456789abcdef0123456789abcdef","session_id":"t1","session_secret":"tk1","expires_at":"$nearExpiry"}"""
+        store["zarz_session_qobuz-web"] =
+            """{"install_id":"0123456789abcdef0123456789abcdef","session_id":"q1","session_secret":"qk1","expires_at":"$nearExpiry"}"""
+        LosslessProvider.Tidal.session.reload()
+        LosslessProvider.Qobuz.session.reload()
+
+        var tidalCalls = 0
+        var qobuzCalls = 0
+        LosslessProvider.Tidal.session.transportReplyForTest = { _, _, _, _ ->
+            tidalCalls++
+            ZarzSession.TestReply(200, """{"session_id":"t2","session_secret":"tk2","expires_at":"$extended"}""")
+        }
+        LosslessProvider.Qobuz.session.transportReplyForTest = { _, _, _, _ ->
+            qobuzCalls++
+            ZarzSession.TestReply(403, """{"error":"Forbidden"}""")
+        }
+
+        // Order A: MY_PACKAGE_REPLACED restoreAfterRestart(), then 0.7s later foreground renewEarly().
+        LosslessReminders.restoreAfterRestart(
+            providers = listOf(LosslessProvider.Tidal, LosslessProvider.Qobuz),
+            nowMs = { nowMs },
+            rearm = {},
+        )
+        nowMs += 700L
+        assertFalse(LosslessProvider.Tidal.session.renewEarly())
+        assertFalse(LosslessProvider.Qobuz.session.renewEarly())
+        assertEquals("Tidal must refresh once, not twice", 1, tidalCalls)
+        assertEquals("Qobuz must refresh once, not twice in 0.7s", 1, qobuzCalls)
+
+        // Order B (after >1h): foreground renewEarly() first, then 0.7s later restoreAfterRestart().
+        nowMs += ZarzSession.EARLY_RENEW_INTERVAL_MS + 1_000L
+        assertTrue(LosslessProvider.Tidal.session.renewEarly())
+        assertFalse(LosslessProvider.Qobuz.session.renewEarly())
+        nowMs += 700L
+        LosslessReminders.restoreAfterRestart(
+            providers = listOf(LosslessProvider.Tidal, LosslessProvider.Qobuz),
+            nowMs = { nowMs },
+            rearm = {},
+        )
+        assertEquals(2, tidalCalls)
+        assertEquals(2, qobuzCalls)
     }
 }
