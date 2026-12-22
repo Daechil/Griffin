@@ -162,16 +162,16 @@ sealed class LosslessProvider(val id: String, val label: String, appVersion: Str
         // ExoPlayer can open it.
         override suspend fun stream(trackId: String): LosslessStream? {
             val startedAt = Instant.now()
-            val ticket = ticket("tid", trackId)
-            val ticketAt = Instant.now()
+            var ticketAt = startedAt
             val payload = session.post(
                 "/dl/tid",
                 buildJsonObject {
                     put("id", trackId)
                     put("quality", "LOSSLESS")
                 },
-                mapOf("X-Zarz-Ticket" to ticket),
-            )
+            ) {
+                mapOf("X-Zarz-Ticket" to ticket("tid", trackId)).also { ticketAt = Instant.now() }
+            }
             slowBroker("Tidal", trackId, startedAt, ticketAt)
             val data = payload["data"] as? JsonObject ?: return null
             if (data.str("assetPresentation").equals("PREVIEW", ignoreCase = true)) return null
@@ -245,9 +245,8 @@ sealed class LosslessProvider(val id: String, val label: String, appVersion: Str
         override suspend fun stream(trackId: String): LosslessStream? {
             val trackUrl = "https://open.qobuz.com/track/$trackId"
             val startedAt = Instant.now()
+            var ticketAt = startedAt
             // The broker hashes the ticket on `url`, not the id — see qobuz-web's fetchProviderDownloadInfo.
-            val ticket = ticket("qbz", trackUrl)
-            val ticketAt = Instant.now()
             val payload = session.post(
                 "/dl/qbz",
                 buildJsonObject {
@@ -257,8 +256,9 @@ sealed class LosslessProvider(val id: String, val label: String, appVersion: Str
                     put("type", "track")
                     put("url", trackUrl)
                 },
-                mapOf("X-Zarz-Ticket" to ticket),
-            )
+            ) {
+                mapOf("X-Zarz-Ticket" to ticket("qbz", trackUrl)).also { ticketAt = Instant.now() }
+            }
             slowBroker("Qobuz", trackId, startedAt, ticketAt)
             val nested = payload["data"] as? JsonObject
             val url = listOf(payload, nested).firstNotNullOfOrNull { obj ->

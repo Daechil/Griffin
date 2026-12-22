@@ -207,8 +207,8 @@ class ZarzSession(
     val appVersion: String,
     internal val throttle: BrokerThrottle = sharedThrottle,
     private val refreshScope: CoroutineScope = defaultRefreshScope,
-    internal val clock: () -> Long = System::currentTimeMillis,
-    internal val sleeper: suspend (Long) -> Unit = { delay(it) },
+    internal var clock: () -> Long = System::currentTimeMillis,
+    internal var sleeper: suspend (Long) -> Unit = { delay(it) },
     private val userAgent: () -> String = { "Mornye/$appVersion" },
 ) {
 
@@ -547,11 +547,23 @@ class ZarzSession(
         body: JsonObject,
         headers: Map<String, String> = emptyMap(),
         foreground: Boolean? = null,
+    ): JsonObject = call("POST", path, body.toString(), { headers }, resolveForeground(foreground))
+
+    /**
+     * A signed POST whose [headers] are built afresh on every attempt (including
+     * retries after 401/428/429/503 or credential rotation) so one-use tickets
+     * are never replayed.
+     */
+    suspend fun post(
+        path: String,
+        body: JsonObject,
+        foreground: Boolean? = null,
+        headers: suspend () -> Map<String, String>,
     ): JsonObject = call("POST", path, body.toString(), headers, resolveForeground(foreground))
 
     /** A signed GET; [path] may carry a query, which (as in Mornye) is not part of the signature. */
     suspend fun get(path: String, foreground: Boolean? = null): JsonObject =
-        call("GET", path, null, emptyMap(), resolveForeground(foreground))
+        call("GET", path, null, { emptyMap() }, resolveForeground(foreground))
 
     private suspend fun resolveForeground(explicit: Boolean?): Boolean =
         explicit ?: coroutineContext[LosslessPriority]?.foreground ?: true
@@ -585,20 +597,53 @@ class ZarzSession(
         }
     }
 
+    private class RateLimitBudget(var attempts: Int = 0) : AbstractCoroutineContextElement(Key) {
+        companion object Key : CoroutineContext.Key<RateLimitBudget>
+    }
+
     private suspend fun call(
         method: String,
         path: String,
         text: String?,
-        headers: Map<String, String>,
+        headers: suspend () -> Map<String, String>,
         foreground: Boolean,
+    ): JsonObject {
+        val existingBudget = coroutineContext[RateLimitBudget]
+        return if (existingBudget != null) {
+            callWithBudget(method, path, text, headers, foreground, existingBudget)
+        } else {
+            val budget = RateLimitBudget()
+            withContext(budget) {
+                callWithBudget(method, path, text, headers, foreground, budget)
+            }
+        }
+    }
+
+    private suspend fun callWithBudget(
+        method: String,
+        path: String,
+        text: String?,
+        headers: suspend () -> Map<String, String>,
+        foreground: Boolean,
+        budget: RateLimitBudget,
     ): JsonObject {
         refresh(onlyIfDue = true, foreground = foreground)
         var providerRetries = 0
-        var rateLimitRetries = 0
         var concurrentCredRetries = 0
         var recoveredOnce = false
         val cleanPath = path.substringBefore('?')
         while (true) {
+            val beforeHeaders = synchronized(stateLock) { record }
+            if (!beforeHeaders.usable(nowInstant())) {
+                TrackLog.w(TAG, "$appVersion: session past its end (${beforeHeaders.expiresAt.ifBlank { "none held" }})")
+                mutex.withLock { loseSuspend(beforeHeaders) }
+                throw VerificationRequired()
+            }
+            throttle.beforeRequest(foreground)
+            // Built per attempt outside [mutex] so a nested /tickets POST never
+            // deadlocks, and any ticket failure surfaces without dropping a good
+            // session. Re-read [record] afterwards in case /tickets rotated it.
+            val attemptHeaders = headers()
             val (current, startForgetGen) = synchronized(stateLock) { record to forgetGeneration }
             if (!current.usable(nowInstant())) {
                 TrackLog.w(TAG, "$appVersion: session past its end (${current.expiresAt.ifBlank { "none held" }})")
@@ -610,7 +655,7 @@ class ZarzSession(
                 current, method, "/v2$cleanPath", text.orEmpty(),
                 clock(), randomHex(12),
             )
-            val response = send(method, BASE + path, text, signed + headers)
+            val response = send(method, BASE + path, text, signed + attemptHeaders)
             if (response.code in 200..299) return parse(response)
             val error = runCatching { parse(response) }.getOrNull()
             val safeCode = sanitizeErrorCode(error?.str("code").orEmpty())
@@ -620,8 +665,9 @@ class ZarzSession(
 
             when {
                 response.code == 429 -> {
-                    if (throttle.onRateLimited(retryAfterMs, rateLimitRetries, foreground)) {
-                        rateLimitRetries++
+                    val attempt = budget.attempts
+                    if (throttle.onRateLimited(retryAfterMs, attempt, foreground)) {
+                        budget.attempts = attempt + 1
                     } else {
                         val secs = retryAfterMs?.let { (it + 999L) / 1_000L }
                             ?: (throttle.remainingMs() + 999L) / 1_000L
@@ -659,8 +705,15 @@ class ZarzSession(
                         throw VerificationRequired()
                     }
 
-                    // 1st rejection without challengeUrl: try forced refresh once, then silent /bootstrap once.
-                    when (val recovery = recoverRejectedSession(current, startForgetGen, foreground)) {
+                    // 1st rejection without challengeUrl: a 428 VERIFY_REQUIRED can arrive while
+                    // /session/refresh still succeeds without clearing it, so go straight to silent
+                    // /bootstrap; 401/403 try forced refresh first, then silent /bootstrap.
+                    val recovery = if (response.code == 428) {
+                        trySilentBootstrap(current, startForgetGen, foreground)
+                    } else {
+                        recoverRejectedSession(current, startForgetGen, foreground)
+                    }
+                    when (recovery) {
                         RecoveryResult.Recovered -> {
                             recoveredOnce = true
                             continue
@@ -793,7 +846,10 @@ class ZarzSession(
             return@withLock if (challenge.isNotBlank()) RecoveryResult.Challenge(challenge) else RecoveryResult.Rejected
         }
 
-        val body = runCatching { parse(response) }.getOrNull() ?: return@withLock RecoveryResult.Rejected
+        val body = runCatching { parse(response) }.getOrNull() ?: run {
+            synchronized(stateLock) { lastBootstrapFailureMs = clock() }
+            return@withLock RecoveryResult.Transient(ZarzException("Malformed /bootstrap response"))
+        }
         val sessionId = body.str("session_id")
         val sessionSecret = body.str("session_secret")
         if (sessionId.isNotBlank() && sessionSecret.isNotBlank()) {
