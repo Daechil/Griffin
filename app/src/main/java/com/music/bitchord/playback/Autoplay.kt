@@ -1,5 +1,6 @@
 package com.music.bitchord.playback
 
+import androidx.media3.common.Player
 import com.music.bitchord.data.YtMusicRepository
 import com.music.bitchord.data.listentogether.ListenTogether
 import com.music.bitchord.data.model.SearchFilter
@@ -74,6 +75,73 @@ fun autoplayQueueNeedsRefresh(
     !loadInProgress &&
     currentIndex >= 0 &&
     currentIndex == itemCount - 1
+
+/**
+ * Whether [repeatMode] suspends AutoPlay. Both repeat-all and repeat-one loop
+ * instead of advancing into AutoPlay suggestions.
+ */
+fun isAutoplayPausedByRepeat(repeatMode: Int): Boolean =
+    repeatMode != Player.REPEAT_MODE_OFF
+
+/** Transition action for stashing/restoring AutoPlay tracks when repeat mode changes. */
+enum class RepeatAutoplayAction {
+    STASH,
+    RESTORE,
+    NONE,
+}
+
+/**
+ * Computes how a repeat-mode transition affects stashed AutoPlay tracks.
+ * Moving between [Player.REPEAT_MODE_ALL] and [Player.REPEAT_MODE_ONE] returns
+ * [RepeatAutoplayAction.NONE] so the original stash is neither overwritten nor
+ * dropped before repeat returns to [Player.REPEAT_MODE_OFF].
+ */
+fun repeatAutoplayAction(previousMode: Int, newMode: Int): RepeatAutoplayAction {
+    val wasPaused = isAutoplayPausedByRepeat(previousMode)
+    val nowPaused = isAutoplayPausedByRepeat(newMode)
+    return when {
+        !wasPaused && nowPaused -> RepeatAutoplayAction.STASH
+        wasPaused && !nowPaused -> RepeatAutoplayAction.RESTORE
+        else -> RepeatAutoplayAction.NONE
+    }
+}
+
+/** Outcome of pressing the AutoPlay toggle given the current playback mode. */
+data class AutoplayToggleDecision(
+    val autoplayEnabled: Boolean,
+    val clearRepeat: Boolean,
+)
+
+/**
+ * Resolves a press of the AutoPlay control. While repeat is suspending AutoPlay,
+ * tapping AutoPlay turns repeat off and leaves AutoPlay enabled instead of
+ * silently turning off a setting that was only paused.
+ */
+fun resolveAutoplayToggle(
+    currentlyEnabled: Boolean,
+    repeatMode: Int,
+): AutoplayToggleDecision =
+    if (isAutoplayPausedByRepeat(repeatMode)) {
+        AutoplayToggleDecision(autoplayEnabled = true, clearRepeat = true)
+    } else {
+        AutoplayToggleDecision(autoplayEnabled = !currentlyEnabled, clearRepeat = false)
+    }
+
+/**
+ * Whether a swallowed in-place swap (such as a music-video to audio-only switch)
+ * should re-arm AutoPlay for [currentMediaId]. A same-id quality upgrade whose
+ * seed already matches keeps its in-flight load; a version swap changes the id
+ * and invalidated the old job, so AutoPlay must be re-armed for the new id.
+ */
+fun shouldRearmAutoplayAfterSwap(
+    currentMediaId: String?,
+    lastSeed: String?,
+): Boolean {
+    if (currentMediaId == null) return false
+    if (lastSeed == null) return true
+    if (currentMediaId != lastSeed) return true
+    return false
+}
 
 /**
  * Finds the YouTube id that should seed AutoPlay for a song. Module tracks do not

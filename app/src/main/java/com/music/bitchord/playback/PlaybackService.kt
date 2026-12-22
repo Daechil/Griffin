@@ -1468,6 +1468,7 @@ class PlaybackService : MediaLibraryService() {
                 mediaItem.mediaId == swappingMediaId
             ) {
                 swappingMediaId = null
+                rearmAutoplayAfterSwap(mediaItem.mediaId)
                 return
             }
 
@@ -1600,19 +1601,20 @@ class PlaybackService : MediaLibraryService() {
             // the loop ends, or a listener who cycles repeat on and straight
             // back off is left with a queue that simply stops after the playing
             // track.
-            when {
-                repeatMode == Player.REPEAT_MODE_ALL -> {
-                    stashAutoplayTracks()
-                    // A bounded context may retain physical history before its
-                    // final current item. Materialise the logical next cycle
-                    // before native repeat-all can wrap into that history.
-                    // The scheduler defers this append while crossfade owns
-                    // the players and applies it at settlement.
-                    if (boundedContextWindow != null) scheduleBoundedContextTopUp()
-                }
-                previous == Player.REPEAT_MODE_ALL -> restoreAutoplayTracks()
+            when (repeatAutoplayAction(previous, repeatMode)) {
+                RepeatAutoplayAction.STASH -> stashAutoplayTracks()
+                RepeatAutoplayAction.RESTORE -> restoreAutoplayTracks()
+                RepeatAutoplayAction.NONE -> Unit
             }
-            // Turning repeat-all back off can leave the current item at the end
+            if (repeatMode == Player.REPEAT_MODE_ALL && boundedContextWindow != null) {
+                // A bounded context may retain physical history before its
+                // final current item. Materialise the logical next cycle
+                // before native repeat-all can wrap into that history.
+                // The scheduler defers this append while crossfade owns
+                // the players and applies it at settlement.
+                scheduleBoundedContextTopUp()
+            }
+            // Turning repeat back off can leave the current item at the end
             // of the queue, which is the same trigger as a normal transition.
             loadAutoplayForCurrentTrack()
         }
@@ -2413,6 +2415,9 @@ class PlaybackService : MediaLibraryService() {
             restoreBoundedQueueOrLast(exoPlayer)
         }
         if (restored) {
+            if (isAutoplayPausedByRepeat(exoPlayer.repeatMode)) {
+                stashAutoplayTracks()
+            }
             publishWidgetState()
         } else {
             MediaWidgetSnapshot.save(this, MediaWidgetSnapshot.EMPTY)
@@ -3489,6 +3494,7 @@ class PlaybackService : MediaLibraryService() {
             reason = Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED,
             alreadyAudible = true,
         )
+        rearmAutoplayAfterSwap(incoming.currentMediaItem?.mediaId)
     }
 
     /** Reopens the current song through YouTube and remembers that choice. */
@@ -4418,6 +4424,7 @@ class PlaybackService : MediaLibraryService() {
     }
 
     private fun toggleAutoplayFromNotification() {
+        val exoPlayer = player
         val party = ListenTogether.state.value
         // A locked guest's toggle would flip their own saved AutoPlay and then be refused
         // by the server; refuse it here, with the host-only notice, before either.
@@ -4425,21 +4432,35 @@ class PlaybackService : MediaLibraryService() {
             reportPartyLocked()
             return
         }
-        val enabled = if (party.inParty) !party.playback.autoplayEnabled else !AppSettings.autoplay.value
-        AppSettings.setAutoplay(enabled)
+        val currentlyEnabled = autoplayEnabled(party)
+        val repeatMode = exoPlayer?.repeatMode ?: Player.REPEAT_MODE_OFF
+        val decision = resolveAutoplayToggle(currentlyEnabled, repeatMode)
+        AppSettings.setAutoplay(decision.autoplayEnabled)
+        if (decision.clearRepeat) {
+            AppSettings.setRepeatMode(Player.REPEAT_MODE_OFF)
+            if (exoPlayer != null) {
+                // onRepeatModeChanged(REPEAT_MODE_OFF) restores any stashed AutoPlay
+                // tail and calls loadAutoplayForCurrentTrack().
+                exoPlayer.repeatMode = Player.REPEAT_MODE_OFF
+            }
+        }
         if (party.inParty) {
             // The party owns this setting while connected. The state frame
             // wakes whichever connected member currently won the supplier
             // election, including after the host has become unreachable.
-            ListenTogether.setAutoplay(enabled)
+            if (party.playback.autoplayEnabled != decision.autoplayEnabled) {
+                ListenTogether.setAutoplay(decision.autoplayEnabled)
+            }
             refreshCustomLayouts()
             return
         }
-        if (enabled) {
-            autoplayLoadJob?.cancel()
-            autoplayLoadJob = null
-            autoplaySeed = null
-            loadAutoplayForCurrentTrack()
+        if (decision.autoplayEnabled) {
+            if (!decision.clearRepeat || exoPlayer == null) {
+                autoplayLoadJob?.cancel()
+                autoplayLoadJob = null
+                autoplaySeed = null
+                loadAutoplayForCurrentTrack()
+            }
         } else {
             autoplayLoadJob?.cancel()
             autoplayLoadJob = null
@@ -4447,7 +4468,7 @@ class PlaybackService : MediaLibraryService() {
             dropAutoplayTracksFromQueue()
             // Switching AutoPlay off is the listener saying they don't want
             // those tracks; leaving a stash behind would put them back the next
-            // time repeat-all ended.
+            // time repeat ended.
             repeatAllStash = emptyList()
             repeatAllStashSeed = null
         }
@@ -4466,7 +4487,7 @@ class PlaybackService : MediaLibraryService() {
         if (isQueueUndoRestoring(exoPlayer)) return
         val party = ListenTogether.state.value
         if (!autoplayEnabled(party) ||
-            exoPlayer.repeatMode == Player.REPEAT_MODE_ALL ||
+            isAutoplayPausedByRepeat(exoPlayer.repeatMode) ||
             (party.inParty && autoplaySupplierId(party) != party.you?.memberId)
         ) {
             return
@@ -4498,7 +4519,7 @@ class PlaybackService : MediaLibraryService() {
                 val activePlayer = player ?: return@launch
                 val activeParty = ListenTogether.state.value
                 if (!autoplayEnabled(activeParty) ||
-                    activePlayer.repeatMode == Player.REPEAT_MODE_ALL ||
+                    isAutoplayPausedByRepeat(activePlayer.repeatMode) ||
                     activePlayer.currentMediaItem?.mediaId != current.videoId ||
                     (activeParty.inParty && autoplaySupplierId(activeParty) != activeParty.you?.memberId)
                 ) {
@@ -4530,7 +4551,7 @@ class PlaybackService : MediaLibraryService() {
                 val latestPlayer = player ?: return@launch
                 val latestParty = ListenTogether.state.value
                 if (!autoplayEnabled(latestParty) ||
-                    latestPlayer.repeatMode == Player.REPEAT_MODE_ALL ||
+                    isAutoplayPausedByRepeat(latestPlayer.repeatMode) ||
                     latestPlayer.currentMediaItem?.mediaId != current.videoId ||
                     (latestParty.inParty && autoplaySupplierId(latestParty) != latestParty.you?.memberId)
                 ) {
@@ -4658,17 +4679,35 @@ class PlaybackService : MediaLibraryService() {
         autoplayAheadSeen = aheadNow
         if (!autoplayQueueNeedsRefresh(
                 enabled = autoplayEnabled(ListenTogether.state.value),
-                repeatAll = exoPlayer.repeatMode == Player.REPEAT_MODE_ALL,
+                repeatAll = isAutoplayPausedByRepeat(exoPlayer.repeatMode),
                 currentIndex = exoPlayer.currentMediaItemIndex,
                 itemCount = exoPlayer.mediaItemCount,
                 loadInProgress = autoplayLoadJob?.isActive == true,
             ) && !(tailShrank && aheadNow < MAX_QUEUED_AUTOPLAY &&
                 autoplayEnabled(ListenTogether.state.value) &&
-                exoPlayer.repeatMode != Player.REPEAT_MODE_ALL &&
+                !isAutoplayPausedByRepeat(exoPlayer.repeatMode) &&
                 autoplayLoadJob?.isActive != true)
         ) {
             return
         }
+        autoplayLoadJob = null
+        autoplaySeed = null
+        loadAutoplayForCurrentTrack()
+    }
+
+    /**
+     * Re-arms AutoPlay after a version swap (such as music video to audio-only)
+     * changes the playing media id without firing the normal track-change path.
+     */
+    private fun rearmAutoplayAfterSwap(mediaId: String?) {
+        if (!shouldRearmAutoplayAfterSwap(
+                currentMediaId = mediaId,
+                lastSeed = autoplaySeed,
+            )
+        ) {
+            return
+        }
+        autoplayLoadJob?.cancel()
         autoplayLoadJob = null
         autoplaySeed = null
         loadAutoplayForCurrentTrack()
@@ -4684,7 +4723,7 @@ class PlaybackService : MediaLibraryService() {
         return BoundedQueuePlanner.autoplayEligible(
             window = window,
             continuationState = snapshot.continuationState,
-            repeatAll = exoPlayer.repeatMode == Player.REPEAT_MODE_ALL,
+            repeatAll = isAutoplayPausedByRepeat(exoPlayer.repeatMode),
         )
     }
 
