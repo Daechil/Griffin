@@ -59,6 +59,9 @@ internal class PcSpeaker(
     private var shuffleMismatchSince = 0L
     private var peerQueue: Queue? = null
 
+    /** The desktop's own edit is going into the phone's queue. */
+    private var adopting = false
+
     /** Where the phone's player was last moved after the desktop, until it reports the move. */
     private var followedTo = -1
 
@@ -327,8 +330,15 @@ internal class PcSpeaker(
 
     /** An edit made at the desk: its upcoming tracks become the phone's, the playing one and history kept. */
     private fun adoptPeerUpcoming(player: ExoPlayer, current: Int, queue: Queue) {
-        val items = queue.tracks.drop(queue.index + 1).map { it.toSong().toMediaItem() }
-        player.replaceMediaItems(current + 1, player.mediaItemCount, items)
+        val ours = (current + 1 until player.mediaItemCount).map(player::getMediaItemAt)
+        val items = keepUnsent(ours, queue.tracks.drop(queue.index + 1).map { it.toSong().toMediaItem() }) { it.mediaId }
+        // The edit is reported back here before it returns; it is the desktop's own, not one to tell it of.
+        adopting = true
+        try {
+            player.replaceMediaItems(current + 1, player.mediaItemCount, items)
+        } finally {
+            adopting = false
+        }
         sentIds = window(player).let { (tracks, index) -> tracks.map { it.id } + "@$index" }
     }
 
@@ -375,6 +385,7 @@ internal class PcSpeaker(
     }
 
     private fun sendQueue() {
+        if (adopting) return
         val peer = peerId ?: return
         val player = localPlayer() ?: return
         val (tracks, index) = window(player)
@@ -438,5 +449,32 @@ internal class PcSpeaker(
 
         /** How long a repeat change made here outranks the desk's reports. */
         const val SETTINGS_GRACE_MS = 3_000L
+    }
+}
+
+/**
+ * [theirs], the desktop's order, with the rows of [ours] it was never sent since
+ * it can't play them: each after the row it followed here, or, when that one is
+ * gone, at the end in the order they were in.
+ */
+internal fun <T> keepUnsent(ours: List<T>, theirs: List<T>, id: (T) -> String): List<T> {
+    val listed = theirs.mapTo(HashSet(), id)
+    // A song listed twice is two rows to follow, told apart by which copy it is.
+    fun counted(copies: HashMap<String, Int>, row: T) = id(row) to copies.merge(id(row), 1, Int::plus)!!
+    val following = LinkedHashMap<kotlin.Pair<String, Int>?, MutableList<T>>()
+    val seen = HashMap<String, Int>()
+    var last: kotlin.Pair<String, Int>? = null
+    for (row in ours) {
+        if (isPortable(id(row)) || id(row) in listed) last = counted(seen, row)
+        else following.getOrPut(last) { mutableListOf() } += row
+    }
+    seen.clear()
+    return buildList {
+        following.remove(null)?.let(::addAll)
+        for (row in theirs) {
+            add(row)
+            following.remove(counted(seen, row))?.let(::addAll)
+        }
+        following.values.forEach(::addAll)
     }
 }

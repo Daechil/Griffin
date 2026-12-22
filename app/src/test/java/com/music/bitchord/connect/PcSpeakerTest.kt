@@ -157,4 +157,74 @@ class PcSpeakerTest {
         moveTo(1)
         assertEquals(1, phone.calls.count { it == "seekToNextMediaItem" })
     }
+
+    // ---- the computer's edits, and the songs it never had -----------------------
+
+    private val local = listOf("L", "M", "N").associateWith { "content://media/$it" }
+
+    private fun rows(names: String) = names.map { local[it.toString()] ?: id(it.toString()) }
+
+    /** The phone plays the first of [names], capitals L, M and N being songs only it has. */
+    private fun handOver(names: String) {
+        phone.items.clear()
+        phone.items += rows(names).map { Song(it, it, "Artist", null).toMediaItem() }
+        speaker.start("pc")
+        report(names.take(1))
+        phone.onQueueEdited = speaker::onLocalQueueChanged
+        sent.clear()
+        phone.calls.clear()
+    }
+
+    private fun desktopLists(names: String) =
+        speaker.onQueue(Queue(names.map { ConnectTrack(id(it.toString()), it.toString()) }, 0))
+
+    private fun phoneHas(names: String) = assertEquals(rows(names), phone.items.map { it.mediaId })
+
+    @Test
+    fun `a song only the phone has stays when the computer adds one`() {
+        handOver("ALB")
+        desktopLists("ABC")
+        phoneHas("ALBC")
+    }
+
+    @Test
+    fun `it stays after the song it followed, or goes last when that one was removed`() {
+        handOver("ALBMC")
+        desktopLists("AC")
+        phoneHas("ALCM")
+    }
+
+    @Test
+    fun `it moves along with the song it followed`() {
+        handOver("ALBMNC")
+        desktopLists("ACB")
+        phoneHas("ALCBMN")
+    }
+
+    @Test
+    fun `each copy of a song keeps what followed it`() {
+        handOver("ABLXBM")
+        desktopLists("ABXBD")
+        phoneHas("ABLXBMD")
+    }
+
+    @Test
+    fun `the computer's edit is not told back to it, and the same queue again changes nothing`() {
+        handOver("ALBMC")
+        desktopLists("ACB")
+        assertEquals(emptyList<ConnectMessage>(), sent.filterIsInstance<Queue>())
+        phone.calls.clear()
+        repeat(3) { desktopLists("ACB") }
+        speaker.onLocalQueueChanged()
+        assertFalse("replaceMediaItems" in phone.calls)
+        assertEquals(emptyList<ConnectMessage>(), sent.filterIsInstance<Queue>())
+    }
+
+    @Test
+    fun `a song only the computer has is not kept twice`() {
+        handOver("ALB")
+        val desk = Queue(listOf(id("A"), "addon:x:1", id("B")).map { ConnectTrack(it, it) }, 0)
+        repeat(3) { speaker.onQueue(desk) }
+        assertEquals(listOf(id("A"), local["L"], "addon:x:1", id("B")), phone.items.map { it.mediaId })
+    }
 }

@@ -14,6 +14,9 @@ class RecordingPlayer {
     var playWhenReady = false
     val calls = mutableListOf<String>()
 
+    /** The player's listener, told of a queue edit before the edit returns, as ExoPlayer does. */
+    var onQueueEdited: () -> Unit = {}
+
     /** What was asked that would make the phone itself fetch, move or sound. */
     val stirred get() = calls.filter { it in setOf("play", "prepare", "seekTo") }
 
@@ -45,6 +48,12 @@ class RecordingPlayer {
                 items += args[0] as List<MediaItem>
                 index = args.getOrNull(1) as? Int ?: 0
                 positionMs = args.getOrNull(2) as? Long ?: 0L
+                null
+            }
+            "replaceMediaItems" -> run {
+                items.subList(args[0] as Int, args[1] as Int).clear()
+                items.addAll(args[0] as Int, args[2] as List<MediaItem>)
+                onQueueEdited()
                 null
             }
             "equals" -> proxy === args[0]
