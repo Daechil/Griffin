@@ -17,30 +17,50 @@ import org.junit.Test
 class ClaudeSonnet56AppTest {
     @After
     fun tearDown() {
+        AppSettings.attachPrefsForTest(FakeSharedPreferences(), FakeSharedPreferences())
         AppSettings.setClaudeModel(LyricsTranslation.CLAUDE_HAIKU)
         AppSettings.setTranslateAheadChoice(LyricsTranslation.CLAUDE_HAIKU, false)
     }
 
     @Test
-    fun `stored claude-sonnet-5-5 in settings migrates to claude-sonnet-5-6 and never falls back to Haiku`() {
+    fun `stored claude-sonnet-5-5 loads into memory as 5-6 without rewriting prefs until user saves`() {
         val prefs = FakeSharedPreferences(
             mutableMapOf(
                 "claude_model" to "claude-sonnet-5-5",
                 "ko_translate_ahead_model" to "claude-sonnet-5-5",
             ),
         )
-        assertEquals("claude-sonnet-5-6", AppSettings.loadNormalizedClaudeModel(prefs, "claude_model"))
-        assertEquals("claude-sonnet-5-6", prefs.getString("claude_model", null))
-        assertEquals("claude-sonnet-5-6", AppSettings.loadNormalizedClaudeModel(prefs, "ko_translate_ahead_model"))
-        assertEquals("claude-sonnet-5-6", prefs.getString("ko_translate_ahead_model", null))
-
-        // Programmatic setters also normalize legacy id
-        AppSettings.setClaudeModel("claude-sonnet-5-5")
+        // Real load path: reload() -> readAll()
+        AppSettings.attachPrefsForTest(prefs, FakeSharedPreferences())
         assertEquals("claude-sonnet-5-6", AppSettings.claudeModel.value)
         assertEquals("claude-sonnet-5-6", LyricsTranslation.claudeModel)
-
-        AppSettings.setTranslateAheadChoice("claude-sonnet-5-5", reading = true)
         assertEquals("claude-sonnet-5-6", AppSettings.translateAheadModel.value)
+        // Stored prefs must NOT be rewritten on load (keeps downgrade compatibility)
+        assertEquals("claude-sonnet-5-5", prefs.getString("claude_model", null))
+        assertEquals("claude-sonnet-5-5", prefs.getString("ko_translate_ahead_model", null))
+
+        // Real importPrefs() -> reload() -> readAll() path also keeps stored 5-5 untouched
+        AppSettings.importPrefs(
+            mapOf(
+                "claude_model" to "claude-sonnet-5-5",
+                "ko_translate_ahead_model" to "claude-sonnet-5-5",
+            ),
+        )
+        assertEquals("claude-sonnet-5-6", AppSettings.claudeModel.value)
+        assertEquals("claude-sonnet-5-6", LyricsTranslation.claudeModel)
+        assertEquals("claude-sonnet-5-6", AppSettings.translateAheadModel.value)
+        assertEquals("claude-sonnet-5-5", prefs.getString("claude_model", null))
+        assertEquals("claude-sonnet-5-5", prefs.getString("ko_translate_ahead_model", null))
+
+        // Choosing Sonnet in the app writes claude-sonnet-5-6
+        AppSettings.setClaudeModel(LyricsTranslation.CLAUDE_SONNET)
+        assertEquals("claude-sonnet-5-6", AppSettings.claudeModel.value)
+        assertEquals("claude-sonnet-5-6", LyricsTranslation.claudeModel)
+        assertEquals("claude-sonnet-5-6", prefs.getString("claude_model", null))
+
+        AppSettings.setTranslateAheadChoice(LyricsTranslation.CLAUDE_SONNET, reading = true)
+        assertEquals("claude-sonnet-5-6", AppSettings.translateAheadModel.value)
+        assertEquals("claude-sonnet-5-6", prefs.getString("ko_translate_ahead_model", null))
     }
 
     @Test

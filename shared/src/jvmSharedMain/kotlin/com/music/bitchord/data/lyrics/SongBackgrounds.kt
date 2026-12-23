@@ -354,7 +354,7 @@ object SongBackgrounds {
                 input = input.toString(),
                 schema = SCHEMA,
                 effort = "medium",
-                maxTokens = 4_000,
+                maxTokens = 8_000,
                 tools = tools,
                 forceProvider = AiProviderId.CLAUDE,
             ) { text -> parse(text, target, lyrics)?.let { LyricsTranslation.Parsed(it) } ?: LyricsTranslation.Parsed(null, ClaudeFailure.BAD_ANSWER, detail = "background not readable") }

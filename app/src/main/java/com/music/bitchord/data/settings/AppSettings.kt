@@ -1744,6 +1744,12 @@ object AppSettings {
         readAll()
     }
 
+    internal fun attachPrefsForTest(prefs: SharedPreferences, secrets: SharedPreferences = prefs) {
+        this.prefs = prefs
+        this.secrets = secrets
+        reload()
+    }
+
     /**
      * Saves the app-wide proxy and applies it to new connections.
      *
@@ -1803,7 +1809,8 @@ object AppSettings {
     // every key saved since ko.17 already is. Upstream's store in [authStore] is
     // read only as a fallback, for a key a 1.10 build of upstream wrote there.
     private fun secret(key: String): String =
-        secrets.getString(key, null)?.takeIf { it.isNotEmpty() } ?: authStore.settingSecret(key).orEmpty()
+        secrets.getString(key, null)?.takeIf { it.isNotEmpty() }
+            ?: if (this::authStore.isInitialized) authStore.settingSecret(key).orEmpty() else ""
 
     private fun putSecret(key: String, value: String) {
         secrets.edit().putString(key, value).apply()
@@ -2008,7 +2015,9 @@ object AppSettings {
         com.music.bitchord.data.lyrics.GeminiClient.usageSink = ::recordGeminiUsage
         com.music.bitchord.data.lyrics.GeminiClient.overBudget = ::geminiOverBudget
         com.music.bitchord.data.lyrics.GeminiClient.overDailyBudget = ::geminiOverDailyBudget
-        claudeModel.value = loadNormalizedClaudeModel(prefs, KEY_CLAUDE_MODEL)
+        claudeModel.value = com.music.bitchord.data.lyrics.LyricsTranslation.normalizeClaudeModel(
+            prefs.getString(KEY_CLAUDE_MODEL, null),
+        )
         claudeSpeech.value = prefs.getString(KEY_CLAUDE_SPEECH, null)
             ?: com.music.bitchord.data.lyrics.LyricsTranslation.SPEECH_AUTO
         claudeMode.value = prefs.getString(KEY_CLAUDE_MODE, null)
@@ -2097,7 +2106,9 @@ object AppSettings {
         floatingLyricsOffsetMs.value = prefs.getInt(KEY_FLOATING_LYRICS_OFFSET, 0)
             .coerceIn(-FLOATING_OFFSET_LIMIT_MS, FLOATING_OFFSET_LIMIT_MS)
         translateAheadIntro.value = prefs.getBoolean(KEY_TRANSLATE_AHEAD_INTRO, true)
-        translateAheadModel.value = loadNormalizedClaudeModel(prefs, KEY_TRANSLATE_AHEAD_MODEL)
+        translateAheadModel.value = com.music.bitchord.data.lyrics.LyricsTranslation.normalizeClaudeModel(
+            prefs.getString(KEY_TRANSLATE_AHEAD_MODEL, null),
+        )
         translateAheadReading.value = prefs.getBoolean(KEY_TRANSLATE_AHEAD_READING, false)
         translateAheadFurigana.value = prefs.getBoolean(KEY_TRANSLATE_AHEAD_FURIGANA, false)
         com.music.bitchord.data.lyrics.LyricsTranslation.sonnetStandInEnabled = claudeSonnetStandIn.value
@@ -2195,12 +2206,12 @@ object AppSettings {
         localMusicFolderUri.value = prefs.getString(KEY_LOCAL_MUSIC_FOLDER_URI, "").orEmpty()
         webdavUrl.value = prefs.getString(KEY_WEBDAV_URL, "").orEmpty()
         webdavUsername.value = prefs.getString(KEY_WEBDAV_USERNAME, "").orEmpty()
-        webdavPassword.value = authStore.webdavPassword.orEmpty()
+        webdavPassword.value = if (this::authStore.isInitialized) authStore.webdavPassword.orEmpty() else ""
         smbHost.value = prefs.getString(KEY_SMB_HOST, "").orEmpty()
         smbShare.value = prefs.getString(KEY_SMB_SHARE, "").orEmpty()
         smbBasePath.value = prefs.getString(KEY_SMB_BASE_PATH, "").orEmpty()
         smbUsername.value = prefs.getString(KEY_SMB_USERNAME, "").orEmpty()
-        smbPassword.value = authStore.smbPassword.orEmpty()
+        smbPassword.value = if (this::authStore.isInitialized) authStore.smbPassword.orEmpty() else ""
         com.music.bitchord.data.smb.SmbAuth.update(
             smbHost.value,
             smbShare.value,
@@ -2214,7 +2225,7 @@ object AppSettings {
             webdavPassword.value,
         )
         pinnedPlaylists.value = readPinnedPlaylists()
-        discordToken.value = authStore.discordToken.orEmpty()
+        discordToken.value = if (this::authStore.isInitialized) authStore.discordToken.orEmpty() else ""
         discordUsername.value = prefs.getString(KEY_DISCORD_USERNAME, "").orEmpty()
         discordName.value = prefs.getString(KEY_DISCORD_NAME, "").orEmpty()
         discordAvatar.value = prefs.getString(KEY_DISCORD_AVATAR, "").orEmpty()
@@ -2961,15 +2972,6 @@ object AppSettings {
                 .remove(KEY_GEMINI_TODAY_USD)
                 .apply()
         }
-    }
-
-    internal fun loadNormalizedClaudeModel(store: SharedPreferences, key: String): String {
-        val raw = store.getString(key, null)
-        val normalized = com.music.bitchord.data.lyrics.LyricsTranslation.normalizeClaudeModel(raw)
-        if (raw == com.music.bitchord.data.lyrics.LyricsTranslation.CLAUDE_SONNET_LEGACY) {
-            store.edit().putString(key, normalized).apply()
-        }
-        return normalized
     }
 
     fun setClaudeModel(value: String) {

@@ -66,6 +66,7 @@ class ClaudeSonnet56Test {
     fun tearDown() {
         server.shutdown()
         LyricsTranslation.claudeApiBaseUrlOverride = null
+        LyricsTranslation.googleEndpointOverride = null
         LyricsTranslation.claudeEnabled = false
         LyricsTranslation.claudeApiKey = ""
         LyricsTranslation.clearClaudeKeyRejection()
@@ -192,7 +193,7 @@ class ClaudeSonnet56Test {
         assertEquals("claude-sonnet-5-6", fuBody["model"]?.jsonPrimitive?.content)
         assertValidClaude56RequestBody(fuBody, "medium")
 
-        // 4. Song background research (effort = medium)
+        // 4. Song background research (effort = medium, max_tokens = 8000)
         server.enqueue(
             claudeOk("""{"found":true,"background":"배경 설명이에요.","notes":[],"title":"","confidence":"medium","sources":["namu.wiki"]}"""),
         )
@@ -200,6 +201,7 @@ class ClaudeSonnet56Test {
         assertNotNull(bg)
         val bgBody = json.parseToJsonElement(server.takeRequest().body.readUtf8()).jsonObject
         assertEquals("claude-sonnet-5-6", bgBody["model"]?.jsonPrimitive?.content)
+        assertEquals("8000", bgBody["max_tokens"]?.jsonPrimitive?.content)
         assertValidClaude56RequestBody(bgBody, "medium")
 
         // 5. Song meaning (effort = medium)
@@ -257,14 +259,17 @@ class ClaudeSonnet56Test {
         )
         val aheadParams = assertNotNull(ahead.params)
         assertEquals("claude-sonnet-5-6", aheadParams["model"]?.jsonPrimitive?.content)
+        assertEquals("16000", aheadParams["max_tokens"]?.jsonPrimitive?.content)
         assertEquals("claude-sonnet-5-6", ahead.item?.model)
         assertValidClaude56RequestBody(aheadParams, "medium")
     }
 
     @Test
-    fun `HTTP 200 schema_enforcement_failed discards answer, never caches or resends, and still counts usage`() = runBlocking {
+    fun `HTTP 200 schema_enforcement_failed discards well-formed translate answer, never caches or resends, and still counts usage`() = runBlocking {
         val recordedUsage = mutableListOf<Triple<String, Long, Long>>()
         LyricsTranslation.usageSink = { m, inp, out -> recordedUsage += Triple(m, inp, out) }
+        // Route Google Translate fallback to MockWebServer returning 500 so no live network call happens.
+        LyricsTranslation.googleEndpointOverride = server.url("/google-fail").toString()
 
         server.enqueue(
             claudeOk(
@@ -274,53 +279,77 @@ class ClaudeSonnet56Test {
                 outputTokens = 88,
             ),
         )
+        server.enqueue(MockResponse().setResponseCode(500))
 
-        val result = LyricsTranslation.askClaude<String>(
-            purpose = ClaudeDiagnostics.PURPOSE_TRANSLATE,
-            system = "sys",
-            model = LyricsTranslation.CLAUDE_SONNET,
-            input = "{}",
-            schema = JsonObject(emptyMap()),
-            effort = "medium",
-            forceProvider = AiProviderId.CLAUDE,
-        ) { _ ->
-            error("parse must not be called when stop_reason is schema_enforcement_failed")
-        }
+        val result = LyricsTranslation.translate("track-schema-fail", sampleLines, "ko")
 
-        assertNull(result.value)
-        assertEquals(ClaudeFailure.BAD_ANSWER, result.failure)
-        // Must not resend (existing bad-answer/cut-off path does not resend)
-        assertEquals(1, server.requestCount)
+        assertEquals(LyricsTranslation.Result.Unavailable, result)
+        // Must not resend to Claude (only one /v1/messages call, plus the mocked Google fallback)
+        val requestPaths = List(server.requestCount) { server.takeRequest().path.orEmpty() }
+        assertEquals(1, requestPaths.count { it == "/v1/messages" })
         // Usage must still be counted
         assertEquals(listOf(Triple("claude-sonnet-5-6", 310L, 88L)), recordedUsage)
 
-        // Diagnostics recorded stop_reason and BAD_ANSWER
+        // Diagnostics recorded stop_reason, BAD_ANSWER, and detail
         val lastDiag = ClaudeDiagnostics.entries.value.first()
         assertEquals("schema_enforcement_failed", lastDiag.stopReason)
         assertEquals(ClaudeFailure.BAD_ANSWER.name, lastDiag.failure)
+        assertEquals("schema_enforcement_failed", lastDiag.detail)
 
         // Cache must not hold anything for this track
         val cached = LyricsTranslation.translate("track-schema-fail", sampleLines, "ko", cacheOnly = true)
         assertEquals(LyricsTranslation.Result.Unavailable, cached)
+        assertTrue(LyricsTranslation.storedFor(listOf("track-schema-fail"))["track-schema-fail"].orEmpty().isEmpty())
     }
 
     @Test
-    fun `batch schema_enforcement_failed discards answer, never caches, and still counts batch usage`() = runBlocking {
+    fun `batch schema_enforcement_failed discards answer, never caches, and still counts batch usage and web searches once`() = runBlocking {
         val recordedUsage = mutableListOf<Triple<String, Long, Long>>()
+        val recordedSearches = mutableListOf<Int>()
         LyricsTranslation.usageSink = { m, inp, out -> recordedUsage += Triple(m, inp, out) }
+        LyricsTranslation.searchSink = { count -> recordedSearches += count }
 
-        val aheadReq = LyricsTranslation.aheadRequest("t0", "track-batch-sef", sampleLines, "ko", LyricsTranslation.CLAUDE_SONNET, reading = false)
-        val item = assertNotNull(aheadReq.item)
-        val jsonl = """{"custom_id":"t0","result":{"type":"succeeded","message":{"stop_reason":"schema_enforcement_failed","content":[{"type":"text","text":"{\"source_language\":\"ja\",\"declined_reason\":\"\",\"translations\":[{\"i\":0,\"t\":\"버려야 함\"},{\"i\":1,\"t\":\"버려야 함\"}]}"}],"usage":{"input_tokens":500,"output_tokens":90}}}}"""
-        server.enqueue(MockResponse().setResponseCode(200).setBody(jsonl))
+        val sefReq = LyricsTranslation.aheadRequest(
+            customId = "t0",
+            trackId = "track-batch-sef",
+            lines = sampleLines,
+            targetLanguageTag = "ko",
+            model = LyricsTranslation.CLAUDE_SONNET,
+            reading = false,
+            research = SongBackgrounds.SongName("Song SEF", "Artist SEF"),
+        )
+        val sefItem = assertNotNull(sefReq.item)
+        val sefJsonl = """{"custom_id":"t0","result":{"type":"succeeded","message":{"stop_reason":"schema_enforcement_failed","content":[{"type":"text","text":"{\"source_language\":\"ja\",\"declined_reason\":\"\",\"translations\":[{\"i\":0,\"t\":\"버려야 함\"},{\"i\":1,\"t\":\"버려야 함\"}]}"}],"usage":{"input_tokens":500,"output_tokens":90,"server_tool_use":{"web_search_requests":2}}}}}"""
+        server.enqueue(MockResponse().setResponseCode(200).setBody(sefJsonl))
 
-        val outcomes = assertNotNull(LyricsTranslation.collectAhead("batch_sef", null, listOf(item)))
+        val outcomes = assertNotNull(LyricsTranslation.collectAhead("batch_sef", null, listOf(sefItem)))
         assertEquals(1, outcomes.size)
         assertEquals(ClaudeFailure.BAD_ANSWER, outcomes[0].failure)
         assertEquals("schema_enforcement_failed", outcomes[0].detail)
         assertEquals(listOf(Triple("claude-sonnet-5-6:batch", 500L, 90L)), recordedUsage)
+        assertEquals(listOf(2), recordedSearches)
         // Answer must NOT be cached
         assertEquals(LyricsTranslation.Result.Unavailable, LyricsTranslation.translate("track-batch-sef", sampleLines, "ko", cacheOnly = true))
+
+        // Normal succeeded batch answer with research and 2 searches also counts searches exactly once (not twice)
+        recordedSearches.clear()
+        val okReq = LyricsTranslation.aheadRequest(
+            customId = "t1",
+            trackId = "track-batch-ok-search",
+            lines = sampleLines,
+            targetLanguageTag = "ko",
+            model = LyricsTranslation.CLAUDE_SONNET,
+            reading = false,
+            research = SongBackgrounds.SongName("Song OK", "Artist OK"),
+        )
+        val okItem = assertNotNull(okReq.item)
+        val okJsonl = """{"custom_id":"t1","result":{"type":"succeeded","message":{"stop_reason":"end_turn","content":[{"type":"text","text":"{\"source_language\":\"ja\",\"declined_reason\":\"\",\"translations\":[{\"i\":0,\"t\":\"안녕 세상\"},{\"i\":1,\"t\":\"내일도 노래하자\"}],\"song_background\":{\"found\":true,\"background\":\"배경\",\"notes\":[],\"title\":\"\",\"confidence\":\"high\",\"sources\":[\"namu.wiki\"]}}"}],"usage":{"input_tokens":600,"output_tokens":120,"server_tool_use":{"web_search_requests":2}}}}}"""
+        server.enqueue(MockResponse().setResponseCode(200).setBody(okJsonl))
+
+        val okOutcomes = assertNotNull(LyricsTranslation.collectAhead("batch_ok", null, listOf(okItem)))
+        assertEquals(1, okOutcomes.size)
+        assertNull(okOutcomes[0].failure)
+        assertEquals(listOf(2), recordedSearches)
     }
 
     @Test

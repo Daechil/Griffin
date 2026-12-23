@@ -643,8 +643,12 @@ object LyricsTranslation {
     /** Test-only base URL override for local MockWebServer verification; null in production. */
     @Volatile
     internal var claudeApiBaseUrlOverride: String? = null
+    /** Test-only Google Translate endpoint override; null in production. */
+    @Volatile
+    internal var googleEndpointOverride: String? = null
     private fun claudeEndpoint(): String = (claudeApiBaseUrlOverride?.trimEnd('/') ?: CLAUDE_API_BASE) + "/v1/messages"
     private fun batchEndpoint(): String = (claudeApiBaseUrlOverride?.trimEnd('/') ?: CLAUDE_API_BASE) + "/v1/messages/batches"
+    private fun googleEndpoint(): String = googleEndpointOverride ?: ENDPOINT
     private const val CLAUDE_API_VERSION = "2026-10-21"
     // Haiku by default: a song's worth of lines is a small, well-specified job,
     // and at Haiku's price a whole library translates for what a few songs
@@ -1696,7 +1700,7 @@ object LyricsTranslation {
             .add("q", batch.payload)
             .build()
         val request = Request.Builder()
-            .url(ENDPOINT)
+            .url(googleEndpoint())
             .header("User-Agent", "BitChord/1.7.1")
             .header("Accept", "application/json")
             .post(body)
@@ -1729,7 +1733,7 @@ object LyricsTranslation {
             .add("q", batch.payload)
             .build()
         val request = Request.Builder()
-            .url(ENDPOINT)
+            .url(googleEndpoint())
             .header("User-Agent", "BitChord/1.7.1")
             .header("Accept", "application/json")
             .post(body)
@@ -2827,6 +2831,8 @@ object LyricsTranslation {
     private suspend fun fileAhead(item: AheadItem, message: String): AheadOutcome {
         val meta = responseMeta(message)
         recordUsage(item.model + BATCH_MODEL_SUFFIX, message)
+        // Each web search is billed on its own, beside the tokens, even when the answer is discarded.
+        meta.searches?.takeIf { it > 0 }?.let { searchSink?.invoke(it) }
         fun out(failure: ClaudeFailure?, detail: String? = null) =
             AheadOutcome(item.customId, failure, detail, meta.inputTokens ?: 0L, meta.outputTokens ?: 0L)
         when (meta.stopReason) {
@@ -2837,7 +2843,6 @@ object LyricsTranslation {
         val answer = claudeText(message) ?: return out(ClaudeFailure.BAD_ANSWER, "no text block in the answer")
         // The background looked up in the same request is filed whatever becomes of the translation.
         if (item.researchTitle != null) {
-            meta.searches?.takeIf { it > 0 }?.let { searchSink?.invoke(it) }
             runCatching {
                 val field = json.parseToJsonElement(answer).jsonObject[SongBackgrounds.BATCH_FIELD]
                 SongBackgrounds.fileBatchAnswer(
