@@ -183,6 +183,23 @@ fun autoplayQueueNeedsRefresh(
     currentIndex == itemCount - 1
 
 /**
+ * Whether playback starting/resuming should re-arm AutoPlay for [currentMediaId].
+ * Fires only when [lastSeed] was cleared (e.g. after a failed end-of-track retry)
+ * and no load is currently active, so ordinary pause/resume does not re-ask.
+ */
+fun shouldRearmAutoplayOnPlay(
+    enabled: Boolean,
+    repeatAll: Boolean,
+    currentMediaId: String?,
+    lastSeed: String?,
+    loadInProgress: Boolean,
+): Boolean = enabled &&
+    !repeatAll &&
+    currentMediaId != null &&
+    lastSeed == null &&
+    !loadInProgress
+
+/**
  * Whether [repeatMode] suspends AutoPlay. Both repeat-all and repeat-one loop
  * instead of advancing into AutoPlay suggestions.
  */

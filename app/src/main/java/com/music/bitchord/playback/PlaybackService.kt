@@ -1380,6 +1380,16 @@ class PlaybackService : MediaLibraryService() {
             if (isPlaying) {
                 pushDiscordPresence(exoPlayer)
                 startLyricsTicker()
+                if (shouldRearmAutoplayOnPlay(
+                        enabled = autoplayEnabled(ListenTogether.state.value),
+                        repeatAll = isAutoplayPausedByRepeat(exoPlayer.repeatMode),
+                        currentMediaId = exoPlayer.currentMediaItem?.mediaId,
+                        lastSeed = autoplaySeed,
+                        loadInProgress = autoplayLoadJob?.isActive == true,
+                    )
+                ) {
+                    loadAutoplayForCurrentTrack()
+                }
             } else {
                 clearDiscordPresence()
                 stopLyricsTicker()
@@ -4659,15 +4669,39 @@ class PlaybackService : MediaLibraryService() {
                 // growing pauses while this track sits at the end of the queue.
                 val at = latestPlayer.currentMediaItemIndex
                 if (at < 0 || at != latestPlayer.mediaItemCount - 1) return@launch
+                suspend fun waitForBackoff(delayMs: Long) {
+                    val myJob = coroutineContext[Job]
+                    autoplayWaitingJob = myJob
+                    try {
+                        delay(delayMs)
+                        // Paused: wait for play rather than asking on behalf of nobody.
+                        while (isActive && player?.playWhenReady == false) delay(AUTOPLAY_WATCHDOG_MS)
+                    } finally {
+                        if (autoplayWaitingJob === myJob) autoplayWaitingJob = null
+                    }
+                }
                 if (!failed) {
                     emptySeedCooldown.markEmpty(seedSong.videoId, SystemClock.elapsedRealtime())
-                    consecutiveFailures = 0
                     seedFailures = 0
                     seedBack++
-                    if (at - seedBack < 0) return@launch
-                    delay(AUTOPLAY_EMPTY_REFRESH_DELAY_MS)
+                    if (at - seedBack < 0) {
+                        if (consecutiveFailures == 0) return@launch
+                        if (!retryOnFailure || latestPlayer.playbackState == Player.STATE_ENDED) {
+                            autoplaySeed = null
+                            return@launch
+                        }
+                        // An earlier track was empty after a later seed failed: wrap back to
+                        // retry the failed seed under the growing failure pause.
+                        seedBack = 0
+                        waitForBackoff(autoplayFailureDelayMs(consecutiveFailures))
+                    } else {
+                        delay(AUTOPLAY_EMPTY_REFRESH_DELAY_MS)
+                    }
                 } else {
-                    if (!retryOnFailure || latestPlayer.playbackState == Player.STATE_ENDED) return@launch
+                    if (!retryOnFailure || latestPlayer.playbackState == Player.STATE_ENDED) {
+                        autoplaySeed = null
+                        return@launch
+                    }
                     val nowAfterMs = SystemClock.elapsedRealtime()
                     val hasEarlier = (0 until at - seedBack).any { idx ->
                         val id = latestPlayer.getMediaItemAt(idx).mediaId
@@ -4677,15 +4711,7 @@ class PlaybackService : MediaLibraryService() {
                     consecutiveFailures = step.consecutiveFailures
                     seedFailures = step.seedFailures
                     seedBack = step.seedBack
-                    val myJob = coroutineContext[Job]
-                    autoplayWaitingJob = myJob
-                    try {
-                        delay(step.delayMs)
-                        // Paused: wait for play rather than asking on behalf of nobody.
-                        while (isActive && player?.playWhenReady == false) delay(AUTOPLAY_WATCHDOG_MS)
-                    } finally {
-                        if (autoplayWaitingJob === myJob) autoplayWaitingJob = null
-                    }
+                    waitForBackoff(step.delayMs)
                 }
                 remaining = MAX_QUEUED_AUTOPLAY
             }

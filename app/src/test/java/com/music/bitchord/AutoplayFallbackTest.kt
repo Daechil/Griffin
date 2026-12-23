@@ -19,6 +19,7 @@ import com.music.bitchord.playback.resolveAutoplayCommand
 import com.music.bitchord.playback.resolveAutoplaySet
 import com.music.bitchord.playback.resolveAutoplayToggle
 import com.music.bitchord.playback.shouldRearmAutoplayAfterSwap
+import com.music.bitchord.playback.shouldRearmAutoplayOnPlay
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -387,5 +388,42 @@ class AutoplayFallbackTest {
                 fromTrackEnded = false,
             ),
         )
+    }
+
+    @Test
+    fun `N2 replaying the same track after a failed end-of-track retry rearms autoplay once`() {
+        // After STATE_ENDED failure clears autoplaySeed (lastSeed = null) and exits:
+        assertTrue(
+            shouldRearmAutoplayOnPlay(
+                enabled = true,
+                repeatAll = false,
+                currentMediaId = "songA",
+                lastSeed = null,
+                loadInProgress = false,
+            ),
+        )
+        // Once armed (lastSeed set) or while loading, pause/resume must NOT re-ask.
+        assertFalse(
+            shouldRearmAutoplayOnPlay(
+                enabled = true,
+                repeatAll = false,
+                currentMediaId = "songA",
+                lastSeed = "songA",
+                loadInProgress = false,
+            ),
+        )
+        assertFalse(
+            shouldRearmAutoplayOnPlay(
+                enabled = true,
+                repeatAll = false,
+                currentMediaId = "songA",
+                lastSeed = null,
+                loadInProgress = true,
+            ),
+        )
+        // Disabled AutoPlay, repeat active, or no media item must not re-arm.
+        assertFalse(shouldRearmAutoplayOnPlay(false, false, "songA", null, false))
+        assertFalse(shouldRearmAutoplayOnPlay(true, true, "songA", null, false))
+        assertFalse(shouldRearmAutoplayOnPlay(true, false, null, null, false))
     }
 }
