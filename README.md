@@ -144,7 +144,7 @@ YouTube Music을 바탕으로, 가사를 자연스럽게 번역하고 FLAC으로
 
 - **모델**
   - Haiku 5.5: 기본, 빠르고 저렴해요.
-  - Sonnet 5.5: 더 자연스럽지만 약 20배 비싸요.
+  - Sonnet 5.6: 더 자연스럽지만 약 20배 비싸요.
 - **말투**: 노래에 맞게 Claude가 고르기, 친근하게(반말), 정중하게(존댓말) 중에서 골라요.
   - 존댓말과 반말이 나뉘는 언어라면 한국어가 아니어도 적용돼요. 예: 일본어 タメ口/です・ます, 프랑스어 tu/vous.
 - **방식**: 의역(자연스럽게)과 직역(원문에 가깝게) 중에서 골라요.
@@ -374,7 +374,7 @@ YouTube Music을 바탕으로, 가사를 자연스럽게 번역하고 FLAC으로
 
 요금은 **내 Anthropic 계정에 쓴 만큼만** 청구돼요. 실제로 써 본 기준으로 대략 이 정도예요.
 
-| 쓰는 곳 | Haiku 5.5 (기본) | Sonnet 5.5 |
+| 쓰는 곳 | Haiku 5.5 (기본) | Sonnet 5.6 |
 |---|---|---|
 | 100만 토큰당 (입력 / 출력) | $0.10 / $0.50 | $2 / $10 |
 | 노래 한 곡 번역 | 약 1~3원 | 약 20~30원 |
@@ -458,7 +458,7 @@ Additions sit with the settings they belong to (Playback, Lyrics, Claude transla
 
 - **Lossless playback from Tidal and Qobuz** (FLAC, Qobuz hi-res) after a one-time check, renewed automatically. The next track's lossless copy is read ahead so it starts lossless; read-ahead depth, timing and a wait-for-lossless option are in Settings › Playback › Lossless playback. Tracks start immediately in Opus and switch to FLAC once ready, which may cause a brief hiccup during the handoff; enabling read-ahead or wait-for-lossless reduces it.
 - **Home section editor**, **country charts**, podcasts, **collaborative playlist votes** and a Seoul **Listen Together** server.
-- **Claude lyric translation** with your own Anthropic API key, using Haiku 5.5 or Sonnet 5.5.
+- **Claude lyric translation** with your own Anthropic API key, using Haiku 5.5 or Sonnet 5.6.
   - You choose the speech level and style, and can add your own instructions.
   - If Haiku declines a song, it retries once with Sonnet and falls back to Google Translate.
 - **Pronunciation**: free on-device Hangul readings or Claude readings, shown together with the translation.

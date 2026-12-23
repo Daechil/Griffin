@@ -137,8 +137,10 @@ class SongBackgroundsTest {
 
     @Test
     fun cacheTalliesKeepTheirModelAndBatch() {
+        assertEquals("claude-sonnet-5-6:cache_read:batch", LyricsTranslation.cacheModel("claude-sonnet-5-6:batch", LyricsTranslation.CACHE_READ_SUFFIX))
         assertEquals("claude-sonnet-5-5:cache_read:batch", LyricsTranslation.cacheModel("claude-sonnet-5-5:batch", LyricsTranslation.CACHE_READ_SUFFIX))
         assertEquals("claude-haiku-5-5:cache_write", LyricsTranslation.cacheModel("claude-haiku-5-5", LyricsTranslation.CACHE_WRITE_SUFFIX))
+        assertEquals("claude-sonnet-5-6", LyricsTranslation.baseModel("claude-sonnet-5-6:cache_read:batch"))
         assertEquals("claude-sonnet-5-5", LyricsTranslation.baseModel("claude-sonnet-5-5:cache_read:batch"))
     }
 }

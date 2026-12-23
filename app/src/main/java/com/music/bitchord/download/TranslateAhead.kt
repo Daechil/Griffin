@@ -357,9 +357,10 @@ object TranslateAhead {
     fun isDuplicate(videoIds: Collection<String>, model: String, reading: Boolean): Boolean {
         val wanted = videoIds.filterNot { PlayedLyrics.isMissing(it) }.toSet()
         if (wanted.isEmpty()) return false
+        val normalizedModel = LyricsTranslation.normalizeClaudeModel(model)
         val now = System.currentTimeMillis()
         return _jobs.value.any { job ->
-            job.model == model && job.reading == reading &&
+            LyricsTranslation.normalizeClaudeModel(job.model) == normalizedModel && job.reading == reading &&
                 (job.active || now - job.createdAt < SAME_JOB_WINDOW_MS) &&
                 job.tracks.map { it.videoId }.toSet() == wanted
         }
@@ -379,9 +380,10 @@ object TranslateAhead {
     private fun startLocked(title: String, songs: List<Song>, model: String, reading: Boolean, furigana: Boolean): Boolean {
         val app = context ?: return false
         if (!available()) return false
+        val sendModel = LyricsTranslation.normalizeClaudeModel(model)
         // The same songs sent again while their job is under way, or a moment
         // after: a second tap, not a second job to pay for.
-        if (isDuplicate(songs.map { it.videoId }, model, reading)) return false
+        if (isDuplicate(songs.map { it.videoId }, sendModel, reading)) return false
         // Songs found to have no lyrics are left out: there is nothing to send for them.
         val tracks = songs.distinctBy { it.videoId }.filterNot { PlayedLyrics.isMissing(it.videoId) }.map { song ->
             Track(
@@ -398,7 +400,7 @@ object TranslateAhead {
             id = newJobId(now),
             title = title,
             createdAt = now,
-            model = model,
+            model = sendModel,
             reading = reading,
             furigana = furigana,
             target = DownloadTranslations.targetLanguage(app),
@@ -437,13 +439,14 @@ object TranslateAhead {
         if (songs.isEmpty()) return
         val app = context ?: return
         val now = System.currentTimeMillis()
+        val resendModel = if (declined) LyricsTranslation.CLAUDE_SONNET else LyricsTranslation.normalizeClaudeModel(job.model)
         // The same resend asked twice — a second tap on the button — makes one job.
-        if (isDuplicate(songs.map { it.videoId }, if (declined) LyricsTranslation.CLAUDE_SONNET else job.model, job.reading)) return
+        if (isDuplicate(songs.map { it.videoId }, resendModel, job.reading)) return
         val next = Job(
             id = newJobId(now),
             title = job.title,
             createdAt = now,
-            model = if (declined) LyricsTranslation.CLAUDE_SONNET else job.model,
+            model = resendModel,
             reading = job.reading,
             target = DownloadTranslations.targetLanguage(app),
             speech = LyricsTranslation.translationSpeech,
@@ -578,7 +581,7 @@ object TranslateAhead {
         val input = if (past.size >= 3) past.sumOf { it.inputTokens ?: 0L } / past.size else FURIGANA_INPUT_TOKENS
         val output = when {
             past.size >= 3 -> past.sumOf { it.outputTokens ?: 0L } / past.size
-            model == LyricsTranslation.CLAUDE_SONNET -> FURIGANA_OUTPUT_TOKENS_SONNET
+            LyricsTranslation.isClaudeSonnet(model) -> FURIGANA_OUTPUT_TOKENS_SONNET
             else -> FURIGANA_OUTPUT_TOKENS_HAIKU
         }
         val (inPrice, outPrice) = AppSettings.claudePricePerMillion(model + LyricsTranslation.BATCH_MODEL_SUFFIX)
@@ -645,7 +648,7 @@ object TranslateAhead {
         val next = Watch(
             browseId = browseId,
             title = title,
-            model = model,
+            model = LyricsTranslation.normalizeClaudeModel(model),
             reading = reading,
             furigana = AppSettings.translateAheadFurigana.value,
             known = (existing?.known.orEmpty() + known).distinct(),
@@ -749,6 +752,10 @@ object TranslateAhead {
     private suspend fun readWatches(app: Context): List<Watch> = withContext(Dispatchers.IO) {
         runCatching { json.decodeFromString(watchesSerializer, File(directory(app), WATCHES_FILE).readText()) }
             .getOrDefault(emptyList())
+            .map { watch ->
+                val normalized = LyricsTranslation.normalizeClaudeModel(watch.model)
+                if (normalized == watch.model) watch else watch.copy(model = normalized)
+            }
     }
 
     private fun setWatches(app: Context, list: List<Watch>) {
@@ -897,11 +904,12 @@ object TranslateAhead {
                     track.videoId,
                     provider = com.music.bitchord.data.lyrics.AiProviderId.CLAUDE,
                 )
-                val translation = LyricsTranslation.aheadRequest("t$index", track.videoId, lines, job.target, job.model, reading = false, research = research)
+                val sendModel = LyricsTranslation.normalizeClaudeModel(job.model)
+                val translation = LyricsTranslation.aheadRequest("t$index", track.videoId, lines, job.target, sendModel, reading = false, research = research)
                 status = statusOf(translation)
                 pending.add(translation, track.videoId)
                 if (job.reading) {
-                    val reading = LyricsTranslation.aheadRequest("r$index", track.videoId, lines, job.target, job.model, reading = true)
+                    val reading = LyricsTranslation.aheadRequest("r$index", track.videoId, lines, job.target, sendModel, reading = true)
                     readingStatus = statusOf(reading)
                     pending.add(reading, track.videoId)
                 }
@@ -913,7 +921,7 @@ object TranslateAhead {
                         com.music.bitchord.data.lyrics.Furigana.Script.HIRAGANA
                     }
                     pending.add(
-                        LyricsTranslation.aheadRequest("f$index", track.videoId, lines, job.target, job.model, reading = false, furigana = script),
+                        LyricsTranslation.aheadRequest("f$index", track.videoId, lines, job.target, sendModel, reading = false, furigana = script),
                         track.videoId,
                     )
                 }
@@ -1003,14 +1011,15 @@ object TranslateAhead {
         }
         val index = (_jobs.value.firstOrNull { it.id == job.id }?.chunks?.maxOfOrNull { it.index } ?: -1) + 1
         val songs = pending.videoIds.toSet()
-        val estimate = estimateUsd(pending.requests.size, job.model, research = pending.items.count { it.researchTitle != null })
+        val sendModel = LyricsTranslation.normalizeClaudeModel(job.model)
+        val estimate = estimateUsd(pending.requests.size, sendModel, research = pending.items.count { it.researchTitle != null })
         // Over the monthly limit with this batch on top of what is spent and what is still out:
         // not sent, and nothing after it either.
         val left = AppSettings.claudeBudgetLeft()
         val sent = if (left != null && estimate > left) {
             LyricsTranslation.AheadSubmitted(null, ClaudeFailure.BUDGET, "not sent: over this month's limit")
         } else {
-            LyricsTranslation.submitAhead(pending.requests.toList(), job.model)
+            LyricsTranslation.submitAhead(pending.requests.toList(), sendModel)
         }
         val batchId = sent.batchId
         if (batchId == null) {
@@ -1314,28 +1323,38 @@ object TranslateAhead {
      * A job saved before jobs went up in parts, as one that did: its one
      * batch becomes chunk 0, and its items file is renamed to match.
      */
-    private fun migrated(job: Job): Job {
-        if (job.chunks.isNotEmpty()) return job
-        val app = context ?: return job
-        val batchId = job.batchId ?: return job
-        runCatching {
-            val old = itemsFile(app, job.id)
-            if (old.isFile) old.renameTo(itemsFile(app, job.id, 0))
+    internal fun migrated(job: Job): Job {
+        val withModel = if (
+            job.state == State.PREPARING &&
+            job.chunks.isEmpty() &&
+            job.batchId == null &&
+            job.model == LyricsTranslation.CLAUDE_SONNET_LEGACY
+        ) {
+            job.copy(model = LyricsTranslation.CLAUDE_SONNET)
+        } else {
+            job
         }
-        val waiting = job.state == State.WAITING || job.state == State.CANCELING
-        return job.copy(
+        if (withModel.chunks.isNotEmpty()) return withModel
+        val app = context ?: return withModel
+        val batchId = withModel.batchId ?: return withModel
+        runCatching {
+            val old = itemsFile(app, withModel.id)
+            if (old.isFile) old.renameTo(itemsFile(app, withModel.id, 0))
+        }
+        val waiting = withModel.state == State.WAITING || withModel.state == State.CANCELING
+        return withModel.copy(
             batchId = null,
             chunks = listOf(
                 Chunk(
                     index = 0,
                     batchId = batchId,
                     state = if (waiting) State.WAITING else State.DONE,
-                    requests = job.requests,
-                    inputTokens = job.inputTokens,
-                    outputTokens = job.outputTokens,
+                    requests = withModel.requests,
+                    inputTokens = withModel.inputTokens,
+                    outputTokens = withModel.outputTokens,
                 ),
             ),
-            tracks = job.tracks.map {
+            tracks = withModel.tracks.map {
                 val sent = it.status == TrackStatus.SENT || it.readingStatus == TrackStatus.SENT ||
                     it.status == TrackStatus.TRANSLATED || it.status == TrackStatus.DECLINED || it.status == TrackStatus.FAILED
                 if (sent) it.copy(chunk = 0) else it

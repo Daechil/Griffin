@@ -4586,15 +4586,11 @@ internal fun <T> ChoiceGroup(
 
 
 /** The row label for a Claude model id. */
-internal fun claudeModelLabelRes(model: String): Int = when (model) {
-    com.music.bitchord.data.lyrics.LyricsTranslation.CLAUDE_SONNET -> R.string.claude_model_sonnet
-    else -> R.string.claude_model_haiku
-}
+internal fun claudeModelLabelRes(model: String): Int =
+    if (com.music.bitchord.data.lyrics.LyricsTranslation.isClaudeSonnet(model)) R.string.claude_model_sonnet else R.string.claude_model_haiku
 
-internal fun claudeModelDetailRes(model: String): Int = when (model) {
-    com.music.bitchord.data.lyrics.LyricsTranslation.CLAUDE_SONNET -> R.string.claude_model_sonnet_detail
-    else -> R.string.claude_model_haiku_detail
-}
+internal fun claudeModelDetailRes(model: String): Int =
+    if (com.music.bitchord.data.lyrics.LyricsTranslation.isClaudeSonnet(model)) R.string.claude_model_sonnet_detail else R.string.claude_model_haiku_detail
 
 internal fun geminiModelLabelRes(model: String): Int = when (model) {
     com.music.bitchord.data.lyrics.GeminiClient.GEMINI_FLASH_LITE -> R.string.gemini_model_flash_lite

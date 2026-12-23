@@ -577,8 +577,11 @@ private fun ClaudeUsageWindow(hazeState: HazeState, onDismiss: () -> Unit) {
             return@map webSearchLabel to webSearchCount.format(usage.inputByModel[model] ?: 0L)
         }
         val base = com.music.bitchord.data.lyrics.LyricsTranslation.baseModel(model)
-        val label = (if (base == com.music.bitchord.data.lyrics.LyricsTranslation.CLAUDE_SONNET) sonnetLabel else haikuLabel) +
-            if (batch) " (Batch)" else ""
+        val label = (when (base) {
+            com.music.bitchord.data.lyrics.LyricsTranslation.CLAUDE_SONNET -> sonnetLabel
+            com.music.bitchord.data.lyrics.LyricsTranslation.CLAUDE_SONNET_LEGACY -> "Sonnet 5.5"
+            else -> haikuLabel
+        }) + if (batch) " (Batch)" else ""
         // Input read back from the prompt cache, or written to it: a count of tokens, at their own price.
         when {
             plain.endsWith(com.music.bitchord.data.lyrics.LyricsTranslation.CACHE_READ_SUFFIX) ->
@@ -681,6 +684,7 @@ private fun ClaudeLogWindow(onDismiss: () -> Unit) {
         "refusal" to stringResource(R.string.claude_stop_refusal),
         "tool_use" to stringResource(R.string.claude_stop_tool_use),
         "pause_turn" to stringResource(R.string.claude_stop_pause_turn),
+        "schema_enforcement_failed" to stringResource(R.string.claude_stop_schema_enforcement_failed),
     )
     val inOutLabel = stringResource(R.string.ko_tokens_in_out)
     val purposeBackground = stringResource(R.string.song_background_purpose)
@@ -705,6 +709,7 @@ private fun ClaudeLogWindow(onDismiss: () -> Unit) {
         }
         val model = when (entry.model) {
             com.music.bitchord.data.lyrics.LyricsTranslation.CLAUDE_SONNET -> sonnetLabel
+            com.music.bitchord.data.lyrics.LyricsTranslation.CLAUDE_SONNET_LEGACY -> "Sonnet 5.5"
             com.music.bitchord.data.lyrics.LyricsTranslation.CLAUDE_HAIKU -> haikuLabel
             com.music.bitchord.data.lyrics.GeminiClient.GEMINI_35_FLASH_LITE -> gemini35FlashLiteLabel
             com.music.bitchord.data.lyrics.GeminiClient.GEMINI_FLASH -> geminiFlashLabel

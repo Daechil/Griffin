@@ -226,7 +226,7 @@ internal fun aheadPlan(
 @Composable
 private fun TranslateAheadAskAlert(hazeState: HazeState, ask: AheadAsk, onDismiss: () -> Unit) {
     val context = LocalContext.current
-    var model by remember { mutableStateOf(AppSettings.translateAheadModel.value) }
+    var model by remember { mutableStateOf(LyricsTranslation.normalizeClaudeModel(AppSettings.translateAheadModel.value)) }
     var reading by remember { mutableStateOf(AppSettings.translateAheadReading.value) }
     var furigana by remember { mutableStateOf(AppSettings.translateAheadFurigana.value) }
     var dontShow by remember { mutableStateOf(false) }
@@ -488,9 +488,11 @@ private fun stateLabel(job: TranslateAhead.Job): String = when (job.state) {
 }
 
 @Composable
-private fun modelLabel(model: String): String = stringResource(
-    if (model == LyricsTranslation.CLAUDE_SONNET) R.string.claude_model_sonnet else R.string.claude_model_haiku,
-)
+private fun modelLabel(model: String): String = when (model) {
+    LyricsTranslation.CLAUDE_SONNET -> stringResource(R.string.claude_model_sonnet)
+    LyricsTranslation.CLAUDE_SONNET_LEGACY -> "Sonnet 5.5"
+    else -> stringResource(R.string.claude_model_haiku)
+}
 
 
 /**
@@ -520,7 +522,13 @@ private fun TranslateAheadLogWindow(hazeState: HazeState, onDismiss: () -> Unit)
     val watchLine = stringResource(R.string.translate_ahead_watch_line)
     val haiku = stringResource(R.string.claude_model_haiku)
     val sonnet = stringResource(R.string.claude_model_sonnet)
-    val modelOf = { model: String -> if (model == LyricsTranslation.CLAUDE_SONNET) sonnet else haiku }
+    val modelOf = { model: String ->
+        when (model) {
+            LyricsTranslation.CLAUDE_SONNET -> sonnet
+            LyricsTranslation.CLAUDE_SONNET_LEGACY -> "Sonnet 5.5"
+            else -> haiku
+        }
+    }
     // Every job's state line, resolved here: the list below is not composable.
     val states = jobs.associate { it.id to stateLabel(it) }
     val clearLabel = stringResource(R.string.translate_ahead_clear)
@@ -719,7 +727,7 @@ private fun LazyListScope.jobItems(job: TranslateAhead.Job, text: JobPageText, o
             WindowButton(label = text.resendSonnet) {
                 TranslateAhead.resend(job.id, declined = true)
                 onBack()
-            }.takeIf { !job.active && anyDeclined && job.model != LyricsTranslation.CLAUDE_SONNET },
+            }.takeIf { !job.active && anyDeclined && !LyricsTranslation.isClaudeSonnet(job.model) },
             WindowButton(label = text.resendFailed) {
                 TranslateAhead.resend(job.id, declined = false)
                 onBack()

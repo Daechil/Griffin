@@ -18,7 +18,7 @@
     <string name="claude_model_description">Used for lyric translation, song explanations and original-title lookups.</string>
     <string name="claude_model_haiku">Haiku 5.5</string>
     <string name="claude_model_haiku_detail">Fast and cheap: about $0.10 per million input tokens, $0.50 per million output. A song costs well under a cent.</string>
-    <string name="claude_model_sonnet">Sonnet 5.5</string>
+    <string name="claude_model_sonnet">Sonnet 5.6</string>
     <string name="claude_model_sonnet_detail">More natural translations, about 20× the price: $2 per million input tokens, $10 per million output. A song costs about one or two cents.</string>
     <string name="claude_speech">Translation speech level</string>
     <string name="claude_speech_description">Applies in any translation language that has casual and polite forms. Changes apply to songs translated from now on; long-press the translate button to redo one.</string>
@@ -212,6 +212,7 @@
     <string name="claude_stop_refusal">declined</string>
     <string name="claude_stop_tool_use">answered as structured data</string>
     <string name="claude_stop_pause_turn">paused</string>
+    <string name="claude_stop_schema_enforcement_failed">failed schema check</string>
     <string name="translate_ahead_job_translated">%1$d of %2$d translated</string>
     <string name="translation_badge_claude">Claude</string>
     <string name="translation_badge_gemini">Gemini</string>

@@ -17,7 +17,7 @@ KEY = os.environ.get("ANTHROPIC_API_KEY", "").strip()
 REPORT = os.environ.get("LIVE_LYRICS_REPORT", "claude-search.md")
 PRICE = {  # $ per million tokens (input, output), from the pricing page
     "claude-haiku-5-5": (0.10, 0.50),
-    "claude-sonnet-5-5": (2.0, 10.0),
+    "claude-sonnet-5-6": (2.0, 10.0),
 }
 SEARCH_USD = 0.01  # $10 per 1,000 searches
 
@@ -89,18 +89,18 @@ def research(model, tool, title, artist, json_format=False, max_uses=1, domains=
         "messages": [{"role": "user", "content": json.dumps({"title": title, "artist": artist}, ensure_ascii=False)}],
         "tools": [tool_def],
     }
+    output_config = {"effort": "medium"}
     if json_format:
-        body["output_config"] = {
-            "format": {
-                "type": "json_schema",
-                "schema": {
-                    "type": "object",
-                    "properties": {"background": {"type": "string"}},
-                    "required": ["background"],
-                    "additionalProperties": False,
-                },
-            }
+        output_config["format"] = {
+            "type": "json_schema",
+            "schema": {
+                "type": "object",
+                "properties": {"background": {"type": "string"}},
+                "required": ["background"],
+                "additionalProperties": False,
+            },
         }
+    body["output_config"] = output_config
     return call(body)
 
 
@@ -127,7 +127,7 @@ def main():
         cases = [
             ("1 Haiku, 1 search", "claude-haiku-5-5", "アイドル", "YOASOBI", False, None, False, 1, False),
             ("2 Haiku, 1 search", "claude-haiku-5-5", "春を告げる", "yama", False, None, False, 1, False),
-            ("3 Sonnet, 1 search", "claude-sonnet-5-5", "春を告げる", "yama", False, None, False, 1, False),
+            ("3 Sonnet, 1 search", "claude-sonnet-5-6", "春を告げる", "yama", False, None, False, 1, False),
             ("4 Haiku, lesser-known", "claude-haiku-5-5", "Machine Love", "Jamie Paige", False, None, False, 1, False),
             ("5 Haiku + JSON format", "claude-haiku-5-5", "アイドル", "YOASOBI", True, None, False, 1, False),
         ]

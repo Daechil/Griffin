@@ -72,6 +72,7 @@ private class StatusWords(
             answer.byGemini && answer.model == com.music.bitchord.data.lyrics.GeminiClient.GEMINI_FLASH -> "Gemini 2.5 Flash"
             answer.byGemini -> "Gemini"
             answer.model == LyricsTranslation.CLAUDE_SONNET -> sonnet
+            answer.model == LyricsTranslation.CLAUDE_SONNET_LEGACY -> "Sonnet 5.5"
             answer.model == LyricsTranslation.CLAUDE_HAIKU -> haiku
             else -> "Claude"
         },

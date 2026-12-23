@@ -1072,7 +1072,11 @@ object AppSettings {
         fun sonnetShare(): Double {
             val total = usd()
             if (total <= 0.0 || usdOnly != null) return 0.0
-            return models.filter { com.music.bitchord.data.lyrics.LyricsTranslation.baseModel(it) == com.music.bitchord.data.lyrics.LyricsTranslation.CLAUDE_SONNET }.sumOf { cost(it) } / total
+            return models.filter {
+                com.music.bitchord.data.lyrics.LyricsTranslation.isClaudeSonnet(
+                    com.music.bitchord.data.lyrics.LyricsTranslation.baseModel(it),
+                )
+            }.sumOf { cost(it) } / total
         }
     }
 
@@ -1103,20 +1107,20 @@ object AppSettings {
             val (input, output) = claudePricePerMillion(model.removeSuffix(suffix))
             return input / 2 to output / 2
         }
-        // Input read back from the prompt cache: a tenth of the input price, a twentieth on Sonnet 5.5.
+        // Input read back from the prompt cache: a tenth of the input price, a twentieth on Sonnet 5.6 (and 5.5).
         val read = com.music.bitchord.data.lyrics.LyricsTranslation.CACHE_READ_SUFFIX
         if (model.endsWith(read)) {
             val base = model.removeSuffix(read)
-            val factor = if (base == com.music.bitchord.data.lyrics.LyricsTranslation.CLAUDE_SONNET) 0.05 else 0.1
+            val factor = if (com.music.bitchord.data.lyrics.LyricsTranslation.isClaudeSonnet(base)) 0.05 else 0.1
             return claudePricePerMillion(base).first * factor to 0.0
         }
         // Written to it for five minutes: a quarter more than the input price.
         val write = com.music.bitchord.data.lyrics.LyricsTranslation.CACHE_WRITE_SUFFIX
         if (model.endsWith(write)) return claudePricePerMillion(model.removeSuffix(write)).first * 1.25 to 0.0
-        return when (model) {
-            com.music.bitchord.data.lyrics.LyricsTranslation.CLAUDE_SONNET -> 2.0 to 10.0
+        return when {
+            com.music.bitchord.data.lyrics.LyricsTranslation.isClaudeSonnet(model) -> 2.0 to 10.0
             // $10 per 1,000 searches, tallied one per search as if a token.
-            WEB_SEARCH_MODEL -> 10_000.0 to 0.0
+            model == WEB_SEARCH_MODEL -> 10_000.0 to 0.0
             else -> 0.10 to 0.50
         }
     }
@@ -2004,8 +2008,7 @@ object AppSettings {
         com.music.bitchord.data.lyrics.GeminiClient.usageSink = ::recordGeminiUsage
         com.music.bitchord.data.lyrics.GeminiClient.overBudget = ::geminiOverBudget
         com.music.bitchord.data.lyrics.GeminiClient.overDailyBudget = ::geminiOverDailyBudget
-        claudeModel.value = prefs.getString(KEY_CLAUDE_MODEL, null)
-            ?: com.music.bitchord.data.lyrics.LyricsTranslation.CLAUDE_HAIKU
+        claudeModel.value = loadNormalizedClaudeModel(prefs, KEY_CLAUDE_MODEL)
         claudeSpeech.value = prefs.getString(KEY_CLAUDE_SPEECH, null)
             ?: com.music.bitchord.data.lyrics.LyricsTranslation.SPEECH_AUTO
         claudeMode.value = prefs.getString(KEY_CLAUDE_MODE, null)
@@ -2094,8 +2097,7 @@ object AppSettings {
         floatingLyricsOffsetMs.value = prefs.getInt(KEY_FLOATING_LYRICS_OFFSET, 0)
             .coerceIn(-FLOATING_OFFSET_LIMIT_MS, FLOATING_OFFSET_LIMIT_MS)
         translateAheadIntro.value = prefs.getBoolean(KEY_TRANSLATE_AHEAD_INTRO, true)
-        translateAheadModel.value = prefs.getString(KEY_TRANSLATE_AHEAD_MODEL, null)
-            ?: com.music.bitchord.data.lyrics.LyricsTranslation.CLAUDE_HAIKU
+        translateAheadModel.value = loadNormalizedClaudeModel(prefs, KEY_TRANSLATE_AHEAD_MODEL)
         translateAheadReading.value = prefs.getBoolean(KEY_TRANSLATE_AHEAD_READING, false)
         translateAheadFurigana.value = prefs.getBoolean(KEY_TRANSLATE_AHEAD_FURIGANA, false)
         com.music.bitchord.data.lyrics.LyricsTranslation.sonnetStandInEnabled = claudeSonnetStandIn.value
@@ -2961,10 +2963,22 @@ object AppSettings {
         }
     }
 
+    internal fun loadNormalizedClaudeModel(store: SharedPreferences, key: String): String {
+        val raw = store.getString(key, null)
+        val normalized = com.music.bitchord.data.lyrics.LyricsTranslation.normalizeClaudeModel(raw)
+        if (raw == com.music.bitchord.data.lyrics.LyricsTranslation.CLAUDE_SONNET_LEGACY) {
+            store.edit().putString(key, normalized).apply()
+        }
+        return normalized
+    }
+
     fun setClaudeModel(value: String) {
-        claudeModel.value = value
-        prefs.edit().putString(KEY_CLAUDE_MODEL, value).apply()
-        com.music.bitchord.data.lyrics.LyricsTranslation.claudeModel = value
+        val normalized = com.music.bitchord.data.lyrics.LyricsTranslation.normalizeClaudeModel(value)
+        claudeModel.value = normalized
+        if (this::prefs.isInitialized) {
+            prefs.edit().putString(KEY_CLAUDE_MODEL, normalized).apply()
+        }
+        com.music.bitchord.data.lyrics.LyricsTranslation.claudeModel = normalized
     }
 
     fun setClaudeSpeech(value: String) {
@@ -3269,12 +3283,15 @@ object AppSettings {
     }
 
     fun setTranslateAheadChoice(model: String, reading: Boolean) {
-        translateAheadModel.value = model
+        val normalized = com.music.bitchord.data.lyrics.LyricsTranslation.normalizeClaudeModel(model)
+        translateAheadModel.value = normalized
         translateAheadReading.value = reading
-        prefs.edit()
-            .putString(KEY_TRANSLATE_AHEAD_MODEL, model)
-            .putBoolean(KEY_TRANSLATE_AHEAD_READING, reading)
-            .apply()
+        if (this::prefs.isInitialized) {
+            prefs.edit()
+                .putString(KEY_TRANSLATE_AHEAD_MODEL, normalized)
+                .putBoolean(KEY_TRANSLATE_AHEAD_READING, reading)
+                .apply()
+        }
     }
 
     /** Called from the network thread with every Claude answer's token counts. */
@@ -3381,7 +3398,7 @@ object AppSettings {
         com.music.bitchord.data.lyrics.LyricsTranslation.keptLimitBytes = value * 1024L * 1024L
     }
 
-    /** "2026-11|0.0123|claude-haiku-5-5=1200,340;claude-sonnet-5-5=0,0" */
+    /** "2026-11|0.0123|claude-haiku-5-5=1200,340;claude-sonnet-5-6=0,0" */
     private fun writeClaudeUsage(usage: ClaudeUsage): String = buildString {
         append(usage.month).append('|').append(usage.previousMonthUsd?.toString().orEmpty()).append('|')
         append(

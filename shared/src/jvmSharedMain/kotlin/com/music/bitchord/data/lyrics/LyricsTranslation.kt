@@ -550,8 +550,9 @@ object LyricsTranslation {
     @Volatile
     var claudeModel: String = CLAUDE_HAIKU
         set(value) {
-            if (field != value) {
-                field = value
+            val normalized = if (value == CLAUDE_SONNET_LEGACY) CLAUDE_SONNET else value
+            if (field != normalized) {
+                field = normalized
                 claudeModelGeneration.incrementAndGet()
                 claudeModelGone.value = false
             }
@@ -619,14 +620,31 @@ object LyricsTranslation {
     var searchSink: ((searches: Int) -> Unit)? = null
 
     const val CLAUDE_HAIKU = "claude-haiku-5-5"
-    const val CLAUDE_SONNET = "claude-sonnet-5-5"
+    const val CLAUDE_SONNET = "claude-sonnet-5-6"
+    /** Previous Sonnet model id; normalized to [CLAUDE_SONNET] for new calls, kept for past tallies and labels. */
+    const val CLAUDE_SONNET_LEGACY = "claude-sonnet-5-5"
     const val SPEECH_AUTO = "auto"
     const val SPEECH_CASUAL = "casual"
     const val SPEECH_POLITE = "polite"
     const val MODE_NATURAL = "natural"
     const val MODE_LITERAL = "literal"
 
-    private const val CLAUDE_ENDPOINT = "https://api.anthropic.com/v1/messages"
+    /** True for either the current Sonnet model or the legacy Sonnet 5.5 id. */
+    fun isClaudeSonnet(model: String?): Boolean = model == CLAUDE_SONNET || model == CLAUDE_SONNET_LEGACY
+
+    /** Maps a stored Claude model id to a current one, keeping Sonnet on Sonnet 5.6. */
+    fun normalizeClaudeModel(model: String?): String = when (model?.trim()) {
+        CLAUDE_SONNET, CLAUDE_SONNET_LEGACY -> CLAUDE_SONNET
+        CLAUDE_HAIKU -> CLAUDE_HAIKU
+        else -> CLAUDE_HAIKU
+    }
+
+    private const val CLAUDE_API_BASE = "https://api.anthropic.com"
+    /** Test-only base URL override for local MockWebServer verification; null in production. */
+    @Volatile
+    internal var claudeApiBaseUrlOverride: String? = null
+    private fun claudeEndpoint(): String = (claudeApiBaseUrlOverride?.trimEnd('/') ?: CLAUDE_API_BASE) + "/v1/messages"
+    private fun batchEndpoint(): String = (claudeApiBaseUrlOverride?.trimEnd('/') ?: CLAUDE_API_BASE) + "/v1/messages/batches"
     private const val CLAUDE_API_VERSION = "2026-10-21"
     // Haiku by default: a song's worth of lines is a small, well-specified job,
     // and at Haiku's price a whole library translates for what a few songs
@@ -1198,6 +1216,7 @@ object LyricsTranslation {
             ) { text, _ -> parse(text) }
             return ClaudeResult(result.value, result.failure)
         }
+        val effectiveModel = if (model == CLAUDE_SONNET_LEGACY) CLAUDE_SONNET else model
         val key = cleanClaudeKey()
         val reqKeyGen = claudeKeyGeneration.get()
         val reqModelGen = claudeModelGeneration.get()
@@ -1220,7 +1239,7 @@ object LyricsTranslation {
                 ClaudeDiagnostics.Entry(
                     at = System.currentTimeMillis(),
                     purpose = purpose,
-                    model = model,
+                    model = effectiveModel,
                     failure = failure?.name,
                     httpCode = httpCode,
                     stopReason = stopReason,
@@ -1252,9 +1271,9 @@ object LyricsTranslation {
             val seconds = (claudeCooldownUntil - now + 999) / 1000
             return done(ClaudeFailure.COOLDOWN, detail = "not sent: resting ${seconds}s after a rate limit or overload", sent = false)
         }
-        val body = claudeBody(model, system, input, schema, effort, maxTokens, tools, cache).toString()
+        val body = claudeBody(effectiveModel, system, input, schema, effort, maxTokens, tools, cache).toString()
         val request = Request.Builder()
-            .url(CLAUDE_ENDPOINT)
+            .url(claudeEndpoint())
             .header("x-api-key", key)
             .header("anthropic-version", CLAUDE_API_VERSION)
             .header("Accept", "application/json")
@@ -1270,7 +1289,7 @@ object LyricsTranslation {
             return done(failure, detail = "transport error: ${error::class.java.simpleName}")
         }
         if (code in 200..299) {
-            recordUsage(model, text)
+            recordUsage(effectiveModel, text)
             val meta = responseMeta(text)
             answered = meta
             // Each web search is billed on its own, beside the tokens.
@@ -1284,6 +1303,11 @@ object LyricsTranslation {
                 "max_tokens" -> return done(
                     ClaudeFailure.CUT_OFF, httpCode = code, stopReason = meta.stopReason,
                     inputTokens = meta.inputTokens, outputTokens = meta.outputTokens, searches = meta.searches,
+                )
+                "schema_enforcement_failed" -> return done(
+                    ClaudeFailure.BAD_ANSWER, httpCode = code, stopReason = meta.stopReason,
+                    inputTokens = meta.inputTokens, outputTokens = meta.outputTokens,
+                    detail = "schema_enforcement_failed", searches = meta.searches,
                 )
             }
             val answer = claudeText(text) ?: return done(
@@ -1326,7 +1350,7 @@ object LyricsTranslation {
             }
             code >= 500 -> ClaudeFailure.SERVER_ERROR
             modelGone(code, text) -> {
-                if (claudeModelGeneration.get() == reqModelGen && claudeModel == model) {
+                if (claudeModelGeneration.get() == reqModelGen && claudeModel == effectiveModel) {
                     claudeModelGone.value = true
                 }
                 ClaudeFailure.MODEL_GONE
@@ -1350,7 +1374,7 @@ object LyricsTranslation {
         /**
          * Marks [system] for the prompt cache: the instruction is the same for
          * every song of one style, so a request within five minutes of the last
-         * reads it back at a tenth of the price (a twentieth on Sonnet 5.5).
+         * reads it back at a tenth of the price (a twentieth on Sonnet 5.6).
          */
         cache: Boolean = false,
     ): JsonObject = buildJsonObject {
@@ -1444,7 +1468,7 @@ object LyricsTranslation {
     private fun claudeText(response: String): String? = runCatching {
         val root = json.parseToJsonElement(response).jsonObject
         val stop = root["stop_reason"]?.jsonPrimitive?.contentOrNull
-        if (stop == "refusal" || stop == "max_tokens") return@runCatching null
+        if (stop == "refusal" || stop == "max_tokens" || stop == "schema_enforcement_failed") return@runCatching null
         val texts = root["content"]!!.jsonArray
             .map { it.jsonObject }
             .filter { it["type"]?.jsonPrimitive?.contentOrNull == "text" }
@@ -2282,14 +2306,13 @@ object LyricsTranslation {
     /** Added to a model's name in [usageSink] for input written to the prompt cache. */
     const val CACHE_WRITE_SUFFIX = ":cache_write"
 
-    /** "claude-sonnet-5-5:cache_read", or "…:cache_read:batch" — the batch suffix stays last, where it is looked for. */
+    /** "claude-sonnet-5-6:cache_read", or "…:cache_read:batch" — the batch suffix stays last, where it is looked for. */
     fun cacheModel(model: String, suffix: String): String =
         if (model.endsWith(BATCH_MODEL_SUFFIX)) model.removeSuffix(BATCH_MODEL_SUFFIX) + suffix + BATCH_MODEL_SUFFIX else model + suffix
 
     /** The model a usage tally's name is about, whatever is added to it. */
     fun baseModel(model: String): String =
         model.removeSuffix(BATCH_MODEL_SUFFIX).removeSuffix(CACHE_READ_SUFFIX).removeSuffix(CACHE_WRITE_SUFFIX)
-    private const val BATCH_ENDPOINT = "https://api.anthropic.com/v1/messages/batches"
     private const val AHEAD_PREFIX = "ahead\u0000"
 
     /**
@@ -2391,8 +2414,9 @@ object LyricsTranslation {
         val furiganaLines = if (furigana != null) furiganaLinesOf(slots) else emptyList()
         if (furigana != null && furiganaLines.isEmpty()) return AheadRequest(null, null, AheadSkip.SAME_LANGUAGE)
         val sentSlots = if (furigana != null) furiganaLines.map { slots[it] } else slots
+        val requestModel = normalizeClaudeModel(model)
         val params = claudeBody(
-            model = model,
+            model = requestModel,
             system = if (furigana != null) {
                 furiganaInstruction(furigana, shape)
             } else if (reading) {
@@ -2413,7 +2437,7 @@ object LyricsTranslation {
             cacheKey = key,
             aheadKey = aheadKey(prefix, target),
             target = target,
-            model = model,
+            model = requestModel,
             keyed = false,
             indexed = true,
             sources = slots.map { it.text },
@@ -2644,7 +2668,7 @@ object LyricsTranslation {
             }
         }.toString()
         val (code, text) = try {
-            batchHttp(BATCH_ENDPOINT, key, body)
+            batchHttp(batchEndpoint(), key, body)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: IOException) {
@@ -2676,7 +2700,7 @@ object LyricsTranslation {
         val reqModelGen = claudeModelGeneration.get()
         if (key.isEmpty()) return null
         val (code, text) = try {
-            batchHttp("$BATCH_ENDPOINT/$batchId", key)
+            batchHttp("${batchEndpoint()}/$batchId", key)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: IOException) {
@@ -2709,7 +2733,7 @@ object LyricsTranslation {
         val key = cleanClaudeKey()
         if (key.isEmpty()) return false
         return try {
-            batchHttp("$BATCH_ENDPOINT/$batchId/cancel", key, post = true).first in 200..299
+            batchHttp("${batchEndpoint()}/$batchId/cancel", key, post = true).first in 200..299
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: IOException) {
@@ -2739,7 +2763,8 @@ object LyricsTranslation {
         val batchModel = items.firstOrNull()?.model ?: claudeModel
         if (key.isEmpty()) return null
         // The key goes nowhere but the API's own host, whatever the answer named.
-        val url = resultsUrl?.takeIf { it.startsWith("https://api.anthropic.com/") } ?: "$BATCH_ENDPOINT/$batchId/results"
+        val allowedOrigin = (claudeApiBaseUrlOverride?.trimEnd('/') ?: CLAUDE_API_BASE) + "/"
+        val url = resultsUrl?.takeIf { it.startsWith(allowedOrigin) } ?: "${batchEndpoint()}/$batchId/results"
         val (code, text) = try {
             batchHttp(url, key)
         } catch (cancelled: CancellationException) {
@@ -2807,6 +2832,7 @@ object LyricsTranslation {
         when (meta.stopReason) {
             "refusal" -> return out(ClaudeFailure.REFUSAL, meta.refusalCategory)
             "max_tokens" -> return out(ClaudeFailure.CUT_OFF)
+            "schema_enforcement_failed" -> return out(ClaudeFailure.BAD_ANSWER, "schema_enforcement_failed")
         }
         val answer = claudeText(message) ?: return out(ClaudeFailure.BAD_ANSWER, "no text block in the answer")
         // The background looked up in the same request is filed whatever becomes of the translation.
@@ -3001,7 +3027,8 @@ object LyricsTranslation {
                     trackId = trackId,
                     kind = kind,
                     engine = value.engine,
-                    model = model ?: old?.model,
+                    // A cache hit (via == null) never overwrites a known stored model (e.g. legacy Sonnet 5.5).
+                    model = if (via == null) old?.model ?: model else model ?: old?.model,
                     target = target,
                     speech = speech ?: old?.speech,
                     mode = mode ?: old?.mode,
