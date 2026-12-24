@@ -90,6 +90,8 @@ open class DiscordWebSocket(
     private val userAgent: String = "Discord-Android/314013;RNA",
     /** Discord's own gateway; a test points this at a local one. */
     private val gatewayUrl: String = "wss://gateway.discord.gg/?v=9&encoding=json",
+    /** Called once when Discord closes the gateway with 4004 (authentication failed). */
+    private val onAuthFailed: () -> Unit = {},
 ) : CoroutineScope {
     private val logger = Logger.getLogger(DiscordWebSocket::class.java.name)
     @Volatile
@@ -253,6 +255,12 @@ open class DiscordWebSocket(
                 logger.warning(
                     "Gateway closed with code: ${reason?.code}, reason: ${reason?.message}",
                 )
+                if (reason?.code == CLOSE_AUTH_FAILED) {
+                    logger.warning("Gateway: authentication failed (4004); stopping reconnects until sign-in")
+                    closed = true
+                    forgetSession()
+                    runCatching { onAuthFailed() }
+                }
             } catch (cancellation: CancellationException) {
                 throw cancellation
             } catch (e: Exception) {
@@ -368,10 +376,10 @@ open class DiscordWebSocket(
     private fun onSessionReady() {
         lastAckAt = elapsedRealtimeMs()
         sessionReady.value = true
-        val presence = lastPresence ?: return
+        if (lastPresence == null) return
         launch {
             logger.info("Gateway: replaying presence onto the new session")
-            runCatchingCancellable { sendPresence(presence) }
+            runCatchingCancellable { replayLatestPresence() }
         }
     }
 
@@ -603,13 +611,26 @@ open class DiscordWebSocket(
      */
     private val presenceLock = Mutex()
 
+    private suspend fun replayLatestPresence() = presenceLock.withLock {
+        val latest = lastPresence ?: return@withLock
+        sendPresenceLocked(latest)
+    }
+
     private suspend fun sendPresence(presence: Presence) = presenceLock.withLock {
+        if (lastPresence != presence) {
+            logger.info("Gateway: presence superseded before send; skipping")
+            return@withLock
+        }
+        sendPresenceLocked(presence)
+    }
+
+    private suspend fun sendPresenceLocked(presence: Presence) {
         // Discord rate-limits presence updates, and there are two routes to
         // sending one: this call, and the replay a fresh session triggers. On a
         // reconnect both fire with the same payload, so the second is dropped.
         if (deliveredPresence == presence) {
             logger.info("Gateway: presence unchanged on this session; not resending")
-            return@withLock
+            return
         }
         logger.info("Gateway: Sending $PRESENCE_UPDATE")
         // Recorded only if the frame actually left, so a push that arrived just
@@ -621,6 +642,7 @@ open class DiscordWebSocket(
     }
 
     companion object {
+        const val CLOSE_AUTH_FAILED: Short = 4004
         private val INITIAL_RECONNECT_DELAY = 1.seconds
         private val MAX_RECONNECT_DELAY = 60.seconds
 

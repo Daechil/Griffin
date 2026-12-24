@@ -40,6 +40,7 @@ open class KizzyRPC(
     device: String = "Generic Android Device",
     private val userAgent: String = "Discord-Android/314013;RNA",
     private val superPropertiesBase64: String? = null,
+    onAuthFailed: () -> Unit = {},
 ) {
     private val discordWebSocket = DiscordWebSocket(
         token = token,
@@ -47,6 +48,7 @@ open class KizzyRPC(
         browser = browser,
         device = device,
         userAgent = userAgent,
+        onAuthFailed = onAuthFailed,
     )
     private val discordApiClient = HttpClient(OkHttp) {
         engine { preconfigured = Http.transportClient }

@@ -1545,6 +1545,10 @@ object AppSettings {
      * a scrobbler key this one is the account itself.
      */
     val discordToken = MutableStateFlow("")
+    /** True when the Discord gateway rejected the stored token with close 4004 until a new sign-in. */
+    val discordAuthRejected = MutableStateFlow(false)
+    /** Monotonic counter bumped on every [setDiscordToken] so a re-login always rebuilds the socket. */
+    val discordTokenGeneration = MutableStateFlow(0L)
 
     /**
      * Who the token belongs to, cached at login. Kept so the settings screen
@@ -3843,8 +3847,14 @@ object AppSettings {
 
     /** Writes through to the encrypted store; pass "" to disconnect. */
     fun setDiscordToken(value: String) {
+        discordAuthRejected.value = false
         discordToken.value = value
+        discordTokenGeneration.value += 1L
         authStore.discordToken = value.ifEmpty { null }
+    }
+
+    fun setDiscordAuthRejected(rejected: Boolean) {
+        discordAuthRejected.value = rejected
     }
 
     fun setDiscordAccount(username: String, name: String, avatar: String?) {

@@ -165,6 +165,7 @@ fun DiscordScreen(
     modifier: Modifier = Modifier,
 ) {
     val token by AppSettings.discordToken.collectAsStateWithLifecycle()
+    val authRejected by AppSettings.discordAuthRejected.collectAsStateWithLifecycle()
     val username by AppSettings.discordUsername.collectAsStateWithLifecycle()
     val name by AppSettings.discordName.collectAsStateWithLifecycle()
     val avatar by AppSettings.discordAvatar.collectAsStateWithLifecycle()
@@ -200,6 +201,7 @@ fun DiscordScreen(
                 SuperProperties.userAgent,
                 SuperProperties.superPropertiesBase64,
             ).onSuccess {
+                AppSettings.setDiscordAuthRejected(false)
                 AppSettings.setDiscordAccount(it.username, it.name, it.avatar)
             }
         }
@@ -215,6 +217,7 @@ fun DiscordScreen(
 
         DiscordAccountCard(
             connected = connected,
+            authRejected = authRejected,
             name = name,
             username = username,
             avatar = avatar,
@@ -405,6 +408,7 @@ fun DiscordScreen(
 @Composable
 private fun DiscordAccountCard(
     connected: Boolean,
+    authRejected: Boolean,
     name: String,
     username: String,
     avatar: String,
@@ -413,13 +417,14 @@ private fun DiscordAccountCard(
     onConnect: () -> Unit,
 ) {
     val cardColor = MaterialTheme.colorScheme.surfaceVariant
+    val canTapSignIn = !connected || authRejected
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = GROUP_INSET)
             .clip(GroupShape)
             .background(cardColor)
-            .then(if (connected) Modifier else Modifier.clickable(onClick = onConnect))
+            .then(if (canTapSignIn) Modifier.clickable(onClick = onConnect) else Modifier)
             .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -458,10 +463,14 @@ private fun DiscordAccountCard(
                         .padding(2.5.dp)
                         .clip(CircleShape)
                         .background(
-                            when (status) {
-                                DiscordPresenceStatus.IDLE -> MaterialTheme.colorScheme.tertiary
-                                DiscordPresenceStatus.DND -> MaterialTheme.colorScheme.error
-                                DiscordPresenceStatus.ONLINE -> MaterialTheme.colorScheme.primary
+                            if (authRejected) {
+                                MaterialTheme.colorScheme.error
+                            } else {
+                                when (status) {
+                                    DiscordPresenceStatus.IDLE -> MaterialTheme.colorScheme.tertiary
+                                    DiscordPresenceStatus.DND -> MaterialTheme.colorScheme.error
+                                    DiscordPresenceStatus.ONLINE -> MaterialTheme.colorScheme.primary
+                                }
                             },
                         ),
                 )
@@ -480,17 +489,22 @@ private fun DiscordAccountCard(
             Spacer(Modifier.height(2.dp))
             Text(
                 text = when {
+                    authRejected -> stringResource(R.string.discord_session_expired)
                     username.isNotEmpty() -> "@$username"
                     connected -> stringResource(R.string.discord_account)
                     else -> stringResource(R.string.tap_to_sign_in_discord)
                 },
                 style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
+                color = if (authRejected) {
+                    MaterialTheme.colorScheme.error
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+                maxLines = if (authRejected) 2 else 1,
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        if (!connected) {
+        if (canTapSignIn) {
             Spacer(Modifier.width(8.dp))
             Chevron()
         }

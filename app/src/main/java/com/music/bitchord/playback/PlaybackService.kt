@@ -9549,9 +9549,12 @@ class PlaybackService : MediaLibraryService() {
             combine(
                 AppSettings.discordToken,
                 AppSettings.discordRpcEnabled,
-            ) { token, enabled -> token.takeIf { enabled && it.isNotBlank() } }
+                AppSettings.discordTokenGeneration,
+            ) { token, enabled, gen ->
+                token.takeIf { enabled && it.isNotBlank() }?.let { it to gen }
+            }
                 .distinctUntilChanged()
-                .collectLatest { token ->
+                .collectLatest { session ->
                     // Torn down before anything is built, so switching accounts
                     // can't leave the old one's socket up publishing under a
                     // profile the user has just disconnected.
@@ -9580,10 +9583,14 @@ class PlaybackService : MediaLibraryService() {
                     }
                     discordRpc = null
 
-                    if (token == null) return@collectLatest
+                    val token = session?.first ?: return@collectLatest
                     // The user agent asks the WebView provider the first time.
                     withContext(Dispatchers.IO) { com.music.bitchord.data.discord.SuperProperties.userAgent }
-                    discordRpc = DiscordRPC(this@PlaybackService, token)
+                    discordRpc = DiscordRPC(
+                        this@PlaybackService,
+                        token,
+                        onAuthFailed = { AppSettings.setDiscordAuthRejected(true) },
+                    )
                     // A presence that only appeared at the next track change
                     // would make turning the switch on look like it had done
                     // nothing for the length of a song.

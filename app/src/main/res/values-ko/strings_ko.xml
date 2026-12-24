@@ -1079,4 +1079,5 @@
     <string name="song_background_cost_gemini_free">Google 검색 Grounding (무료 한도 내 $0)</string>
     <string name="song_background_cost_gemini_paid">Google 검색 Grounding (유료 정가 기준 3.5: 검색당 약 $0.014 · 2.5: 요청당 약 $0.035)</string>
     <string name="song_background_gemini_free35_unavailable">무료 티어 Gemini 3.5 Flash-Lite에서는 새 Google 검색 기반 곡 배경 조사를 건너뛰어요. 이미 저장된 배경과 일반 번역·발음·해설은 그대로 사용할 수 있어요.</string>
+    <string name="discord_session_expired">로그인이 만료됐어요. 눌러서 다시 로그인해요.</string>
 </resources>

@@ -35,6 +35,7 @@ import java.util.Locale
 class DiscordRPC(
     val context: Context,
     token: String,
+    onAuthFailed: () -> Unit = {},
 ) : KizzyRPC(
     token = token,
     os = SuperProperties.OS,
@@ -42,6 +43,7 @@ class DiscordRPC(
     device = "",
     userAgent = SuperProperties.userAgent,
     superPropertiesBase64 = SuperProperties.superPropertiesBase64,
+    onAuthFailed = onAuthFailed,
 ) {
     /**
      * Pushes [song] to Discord as the current activity.
