@@ -12,8 +12,10 @@ import com.music.bitchord.data.sources.lossless.VerificationRequired
 import com.music.bitchord.data.sources.lossless.ZarzSession
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.cancelChildren
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.yield
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -34,10 +36,14 @@ class LosslessExpiryTest {
     private val wifiBefore = AppSettings.audioQualityWifi.value
     private val meteredBefore = AppSettings.meteredConnection.value
 
+    private val rejectBootstrap: suspend (String, String, String?, Map<String, String>) -> ZarzSession.TestReply =
+        { _, _, _, _ -> ZarzSession.TestReply(403, """{"code":"VERIFY_REQUIRED"}""") }
+
     @Before
     fun setUp() {
         LosslessStore.read = { store[it] }
         LosslessStore.write = { key, value -> store[key] = value }
+        LosslessProvider.Qobuz.session.transportReplyForTest = rejectBootstrap
         LosslessProvider.Qobuz.session.forget() // the singleton's state outlives a test
         store.clear()
         AppSettings.meteredConnection.value = false
@@ -49,9 +55,16 @@ class LosslessExpiryTest {
     /** Lets the watcher's chain (loss, then the owed notice, then the quality gate) run through. */
     private suspend fun settle() = repeat(10) { yield() }
 
+    /** Waits for an async past-end reload re-grant to settle and drop the rejected session. */
+    private suspend fun awaitLost(session: ZarzSession) {
+        withTimeout(5_000) { session.verified.first { !it } }
+        settle()
+    }
+
     @After
     fun tearDown() {
         LosslessProvider.Qobuz.session.forget()
+        LosslessProvider.Qobuz.session.transportReplyForTest = null
         SourceRegistry.configs.value = configsBefore
         AppSettings.audioQualityWifi.value = wifiBefore
         AppSettings.meteredConnection.value = meteredBefore
@@ -87,11 +100,12 @@ class LosslessExpiryTest {
     @Test
     fun `a session found expired at launch is lost once and cleared`() = runBlocking {
         store["zarz_session_launch-test"] = record(past)
-        val session = ZarzSession("launch-test@1") { "test" }
+        val session = ZarzSession("launch-test@1") { "test" }.apply { transportReplyForTest = rejectBootstrap }
         val losses = mutableListOf<Unit>()
         val watcher = launch(start = CoroutineStart.UNDISPATCHED) { session.lost.collect { losses += it } }
 
         session.reload()
+        awaitLost(session)
         session.reload() // nothing left to lose the second time
         yield()
 
@@ -105,12 +119,19 @@ class LosslessExpiryTest {
     @Test
     fun `a session that ran out is lost on its next call, before any request`() = runBlocking {
         store["zarz_session_call-test"] = record(past)
-        val session = ZarzSession("call-test@1") { "test" } // read, not yet reloaded: still held
+        val urls = mutableListOf<String>()
+        val session = ZarzSession("call-test@1") { "test" }.apply {
+            transportReplyForTest = { _, url, _, _ ->
+                urls += url
+                ZarzSession.TestReply(403, """{"code":"VERIFY_REQUIRED"}""")
+            }
+        }
         val losses = mutableListOf<Unit>()
         val watcher = launch(start = CoroutineStart.UNDISPATCHED) { session.lost.collect { losses += it } }
 
         val refused = runCatching { session.get("/qbz/track/search?query=x") }.exceptionOrNull()
         assertTrue("refused as unverified, got $refused", refused is VerificationRequired)
+        assertTrue("must not sign or send the search with an expired session", urls.all { it.contains("/bootstrap") })
         yield()
 
         assertEquals(1, losses.size)
@@ -149,7 +170,7 @@ class LosslessExpiryTest {
     @Test
     fun `an expired session states no end time`() {
         store["zarz_session_gone-test"] = record(past)
-        val session = ZarzSession("gone-test@1") { "test" }
+        val session = ZarzSession("gone-test@1") { "test" }.apply { transportReplyForTest = rejectBootstrap }
         session.reload()
         assertEquals(null, session.expiresAtMs.value)
     }
@@ -175,7 +196,7 @@ class LosslessExpiryTest {
 
         store["zarz_session_qobuz-web"] = record(past)
         LosslessProvider.Qobuz.session.reload()
-        settle()
+        awaitLost(LosslessProvider.Qobuz.session)
 
         assertFalse(enabled(qobuz))
         assertEquals(listOf<LosslessProvider>(LosslessProvider.Qobuz), notified)
@@ -187,6 +208,7 @@ class LosslessExpiryTest {
         val qobuz = qobuzOn(enabled = true)
         store["zarz_session_qobuz-web"] = record(past)
         LosslessProvider.Qobuz.session.reload() // at launch, before anything listens
+        awaitLost(LosslessProvider.Qobuz.session)
 
         val notified = mutableListOf<LosslessProvider>()
         LosslessSource.watchExpiry(this) { notified += it }
@@ -206,7 +228,7 @@ class LosslessExpiryTest {
 
         store["zarz_session_qobuz-web"] = record(past)
         LosslessProvider.Qobuz.session.reload()
-        settle()
+        awaitLost(LosslessProvider.Qobuz.session)
 
         assertFalse(enabled(qobuz))
         assertTrue(notified.isEmpty())
@@ -224,7 +246,7 @@ class LosslessExpiryTest {
 
         store["zarz_session_qobuz-web"] = record(past)
         LosslessProvider.Qobuz.session.reload()
-        settle()
+        awaitLost(LosslessProvider.Qobuz.session)
         assertFalse("switched off straight away", enabled(qobuz))
         assertTrue("no notice while not listening in lossless", notified.isEmpty())
 
@@ -249,7 +271,7 @@ class LosslessExpiryTest {
         settle()
         store["zarz_session_qobuz-web"] = record(past)
         LosslessProvider.Qobuz.session.reload()
-        settle()
+        awaitLost(LosslessProvider.Qobuz.session)
 
         LosslessSource.toggled(on = true, LosslessProvider.Qobuz) // turned on again to verify
         quality(AudioQuality.LOSSLESS)
@@ -263,7 +285,7 @@ class LosslessExpiryTest {
     fun `a session that runs out with no request at all is found by the clock`() = runBlocking {
         quality(AudioQuality.HIGH) // capped: nothing asks the broker
         store["zarz_session_clock-test"] = record(past)
-        val session = ZarzSession("clock-test@1") { "test" } // held, never reloaded or used
+        val session = ZarzSession("clock-test@1") { "test" }.apply { transportReplyForTest = rejectBootstrap }
         val losses = mutableListOf<Unit>()
         val watcher = launch(start = CoroutineStart.UNDISPATCHED) { session.lost.collect { losses += it } }
 

@@ -885,18 +885,38 @@ class ZarzSessionTest {
         assertFalse("switch off / forget must clear refusal", qobuz.isRefused())
         assertTrue(losses.isEmpty())
 
-        // If the session really expires while refused, normal expired flow applies unchanged.
+        // If the session expires while refused, the refusal window is respected (no /bootstrap
+        // while refused, session stays held with null expiresAtMs); once the refusal window
+        // elapses and silent /bootstrap is rejected, normal expired flow applies.
         seedRecord("qobuz-web@1.2.21", expiresAt = "2026-12-23T03:00:00Z")
         val expiring = ZarzSession("qobuz-web@1.2.21", throttle = throttle, clock = { nowMs })
         val expLosses = mutableListOf<Unit>()
         val expCollector = launch(start = CoroutineStart.UNDISPATCHED) { expiring.lost.collect { expLosses += it } }
-        expiring.transportReplyForTest = { _, _, _, _ -> ZarzSession.TestReply(403, """{"error":"Forbidden"}""") }
+        var expiringCalls = 0
+        expiring.transportReplyForTest = { _, url, _, _ ->
+            expiringCalls++
+            if (url.contains("/bootstrap")) {
+                ZarzSession.TestReply(403, """{"code":"VERIFY_REQUIRED"}""")
+            } else {
+                ZarzSession.TestReply(403, """{"error":"Forbidden"}""")
+            }
+        }
         repeat(2) { runCatching { expiring.post("/tickets", buildJsonObject { put("provider", "qbz") }) } }
         assertTrue(expiring.isRefused())
+        val callsBeforeExpiry = expiringCalls
         nowMs = Instant.parse("2026-12-23T03:00:01Z").toEpochMilli()
         expiring.renewOrCheck()
         yield()
-        assertFalse("true expiry while refused must drop session", expiring.verified.value)
+        assertEquals("refusal window must block background /bootstrap", callsBeforeExpiry, expiringCalls)
+        assertTrue(expiring.verified.value)
+        assertFalse(expiring.expired.value)
+        assertNull(expiring.expiresAtMs.value)
+
+        nowMs += ZarzSession.REFUSAL_COOLDOWN_MS
+        expiring.renewOrCheck()
+        yield()
+        assertEquals(callsBeforeExpiry + 1, expiringCalls)
+        assertFalse("rejected silent re-grant after refusal window must drop session", expiring.verified.value)
         assertTrue(expiring.expired.value)
         assertEquals(1, expLosses.size)
         assertNull(expiring.refusedUntilMs.value)
