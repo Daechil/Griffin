@@ -187,6 +187,10 @@ class DiscordGatewayAuthAndReplayTest {
                         )
                         if (idx == 1) firstReady.complete(Unit) else secondReady.complete(Unit)
                     }
+                    text.contains("\"op\":6,") -> {
+                        webSocket.send("""{"op":0,"t":"RESUMED","s":2,"d":{}}""")
+                        secondReady.complete(Unit)
+                    }
                     text.contains("\"op\":3,") -> {
                         sentPayloads.add(text)
                         if (idx == 1 && text.contains("Old Song")) {
@@ -219,8 +223,8 @@ class DiscordGatewayAuthAndReplayTest {
 
             assertTrue(sentPayloads.isNotEmpty())
             assertTrue(
-                "Final presence must be New Song, never overwritten by Old Song: $sentPayloads",
                 sentPayloads.last().contains("New Song"),
+                "Final presence must be New Song, never overwritten by Old Song: $sentPayloads",
             )
         } finally {
             socket.close()
