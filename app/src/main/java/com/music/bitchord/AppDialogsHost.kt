@@ -61,6 +61,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.music.bitchord.auth.DiscordLoginScreen
+import com.music.bitchord.auth.rejectedTokenForLogin
 import com.music.bitchord.auth.GoogleAccountSession
 import com.music.bitchord.auth.SpotifyLoginScreen
 import com.music.bitchord.auth.WebSessionMode
@@ -817,6 +818,12 @@ internal fun AppDialogsHost(
 
     // ---- Discord sign-in (full screen WebView) ----
     if (dialogs.showDiscordLogin) {
+        val rejectedToken = remember {
+            rejectedTokenForLogin(
+                authRejected = AppSettings.discordAuthRejected.value,
+                currentToken = AppSettings.discordToken.value,
+            )
+        }
         BackHandler { dialogs.showDiscordLogin = false }
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
             Column(Modifier.fillMaxSize()) {
@@ -841,6 +848,7 @@ internal fun AppDialogsHost(
                     )
                 }
                 DiscordLoginScreen(
+                    rejectedToken = rejectedToken,
                     onTokenCaptured = { token ->
                         AppSettings.setDiscordToken(token)
                         dialogs.showDiscordLogin = false

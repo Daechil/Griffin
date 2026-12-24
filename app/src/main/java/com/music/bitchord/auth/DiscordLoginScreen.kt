@@ -20,6 +20,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.viewinterop.AndroidView
 import com.music.bitchord.data.TrackLog
 import com.music.bitchord.data.web.QuietWebChromeClient
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.coroutines.resume
 
 /**
  * Reads the token out of a completed login by dropping an iframe into the page
@@ -57,12 +64,89 @@ private const val TOKEN_SNIPPET = """
  */
 private const val MAX_TOKEN_ATTEMPTS = 12
 private const val TOKEN_RETRY_MS = 500L
+private const val REJECTED_TOKEN_RETRY_MS = 1_000L
+private const val CLEAR_SESSION_TIMEOUT_MS = 2_000L
 
 /** Discord login may only navigate on Discord's own hosts. */
 internal fun isAllowedDiscordWebUrl(url: String?): Boolean {
     val host = runCatching { java.net.URI(url ?: return false).host?.lowercase() }.getOrNull() ?: return false
     return host == "discord.com" || host.endsWith(".discord.com") ||
         host == "discordapp.com" || host.endsWith(".discordapp.com")
+}
+
+internal fun buildExpiredDiscordCookieHeaders(cookieHeader: String?): List<String> {
+    val names = cookieHeader?.split(";")
+        ?.map { it.substringBefore("=").trim() }
+        ?.filter { it.isNotEmpty() }
+        ?.distinct()
+        .orEmpty()
+    return buildList {
+        for (name in names) {
+            val expired = "$name=; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Path=/"
+            if (name.startsWith("__Host-") || name.startsWith("__Secure-")) {
+                add("$expired; Secure")
+                if (!name.startsWith("__Host-")) {
+                    add("$expired; Secure; Domain=.discord.com")
+                    add("$expired; Secure; Domain=.discordapp.com")
+                }
+            } else {
+                add(expired)
+                add("$expired; Domain=.discord.com")
+                add("$expired; Domain=.discordapp.com")
+            }
+        }
+    }
+}
+
+internal suspend fun clearDiscordWebSessionWith(
+    getCookieHeader: (origin: String) -> String?,
+    setCookie: (origin: String, value: String, onDone: () -> Unit) -> Unit,
+    flushCookies: suspend () -> Unit,
+    deleteOrigin: (origin: String) -> Unit,
+    awaitStorageBarrier: (onDone: () -> Unit) -> Unit,
+    timeoutMs: Long = CLEAR_SESSION_TIMEOUT_MS,
+) {
+    val operations = DISCORD_SESSION_ORIGINS.flatMap { origin ->
+        buildExpiredDiscordCookieHeaders(runCatching { getCookieHeader(origin) }.getOrNull())
+            .map { header -> origin to header }
+    }
+
+    withTimeoutOrNull(timeoutMs) {
+        suspendCancellableCoroutine<Unit> { cont ->
+            // Every setCookie call plus one WebStorage barrier must finish
+            // before the login WebView loads discord.com/login.
+            val remaining = AtomicInteger(operations.size + 1)
+            val markStepDone = {
+                if (remaining.decrementAndGet() == 0 && cont.isActive) {
+                    cont.resume(Unit)
+                }
+            }
+
+            for ((origin, header) in operations) {
+                val doneOnce = AtomicBoolean(false)
+                val stepDone = {
+                    if (doneOnce.compareAndSet(false, true)) markStepDone()
+                }
+                val launched = runCatching {
+                    setCookie(origin, header, stepDone)
+                }.isSuccess
+                if (!launched) stepDone()
+            }
+
+            DISCORD_SESSION_ORIGINS.forEach { origin ->
+                runCatching { deleteOrigin(origin) }
+            }
+            val storageDoneOnce = AtomicBoolean(false)
+            val storageDone = {
+                if (storageDoneOnce.compareAndSet(false, true)) markStepDone()
+            }
+            val storageBarrierLaunched = runCatching {
+                awaitStorageBarrier(storageDone)
+            }.isSuccess
+            if (!storageBarrierLaunched) storageDone()
+        }
+    }
+    runCatching { flushCookies() }
 }
 
 /**
@@ -75,15 +159,8 @@ fun clearDiscordWebSession() {
     val cookies = runCatching { CookieManager.getInstance() }.getOrNull()
     if (cookies != null) {
         DISCORD_SESSION_ORIGINS.forEach { origin ->
-            val names = cookies.getCookie(origin)?.split(";")
-                ?.map { it.substringBefore("=").trim() }
-                ?.filter { it.isNotEmpty() }
-                .orEmpty()
-            for (name in names) {
-                val expired = "$name=; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Path=/"
-                cookies.setCookie(origin, expired)
-                cookies.setCookie(origin, "$expired; Domain=.discord.com")
-                cookies.setCookie(origin, "$expired; Domain=.discordapp.com")
+            buildExpiredDiscordCookieHeaders(cookies.getCookie(origin)).forEach { header ->
+                cookies.setCookie(origin, header)
             }
         }
         runCatching { cookies.flush() }
@@ -92,6 +169,41 @@ fun clearDiscordWebSession() {
         val storage = WebStorage.getInstance()
         DISCORD_SESSION_ORIGINS.forEach { storage.deleteOrigin(it) }
     }
+}
+
+/**
+ * Clears Discord's WebView cookies and WebStorage and suspends until the
+ * asynchronous WebView store operations finish, so a subsequent login page
+ * load cannot race ahead of the clear and pick up a revoked token.
+ */
+suspend fun clearDiscordWebSessionAndAwait() {
+    val cookies = runCatching { CookieManager.getInstance() }.getOrNull()
+    val storage = runCatching { WebStorage.getInstance() }.getOrNull()
+    clearDiscordWebSessionWith(
+        getCookieHeader = { origin -> cookies?.getCookie(origin) },
+        setCookie = { origin, value, onDone ->
+            if (cookies == null) {
+                onDone()
+            } else {
+                cookies.setCookie(origin, value) { onDone() }
+            }
+        },
+        flushCookies = {
+            if (cookies != null) {
+                withContext(Dispatchers.IO) {
+                    runCatching { cookies.flush() }
+                }
+            }
+        },
+        deleteOrigin = { origin -> storage?.deleteOrigin(origin) },
+        awaitStorageBarrier = { onDone ->
+            if (storage == null) {
+                onDone()
+            } else {
+                storage.getOrigins { onDone() }
+            }
+        },
+    )
 }
 
 private val DISCORD_SESSION_ORIGINS = listOf(
@@ -107,6 +219,40 @@ internal fun isDiscordTokenShape(token: String): Boolean =
     token.length >= 50 &&
         token.none { it.isWhitespace() } &&
         token.count { it == '.' } == 2
+
+internal enum class CapturedTokenDecision {
+    ACCEPT,
+    IGNORE_INVALID,
+    IGNORE_REJECTED,
+}
+
+/**
+ * Decides whether a token harvested from the login WebView should be accepted.
+ * When re-signing in after a gateway 4004 rejection, a token equal to
+ * [rejectedToken] is ignored so the screen keeps waiting for a fresh login.
+ */
+internal fun decideCapturedDiscordToken(
+    url: String?,
+    rawMessage: String,
+    rejectedToken: String?,
+): CapturedTokenDecision {
+    if (!isAllowedDiscordWebUrl(url)) return CapturedTokenDecision.IGNORE_INVALID
+    if (rawMessage.isBlank() || rawMessage == "null" || rawMessage == "undefined") {
+        return CapturedTokenDecision.IGNORE_INVALID
+    }
+    if (!isDiscordTokenShape(rawMessage)) return CapturedTokenDecision.IGNORE_INVALID
+    if (!rejectedToken.isNullOrEmpty() && rawMessage == rejectedToken) {
+        return CapturedTokenDecision.IGNORE_REJECTED
+    }
+    return CapturedTokenDecision.ACCEPT
+}
+
+/**
+ * Returns the token that must not be re-accepted by [DiscordLoginScreen] when
+ * re-authenticating after close 4004, or `null` for a normal sign-in.
+ */
+internal fun rejectedTokenForLogin(authRejected: Boolean, currentToken: String): String? =
+    if (authRejected && currentToken.isNotEmpty()) currentToken else null
 
 private val WEBVIEW_VERSION_TOKEN = Regex("""Version/\d+(\.\d+)*\s*""")
 
@@ -171,9 +317,12 @@ private fun isSignedIn(url: String?): Boolean =
 fun DiscordLoginScreen(
     onTokenCaptured: (token: String) -> Unit,
     modifier: Modifier = Modifier,
+    rejectedToken: String? = null,
 ) {
     var webView by remember { mutableStateOf<WebView?>(null) }
     var canGoBack by remember { mutableStateOf(false) }
+    var released by remember { mutableStateOf(false) }
+    var pendingRetry by remember { mutableStateOf<Runnable?>(null) }
 
     AndroidView(
         modifier = modifier.fillMaxSize(),
@@ -200,9 +349,15 @@ fun DiscordLoginScreen(
 
                 var captured = false
                 var attempts = 0
+                var loggedRejected = false
+
+                fun cancelPendingHarvest(view: WebView) {
+                    pendingRetry?.let { view.removeCallbacks(it) }
+                    pendingRetry = null
+                }
 
                 fun harvestToken() {
-                    if (captured) return
+                    if (captured || released) return
                     if (attempts >= MAX_TOKEN_ATTEMPTS) {
                         TrackLog.w(
                             "Discord",
@@ -215,11 +370,32 @@ fun DiscordLoginScreen(
                     evaluateJavascript(TOKEN_SNIPPET, null)
                 }
 
+                fun scheduleHarvest(view: WebView, delayMs: Long) {
+                    if (captured || released) return
+                    cancelPendingHarvest(view)
+                    val runnable = Runnable {
+                        pendingRetry = null
+                        harvestToken()
+                    }
+                    pendingRetry = runnable
+                    view.postDelayed(runnable, delayMs)
+                }
+
+                fun onDiscordUrlObserved(view: WebView?, url: String?) {
+                    if (!isAllowedDiscordWebUrl(url)) return
+                    if (isSignedIn(url)) {
+                        harvestToken()
+                    } else {
+                        view?.let { cancelPendingHarvest(it) }
+                        attempts = 0
+                    }
+                }
+
                 webViewClient = object : WebViewClient() {
                     @Deprecated("Deprecated in Java")
                     override fun shouldOverrideUrlLoading(view: WebView, url: String): Boolean {
                         if (!isAllowedDiscordWebUrl(url)) return true
-                        if (isSignedIn(url)) harvestToken()
+                        onDiscordUrlObserved(view, url)
                         return false
                     }
 
@@ -236,12 +412,12 @@ fun DiscordLoginScreen(
                         url: String?,
                         isReload: Boolean,
                     ) {
-                        if (isAllowedDiscordWebUrl(url) && isSignedIn(url)) harvestToken()
+                        onDiscordUrlObserved(view, url)
                     }
 
                     override fun onPageFinished(view: WebView?, url: String?) {
                         canGoBack = view?.canGoBack() == true
-                        if (isAllowedDiscordWebUrl(url) && isSignedIn(url)) harvestToken()
+                        onDiscordUrlObserved(view, url)
                     }
                 }
 
@@ -253,36 +429,51 @@ fun DiscordLoginScreen(
                         result: JsResult,
                     ): Boolean {
                         result.confirm()
-                        if (captured) return true
-                        // Any page can call alert(). Only a Discord page, and
-                        // only a token-shaped payload, may be captured.
-                        if (!isAllowedDiscordWebUrl(view.url) || !isDiscordTokenShape(message)) {
-                            view.postDelayed({ harvestToken() }, TOKEN_RETRY_MS)
-                            return true
+                        if (captured || released) return true
+                        // Any page can call alert(). Only a Discord page, a
+                        // token-shaped payload, and a token different from the
+                        // one just rejected on close 4004 may be captured.
+                        when (decideCapturedDiscordToken(view.url, message, rejectedToken)) {
+                            CapturedTokenDecision.IGNORE_INVALID -> {
+                                scheduleHarvest(view, TOKEN_RETRY_MS)
+                                return true
+                            }
+                            CapturedTokenDecision.IGNORE_REJECTED -> {
+                                if (attempts > 0) attempts--
+                                if (!loggedRejected) {
+                                    loggedRejected = true
+                                    TrackLog.d(
+                                        "Discord",
+                                        "ignoring rejected token; waiting for new sign-in",
+                                        about = null,
+                                    )
+                                }
+                                if (isSignedIn(view.url)) {
+                                    scheduleHarvest(view, REJECTED_TOKEN_RETRY_MS)
+                                }
+                                return true
+                            }
+                            CapturedTokenDecision.ACCEPT -> {
+                                cancelPendingHarvest(view)
+                                captured = true
+                                TrackLog.d(
+                                    "Discord",
+                                    "token captured after $attempts read(s)",
+                                    about = null,
+                                )
+                                // Hide before handing the token over, so the Discord
+                                // client we're sitting on doesn't flash up as the
+                                // overlay tears down.
+                                view.visibility = View.GONE
+                                // The web client stops here. Left running it opens a
+                                // gateway session of its own on the same token, beside
+                                // the one PlaybackService opens with it.
+                                view.stopLoading()
+                                view.loadUrl("about:blank")
+                                onTokenCaptured(message)
+                                return true
+                            }
                         }
-
-                        val token = message.takeUnless {
-                            it.isBlank() || it == "null" || it == "undefined"
-                        }
-                        if (token == null) {
-                            // Client still booting — the key isn't written yet.
-                            view.postDelayed({ harvestToken() }, TOKEN_RETRY_MS)
-                            return true
-                        }
-
-                        captured = true
-                        TrackLog.d("Discord", "token captured after $attempts read(s)", about = null)
-                        // Hide before handing the token over, so the Discord
-                        // client we're sitting on doesn't flash up as the
-                        // overlay tears down.
-                        view.visibility = View.GONE
-                        // The web client stops here. Left running it opens a
-                        // gateway session of its own on the same token, beside
-                        // the one PlaybackService opens with it.
-                        view.stopLoading()
-                        view.loadUrl("about:blank")
-                        onTokenCaptured(token)
-                        return true
                     }
                 }
 
@@ -292,7 +483,12 @@ fun DiscordLoginScreen(
         },
         // Removed from the screen is not stopped: a detached WebView keeps
         // Discord's client running in the background for as long as it lives.
-        onRelease = { it.destroy() },
+        onRelease = {
+            released = true
+            pendingRetry?.let { runnable -> it.removeCallbacks(runnable) }
+            pendingRetry = null
+            it.destroy()
+        },
     )
 
     BackHandler(enabled = canGoBack) {

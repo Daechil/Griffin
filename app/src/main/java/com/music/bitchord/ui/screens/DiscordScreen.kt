@@ -55,6 +55,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
 import com.music.bitchord.R
 import com.music.bitchord.auth.clearDiscordWebSession
+import com.music.bitchord.auth.clearDiscordWebSessionAndAwait
 import com.music.bitchord.data.NerdStats
 import com.music.bitchord.data.discord.DiscordRPC
 import com.music.bitchord.data.discord.SuperProperties
@@ -185,6 +186,8 @@ fun DiscordScreen(
 
     val connected = token.isNotEmpty()
     val discordIcon = ImageVector.vectorResource(R.drawable.ic_discord)
+    val scope = rememberCoroutineScope()
+    var clearingWebSession by remember { mutableStateOf(false) }
 
     // Refreshes the cached profile whenever the connected account changes. A
     // failure is left to stand rather than clearing the cache: the usual reason
@@ -223,7 +226,23 @@ fun DiscordScreen(
             avatar = avatar,
             status = statusOf(status),
             icon = discordIcon,
-            onConnect = onOpenLogin,
+            onConnect = {
+                if (authRejected) {
+                    if (!clearingWebSession) {
+                        clearingWebSession = true
+                        scope.launch {
+                            try {
+                                clearDiscordWebSessionAndAwait()
+                            } finally {
+                                clearingWebSession = false
+                            }
+                            onOpenLogin()
+                        }
+                    }
+                } else {
+                    onOpenLogin()
+                }
+            },
         )
 
         if (!connected) {
