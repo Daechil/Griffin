@@ -278,6 +278,7 @@ class ZarzSession(
     private var lastEarlyRenewAttemptMs = Long.MIN_VALUE
     private var lastBootstrapFailureMs = Long.MIN_VALUE
     private var lastRefreshSuccessMs = Long.MIN_VALUE
+    private var ambiguousBootstrapFailures = 0
     private var consecutiveRefusals = 0
     private var activeRefresh: Deferred<RefreshOutcome>? = null
     private var activeRegrant: Deferred<RecoveryResult>? = null
@@ -331,6 +332,11 @@ class ZarzSession(
      */
     val expiresAtMs: StateFlow<Long?> get() = _expiresAt
 
+    private val _pastEnd = MutableStateFlow(record.held() && !record.usable(nowInstant()))
+
+    /** True while a session is held in storage but its [Record.expiresAt] has already passed. */
+    val pastEnd: StateFlow<Boolean> get() = _pastEnd
+
     private val _expired = MutableStateFlow(false)
 
     /** The last session ran out or was revoked (not [forget]); cleared once verified again or switched by hand. */
@@ -359,6 +365,7 @@ class ZarzSession(
         val needsRegrant = synchronized(stateLock) {
             if (!record.held() || record.usable(now)) return@synchronized false
             _expiresAt.value = null
+            _pastEnd.value = true
             true
         }
         if (!needsRegrant) return false
@@ -387,24 +394,33 @@ class ZarzSession(
     }
 
     /**
-     * Proactively renews an active session on foreground return, throttled to at most once per
-     * [EARLY_RENEW_INTERVAL_MS] (1 hour) per provider. Transient failures are swallowed and leave
-     * the existing session intact.
+     * Proactively renews an active session (or silently re-grants a held past-end session)
+     * on foreground return, throttled to at most once per [EARLY_RENEW_INTERVAL_MS] (1 hour)
+     * per provider. Transient failures are swallowed and leave the existing session intact.
      */
     suspend fun renewEarly(): Boolean {
         val nowMs = clock()
         val now = Instant.ofEpochMilli(nowMs)
-        val shouldAttempt = synchronized(stateLock) {
-            if (!record.usable(now) || isRefusedLocked(nowMs)) return@synchronized false
+        val (shouldAttempt, pastEndNow) = synchronized(stateLock) {
+            if (!record.held() || isRefusedLocked(nowMs)) return@synchronized false to false
             if (lastEarlyRenewAttemptMs != Long.MIN_VALUE && nowMs - lastEarlyRenewAttemptMs < EARLY_RENEW_INTERVAL_MS) {
-                return@synchronized false
+                return@synchronized false to false
             }
             lastEarlyRenewAttemptMs = nowMs
-            true
+            val isPastEnd = !record.usable(now)
+            if (isPastEnd) {
+                _expiresAt.value = null
+                _pastEnd.value = true
+            }
+            true to isPastEnd
         }
         if (!shouldAttempt) return false
         return runCatchingCancellable {
-            refresh(onlyIfDue = false, foreground = false)
+            if (pastEndNow) {
+                check(foreground = false, allowWhileRefused = false)
+            } else {
+                refresh(onlyIfDue = false, foreground = false)
+            }
         }.onFailure {
             TrackLog.w(TAG, "$appVersion: early session renewal failed: ${it.message}")
         }.getOrDefault(false)
@@ -419,8 +435,11 @@ class ZarzSession(
         val usable = next.usable(now)
         _verified.value = held
         _expiresAt.value = next.expiry()?.takeIf { usable }?.toEpochMilli()
+        _pastEnd.value = held && !usable
         if (clearExpiredIfValid && usable) {
             _expired.value = false
+            ambiguousBootstrapFailures = 0
+            lastBootstrapFailureMs = Long.MIN_VALUE
             clearRefusalLocked()
         }
         return gen
@@ -430,6 +449,8 @@ class ZarzSession(
     private fun loseLocked(stale: Record): Pair<Record, Long>? {
         if (record != stale || stale.sessionId.isBlank()) return null
         clearRefusalLocked()
+        ambiguousBootstrapFailures = 0
+        lastBootstrapFailureMs = Long.MIN_VALUE
         val cleared = stale.cleared()
         val gen = applyStateLocked(cleared, clearExpiredIfValid = false)
         _expired.value = true
@@ -495,6 +516,7 @@ class ZarzSession(
             lastEarlyRenewAttemptMs = Long.MIN_VALUE
             lastBootstrapFailureMs = Long.MIN_VALUE
             lastRefreshSuccessMs = Long.MIN_VALUE
+            ambiguousBootstrapFailures = 0
             val next = record.cleared()
             next to applyStateLocked(next, clearExpiredIfValid = false)
         }
@@ -527,6 +549,14 @@ class ZarzSession(
         val body = parse(response)
         val session = body.str("session_id")
         if (session.isNotBlank() && body.str("session_secret").isNotBlank()) {
+            val candidate = snap.copy(
+                sessionId = session,
+                sessionSecret = body.str("session_secret"),
+                expiresAt = body.str("expires_at"),
+            )
+            if (!candidate.usable(nowInstant())) {
+                throw ZarzException("Verification returned an already-expired session; check device clock")
+            }
             val committed = synchronized(stateLock) {
                 if (forgetGeneration != startForgetGen) return@synchronized null
                 lastRefreshSuccessMs = clock()
@@ -568,6 +598,14 @@ class ZarzSession(
         val fields = parse(response)
         if (fields.str("session_id").isBlank() || fields.str("session_secret").isBlank()) {
             throw ZarzException("Verification response held no session")
+        }
+        val candidate = snap.copy(
+            sessionId = fields.str("session_id"),
+            sessionSecret = fields.str("session_secret"),
+            expiresAt = fields.str("expires_at"),
+        )
+        if (!candidate.usable(nowInstant())) {
+            throw ZarzException("Verification returned an already-expired session; check device clock")
         }
         val committed = synchronized(stateLock) {
             if (forgetGeneration != startForgetGen) return@synchronized null
@@ -688,7 +726,10 @@ class ZarzSession(
         val cleanPath = path.substringBefore('?')
         while (true) {
             val beforeHeaders = synchronized(stateLock) {
-                if (record.held() && !record.usable(nowInstant())) _expiresAt.value = null
+                if (record.held() && !record.usable(nowInstant())) {
+                    _expiresAt.value = null
+                    _pastEnd.value = true
+                }
                 record
             }
             if (!beforeHeaders.held()) {
@@ -747,7 +788,10 @@ class ZarzSession(
             val response = send(method, BASE + path, text, signed + attemptHeaders)
             if (response.code in 200..299) {
                 val parsed = parse(response)
-                if (cleanPath == "/tickets") synchronized(stateLock) { clearRefusalLocked() }
+                synchronized(stateLock) {
+                    if (cleanPath == "/tickets") clearRefusalLocked()
+                    else ambiguousBootstrapFailures = 0
+                }
                 budget.lastSignedRecord = current
                 return parsed
             }
@@ -905,13 +949,14 @@ class ZarzSession(
     ): RecoveryResult {
         var startedHere = false
         val deferred: Deferred<RecoveryResult> = synchronized(refreshLock) {
-            activeRegrant?.takeIf { it.isActive }?.let { return@synchronized it }
+            activeRegrant?.takeIf { !it.isCompleted }?.let { return@synchronized it }
             val nowMs = clock()
             val now = Instant.ofEpochMilli(nowMs)
             val (used, startForgetGen, earlyResult) = synchronized(stateLock) {
                 if (!record.held()) return@synchronized Triple(record, forgetGeneration, RecoveryResult.Forgotten)
                 if (record.usable(now)) return@synchronized Triple(record, forgetGeneration, RecoveryResult.Recovered)
                 _expiresAt.value = null
+                _pastEnd.value = true
                 if (!allowWhileRefused && isRefusedLocked(nowMs)) {
                     return@synchronized Triple(
                         record,
@@ -1025,18 +1070,30 @@ class ZarzSession(
             val safeCode = sanitizeErrorCode(error?.str("code").orEmpty())
             val safeOrigin = sanitizeErrorOrigin(error?.str("origin").orEmpty())
             val safeAction = sanitizeErrorAction(error?.str("action").orEmpty())
+            val rawAction = error?.str("action").orEmpty().trim().lowercase(Locale.US)
             if (isBootstrapSessionRejection(response.code, safeCode, safeOrigin, safeAction)) {
                 return@withLock RecoveryResult.Rejected
             }
+            val err = ZarzException(formatHttpError(response.code, "/bootstrap", error))
+            if (error?.boolOrNull("retryable") == true || rawAction in RETRY_ACTIONS) {
+                synchronized(stateLock) { lastBootstrapFailureMs = clock() }
+                return@withLock RecoveryResult.Transient(err)
+            }
+            // JSON 4xx replies without a rejection code count toward the 3-strike threshold;
+            // 3xx and HTML (captive portal / proxy / Cloudflare) never count as strikes.
+            if (response.code in 400..499 && !isHtmlReply(response) && error != null) {
+                return@withLock recordAmbiguousBootstrapFailure(err)
+            }
             synchronized(stateLock) { lastBootstrapFailureMs = clock() }
-            return@withLock RecoveryResult.Transient(
-                ZarzException(formatHttpError(response.code, "/bootstrap", error)),
-            )
+            return@withLock RecoveryResult.Transient(err)
+        }
+        if (isHtmlReply(response)) {
+            synchronized(stateLock) { lastBootstrapFailureMs = clock() }
+            return@withLock RecoveryResult.Transient(ZarzException("Verification service returned HTML instead of JSON"))
         }
 
         val body = runCatching { parse(response) }.getOrNull() ?: run {
-            synchronized(stateLock) { lastBootstrapFailureMs = clock() }
-            return@withLock RecoveryResult.Transient(ZarzException("Malformed /bootstrap response"))
+            return@withLock recordAmbiguousBootstrapFailure(ZarzException("Malformed /bootstrap response"))
         }
         val sessionId = body.str("session_id")
         val sessionSecret = body.str("session_secret")
@@ -1066,7 +1123,33 @@ class ZarzSession(
             return@withLock RecoveryResult.Recovered
         }
         val challenge = body.challengeUrl()
-        if (challenge.isNotBlank()) RecoveryResult.Challenge(challenge) else RecoveryResult.Rejected
+        if (challenge.isNotBlank()) {
+            RecoveryResult.Challenge(challenge)
+        } else {
+            recordAmbiguousBootstrapFailure(
+                ZarzException("Verification service returned neither a session nor a challenge"),
+            )
+        }
+    }
+
+    private fun recordAmbiguousBootstrapFailure(error: ZarzException): RecoveryResult = synchronized(stateLock) {
+        ambiguousBootstrapFailures++
+        if (ambiguousBootstrapFailures >= MAX_AMBIGUOUS_BOOTSTRAP_FAILURES) {
+            ambiguousBootstrapFailures = 0
+            lastBootstrapFailureMs = Long.MIN_VALUE
+            RecoveryResult.Rejected
+        } else {
+            lastBootstrapFailureMs = clock()
+            RecoveryResult.Transient(error)
+        }
+    }
+
+    private fun isHtmlReply(response: Reply): Boolean {
+        val ct = response.header("Content-Type").orEmpty()
+        if (ct.contains("text/html", ignoreCase = true) || ct.contains("application/xhtml+xml", ignoreCase = true)) {
+            return true
+        }
+        return HTML_BODY_RE.containsMatchIn(response.text)
     }
 
     /** Must be called while holding [stateLock]. */
@@ -1095,7 +1178,7 @@ class ZarzSession(
         val now = nowInstant()
         var startedHere = false
         val deferred: Deferred<RefreshOutcome> = synchronized(refreshLock) {
-            activeRefresh?.takeIf { it.isActive }?.let { return@synchronized it }
+            activeRefresh?.takeIf { !it.isCompleted }?.let { return@synchronized it }
             val (snap, due, refused) = synchronized(stateLock) {
                 Triple(record, !onlyIfDue || isDueRefreshLocked(record, now), isRefusedLocked(now.toEpochMilli()))
             }
@@ -1142,16 +1225,21 @@ class ZarzSession(
             val response = send("POST", "$BASE/session/refresh", text, signed)
             if (response.code in 200..299) {
                 val fields = parse(response)
+                val candidate = currentSnap.copy(
+                    sessionId = fields.str("session_id").ifBlank { currentSnap.sessionId },
+                    sessionSecret = fields.str("session_secret").ifBlank { currentSnap.sessionSecret },
+                    expiresAt = fields.str("expires_at").ifBlank { currentSnap.expiresAt },
+                )
+                if (!candidate.usable(nowInstant())) {
+                    return@withLock RefreshOutcome.Transient(
+                        ZarzException("Session refresh returned an already-expired session; check device clock"),
+                    )
+                }
                 val committed = synchronized(stateLock) {
                     if (forgetGeneration != forgetGen) return@synchronized RefreshCommit.Forgotten
                     if (generation != gen) return@synchronized RefreshCommit.Stale
                     lastRefreshSuccessMs = clock()
-                    val next = currentSnap.copy(
-                        sessionId = fields.str("session_id").ifBlank { currentSnap.sessionId },
-                        sessionSecret = fields.str("session_secret").ifBlank { currentSnap.sessionSecret },
-                        expiresAt = fields.str("expires_at").ifBlank { currentSnap.expiresAt },
-                    )
-                    RefreshCommit.Committed(next, applyStateLocked(next))
+                    RefreshCommit.Committed(candidate, applyStateLocked(candidate))
                 }
                 return@withLock when (committed) {
                     RefreshCommit.Forgotten -> RefreshOutcome.Forgotten
@@ -1244,6 +1332,7 @@ class ZarzSession(
             client.newCall(request).execute().use { resp ->
                 val respHeaders = buildMap {
                     resp.headers("Retry-After").firstOrNull()?.let { put("Retry-After", it) }
+                    resp.headers("Content-Type").firstOrNull()?.let { put("Content-Type", it) }
                 }
                 Reply(resp.code, resp.body.string(), respHeaders)
             }
@@ -1293,8 +1382,11 @@ class ZarzSession(
         /** Floor between automatic `onlyIfDue` refreshes so <=1h sessions cannot loop every 5m or per request. */
         internal const val MIN_DUE_REFRESH_INTERVAL_MS = 15L * 60_000L
         internal const val BOOTSTRAP_COOLDOWN_MS = 2_000L
+        internal const val MAX_AMBIGUOUS_BOOTSTRAP_FAILURES = 3
         internal const val REFUSAL_THRESHOLD = 2
         internal const val REFUSAL_COOLDOWN_MS = 30L * 60_000L
+        private val RETRY_ACTIONS = setOf("retry", "wait", "retry_later", "backoff", "cooldown")
+        private val HTML_BODY_RE = Regex("^\\s*<(?:!doctype\\s+html|html\\b|head\\b|body\\b)", RegexOption.IGNORE_CASE)
         internal const val MAX_PROVIDER_RETRY_SECONDS = 3L
         internal const val MAX_TICKET_SESSION_RETRIES = 2
         private const val SCHEME = "ZARZ-HMAC-V1"

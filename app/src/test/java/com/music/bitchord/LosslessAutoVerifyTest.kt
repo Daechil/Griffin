@@ -34,6 +34,7 @@ import com.music.bitchord.data.sources.classifyNotificationTap
 import com.music.bitchord.data.sources.lossless.LosslessProvider
 import com.music.bitchord.data.sources.lossless.LosslessReminders
 import com.music.bitchord.data.sources.lossless.LosslessStore
+import com.music.bitchord.data.sources.lossless.ZarzSession
 import com.music.bitchord.data.sources.notificationBlockReason
 import com.music.bitchord.data.sources.resolveForegroundReturn
 import com.music.bitchord.data.sources.resolveProgressNotificationOps
@@ -1465,6 +1466,24 @@ class LosslessAutoVerifyTest {
             """{"install_id":"i","session_id":"s2","session_secret":"k2","expires_at":"2999-01-02T00:00:00Z"}"""
         LosslessProvider.Tidal.session.reload()
         runCurrent()
+        assertEquals(listOf(LosslessProvider.Tidal), dismissed)
+
+        // 3b (P3-3). Silent re-grant after passing expiry (future -> null -> newFuture) also dismisses stale expiry notice.
+        dismissed.clear()
+        LosslessProvider.Tidal.session.transportReplyForTest = { _, _, _, _ ->
+            ZarzSession.TestReply(503, "{}")
+        }
+        store["zarz_session_tidal-web"] =
+            """{"install_id":"i","session_id":"s2","session_secret":"k2","expires_at":"2000-01-01T00:00:00Z"}"""
+        LosslessProvider.Tidal.session.reload()
+        runCurrent()
+        assertTrue(LosslessProvider.Tidal.session.verified.value)
+        assertNull(LosslessProvider.Tidal.session.expiresAtMs.value)
+        store["zarz_session_tidal-web"] =
+            """{"install_id":"i","session_id":"s3","session_secret":"k3","expires_at":"2999-01-03T00:00:00Z"}"""
+        LosslessProvider.Tidal.session.reload()
+        runCurrent()
+        LosslessProvider.Tidal.session.transportReplyForTest = null
         assertEquals(listOf(LosslessProvider.Tidal), dismissed)
 
         // 4. Background auto-verify success must keep the 4s success notification (no dismiss call).

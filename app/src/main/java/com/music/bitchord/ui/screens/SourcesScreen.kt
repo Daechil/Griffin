@@ -160,6 +160,8 @@ fun SourcesScreen(
     val qobuzExpired by LosslessProvider.Qobuz.session.expired.collectAsStateWithLifecycle()
     val tidalUntil by LosslessProvider.Tidal.session.expiresAtMs.collectAsStateWithLifecycle()
     val qobuzUntil by LosslessProvider.Qobuz.session.expiresAtMs.collectAsStateWithLifecycle()
+    val tidalPastEnd by LosslessProvider.Tidal.session.pastEnd.collectAsStateWithLifecycle()
+    val qobuzPastEnd by LosslessProvider.Qobuz.session.pastEnd.collectAsStateWithLifecycle()
     val tidalRefusedUntil by LosslessProvider.Tidal.session.refusedUntilMs.collectAsStateWithLifecycle()
     val qobuzRefusedUntil by LosslessProvider.Qobuz.session.refusedUntilMs.collectAsStateWithLifecycle()
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
@@ -340,9 +342,16 @@ fun SourcesScreen(
                         onMetered = metered == true,
                         ceiling = ceiling,
                         // Anything the user configured is theirs to edit or
-                        // delete. Built-in sources and YouTube have no address to
-                        // change, so a tap on them would open an empty editor.
-                        onClick = if (config.kind.needsServer) ({ onEditSource(config) }) else null,
+                        // delete. Built-in lossless sources whose held session is past its end
+                        // can be tapped directly to verify by hand (e.g. if captive-portal HTML 403
+                        // or 3xx keeps blocking silent re-grant).
+                        onClick = when {
+                            config.kind.needsServer -> ({ onEditSource(config) })
+                            config.kind.isLossless && config.enabled && (if (qobuz) qobuzPastEnd else tidalPastEnd) -> ({
+                                verifying = LosslessSource.providerFor(config.kind) to config.id
+                            })
+                            else -> null
+                        },
                         onChooseQuality = { onChooseSourceQuality(config) },
                         onEditProxy = { onEditSourceProxy(config) },
                         // YouTube gets no switch at all — see

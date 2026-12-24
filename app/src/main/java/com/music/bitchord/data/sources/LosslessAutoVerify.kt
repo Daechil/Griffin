@@ -307,35 +307,46 @@ object LosslessAutoVerify {
             // needs-person/failure result notifications (while preserving a background 4s success alert).
             scope.launch {
                 var wasVerified = provider.session.verified.value
-                var lastExpiry = provider.session.expiresAtMs.value
+                var lastKnownExpiry = provider.session.expiresAtMs.value
+                var sawNullExpiryWhileVerified = wasVerified && lastKnownExpiry == null
                 combine(provider.session.verified, provider.session.expiresAtMs) { verified, expiry ->
                     verified to expiry
                 }.distinctUntilChanged().collect { (verified, expiry) ->
-                    val prevExpiry = lastExpiry
+                    val prevExpiry = lastKnownExpiry
                     val becameVerified = verified && !wasVerified
-                    val renewed = verified && wasVerified && expiry != null && prevExpiry != null && expiry > prevExpiry
+                    val renewed = verified && wasVerified && expiry != null &&
+                        ((prevExpiry != null && expiry > prevExpiry) || sawNullExpiryWhileVerified)
                     wasVerified = verified
-                    lastExpiry = expiry
                     if (!verified) {
+                        lastKnownExpiry = null
+                        sawNullExpiryWhileVerified = false
                         synchronized(queueLock) {
                             backgroundSuccessPosted.remove(provider)
                         }
-                    } else if (becameVerified || renewed) {
-                        val bgSuccessActive = synchronized(queueLock) {
-                            alertedProviders.remove(provider)
-                            lastChallengeUrl.remove(provider)
-                            _manualVerifyRequested.value = _manualVerifyRequested.value - provider
-                            _inFlight.value[provider] != null || provider in backgroundSuccessPosted
+                    } else {
+                        if (expiry != null) {
+                            lastKnownExpiry = expiry
+                            sawNullExpiryWhileVerified = false
+                        } else {
+                            sawNullExpiryWhileVerified = true
                         }
-                        if (
-                            shouldDismissResultNotificationOnVerified(
-                                becameVerified = becameVerified,
-                                renewed = renewed,
-                                foreground = _foreground.value,
-                                backgroundSuccessActive = bgSuccessActive,
-                            )
-                        ) {
-                            onVerifiedDismissResult(provider)
+                        if (becameVerified || renewed) {
+                            val bgSuccessActive = synchronized(queueLock) {
+                                alertedProviders.remove(provider)
+                                lastChallengeUrl.remove(provider)
+                                _manualVerifyRequested.value = _manualVerifyRequested.value - provider
+                                _inFlight.value[provider] != null || provider in backgroundSuccessPosted
+                            }
+                            if (
+                                shouldDismissResultNotificationOnVerified(
+                                    becameVerified = becameVerified,
+                                    renewed = renewed,
+                                    foreground = _foreground.value,
+                                    backgroundSuccessActive = bgSuccessActive,
+                                )
+                            ) {
+                                onVerifiedDismissResult(provider)
+                            }
                         }
                     }
                 }

@@ -463,4 +463,191 @@ class ZarzExpiredSessionTest {
         assertTrue(session.verified.value)
         assertFalse(session.expired.value)
     }
+
+    @Test
+    fun p2_1_threeAmbiguousBootstrapRepliesDropSessionWhileResettingOnSuccessAndForget() = runBlocking {
+        // 1. Ambiguous JSON 4xx (no rejection code), malformed 2xx, and empty 2xx {} each drop on strike 3.
+        val ambiguousCases = listOf(
+            "json-403" to ZarzSession.TestReply(403, """{"error":"unknown"}"""),
+            "malformed-200" to ZarzSession.TestReply(200, "not-json"),
+            "empty-200" to ZarzSession.TestReply(200, "{}"),
+        )
+        for ((name, reply) in ambiguousCases) {
+            nowMs = start.toEpochMilli()
+            var bootstraps = 0
+            val session = session("strikes-$name") { _, url, _, _ ->
+                assertTrue(url.contains("/bootstrap"))
+                if (++bootstraps == 1) ZarzSession.TestReply(200, grant(end)) else reply
+            }
+            session.verificationUrl()
+            val losses = mutableListOf<Unit>()
+            val lossJob = launch(start = CoroutineStart.UNDISPATCHED) { session.lost.collect { losses += it } }
+
+            nowMs = end.toEpochMilli()
+            // Strikes 1 and 2 stay transient and keep the session held
+            repeat(2) { strike ->
+                val err = runCatching { session.get("/stream") }.exceptionOrNull()
+                assertTrue("$name strike ${strike + 1} must be transient, got $err", err is ZarzException)
+                assertTrue("$name strike ${strike + 1} must keep verified", session.verified.value)
+                assertFalse(session.expired.value)
+                nowMs += ZarzSession.BOOTSTRAP_COOLDOWN_MS + 1_000L
+            }
+            // Strike 3 drops the session and emits lost once
+            val third = runCatching { session.get("/stream") }.exceptionOrNull()
+            yield()
+            assertTrue("$name strike 3 must throw VerificationRequired, got $third", third is VerificationRequired)
+            assertFalse(session.verified.value)
+            assertTrue(session.expired.value)
+            assertEquals(1, losses.size)
+            lossJob.cancel()
+        }
+
+        // 2. Strike count resets on successful re-grant and on forget().
+        nowMs = start.toEpochMilli()
+        var seq = 0
+        val resetSession = session("strikes-reset") { _, url, _, _ ->
+            when {
+                url.contains("/bootstrap") -> when (++seq) {
+                    1 -> ZarzSession.TestReply(200, grant(end))
+                    2, 3 -> ZarzSession.TestReply(403, """{"error":"ambiguous"}""")
+                    4 -> ZarzSession.TestReply(200, grant(newEnd, "s2", "k2"))
+                    5, 6 -> ZarzSession.TestReply(403, """{"error":"ambiguous"}""")
+                    else -> ZarzSession.TestReply(200, grant(newEnd.plusSeconds(3600), "s3", "k3"))
+                }
+                else -> ZarzSession.TestReply(200, """{"ok":true}""")
+            }
+        }
+        resetSession.verificationUrl()
+        nowMs = end.toEpochMilli()
+        repeat(2) {
+            assertTrue(runCatching { resetSession.get("/stream") }.exceptionOrNull() is ZarzException)
+            nowMs += ZarzSession.BOOTSTRAP_COOLDOWN_MS + 1_000L
+        }
+        // Success resets strike counter to 0
+        assertEquals(JsonPrimitive(true), resetSession.get("/stream")["ok"])
+        // Expire again -> 2 more ambiguous replies still stay transient (would have dropped if counter wasn't reset)
+        nowMs = newEnd.toEpochMilli()
+        repeat(2) {
+            assertTrue(runCatching { resetSession.get("/stream") }.exceptionOrNull() is ZarzException)
+            assertTrue(resetSession.verified.value)
+            nowMs += ZarzSession.BOOTSTRAP_COOLDOWN_MS + 1_000L
+        }
+        resetSession.forget()
+        assertFalse(resetSession.verified.value)
+        assertFalse(resetSession.expired.value)
+    }
+
+    @Test
+    fun p2_1_and_p3_5_html403And3xxNeverCountAsStrikesAndSetPastEndTrue() = runBlocking {
+        val nonStrikeReplies = listOf(
+            "html-403" to ZarzSession.TestReply(403, "<html><body>Cloudflare</body></html>", mapOf("Content-Type" to "text/html")),
+            "redirect-302" to ZarzSession.TestReply(302, ""),
+        )
+        for ((name, reply) in nonStrikeReplies) {
+            nowMs = start.toEpochMilli()
+            var bootstraps = 0
+            val session = session("nonstrike-$name") { _, _, _, _ ->
+                if (++bootstraps == 1) ZarzSession.TestReply(200, grant(end)) else reply
+            }
+            session.verificationUrl()
+            val losses = mutableListOf<Unit>()
+            val lossJob = launch(start = CoroutineStart.UNDISPATCHED) { session.lost.collect { losses += it } }
+
+            nowMs = end.toEpochMilli()
+            repeat(4) {
+                val err = runCatching { session.get("/stream") }.exceptionOrNull()
+                assertTrue("$name attempt must stay transient, got $err", err is ZarzException)
+                nowMs += ZarzSession.BOOTSTRAP_COOLDOWN_MS + 1_000L
+            }
+            assertEquals(5, bootstraps)
+            assertTrue(session.verified.value)
+            assertTrue(session.pastEnd.value)
+            assertFalse(session.expired.value)
+            assertTrue(losses.isEmpty())
+            lossJob.cancel()
+        }
+    }
+
+    @Test
+    fun p3_1_refusesToStoreAlreadyExpiredGrantInVerificationUrlAndCompleteGrant() = runBlocking {
+        nowMs = end.toEpochMilli()
+        val s1 = session("skew-boot") { _, _, _, _ ->
+            ZarzSession.TestReply(200, grant(start, "exp-s1", "exp-k1"))
+        }
+        assertTrue(runCatching { s1.verificationUrl() }.exceptionOrNull() is ZarzException)
+        assertFalse(s1.verified.value)
+        assertNull(s1.expiresAtMs.value)
+        assertNull(store["zarz_session_past-end-skew-boot"])
+
+        val s2 = session("skew-exchange") { _, _, _, _ ->
+            ZarzSession.TestReply(200, grant(start, "exp-s2", "exp-k2"))
+        }
+        assertTrue(runCatching { s2.completeGrant("gr_skew") }.exceptionOrNull() is ZarzException)
+        assertFalse(s2.verified.value)
+        assertNull(s2.expiresAtMs.value)
+        assertNull(store["zarz_session_past-end-skew-exchange"])
+    }
+
+    @Test
+    fun p3_2_concurrentLazyRegrantCallsIssueExactlyOneBootstrap() = runBlocking {
+        val bootstraps = AtomicInteger(0)
+        val gate = CompletableDeferred<Unit>()
+        val session = session("lazy-sf") { _, url, _, _ ->
+            when {
+                url.contains("/bootstrap") -> when (bootstraps.incrementAndGet()) {
+                    1 -> ZarzSession.TestReply(200, grant(end))
+                    2 -> {
+                        gate.await()
+                        ZarzSession.TestReply(200, grant(newEnd, "s2", "k2"))
+                    }
+                    else -> error("Single-flight violated: bootstrap #${bootstraps.get()}")
+                }
+                else -> ZarzSession.TestReply(200, """{"ok":true}""")
+            }
+        }
+        session.verificationUrl()
+        nowMs = end.toEpochMilli()
+
+        withTimeout(5_000) {
+            val jobs = List(8) { async(Dispatchers.Default) { session.get("/stream") } }
+            gate.complete(Unit)
+            jobs.forEach { assertEquals(JsonPrimitive(true), it.await()["ok"]) }
+        }
+        assertEquals(2, bootstraps.get())
+    }
+
+    @Test
+    fun p3_4_renewEarlyRegrantsPastEndSessionWithinThrottle() = runBlocking {
+        var bootstraps = 0
+        var allowGrant = false
+        val session = session("early-past-end") { _, url, _, _ ->
+            assertTrue(url.contains("/bootstrap"))
+            when (++bootstraps) {
+                1 -> ZarzSession.TestReply(200, grant(end))
+                else -> if (!allowGrant) ZarzSession.TestReply(503, "{}") else ZarzSession.TestReply(200, grant(newEnd, "s2", "k2"))
+            }
+        }
+        session.verificationUrl()
+        nowMs = end.toEpochMilli()
+
+        // 1st foreground return hits past-end re-grant (503 -> transient, keeps session)
+        assertFalse(session.renewEarly())
+        assertEquals(2, bootstraps)
+        assertTrue(session.verified.value)
+        assertTrue(session.pastEnd.value)
+
+        // Within 1-hour throttle -> skipped (0 broker calls)
+        allowGrant = true
+        nowMs += 10 * 60_000L
+        assertFalse(session.renewEarly())
+        assertEquals(2, bootstraps)
+
+        // After 1 hour -> silently re-grants and clears pastEnd
+        nowMs += ZarzSession.EARLY_RENEW_INTERVAL_MS
+        assertTrue(session.renewEarly())
+        assertEquals(3, bootstraps)
+        assertTrue(session.verified.value)
+        assertFalse(session.pastEnd.value)
+        assertEquals(newEnd.toEpochMilli(), session.expiresAtMs.value)
+    }
 }
