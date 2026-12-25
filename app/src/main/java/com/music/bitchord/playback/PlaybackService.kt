@@ -2399,15 +2399,16 @@ class PlaybackService : MediaLibraryService() {
                             ?.takeIf { it.url == resolvedUrl }
                             ?: QualityUpgrade.forcedStream(dataSpec.uri)
                                 ?.takeIf { it.url == resolvedUrl }
-                        val previousResolved = SmartTrackBuffer.resolvedStreamOf(dataSpec.uri.toString())?.url
-                        SmartTrackBuffer.recordResolvedStream(
+                        // KO: also runs for every DASH/HLS segment, and with the
+                        // setting off; noteResolvedStream sorts those out.
+                        val newlyResolved = SmartTrackBuffer.noteResolvedStream(
                             playbackUri = dataSpec.uri.toString(),
                             url = resolvedUrl,
                             headers = resolved.httpRequestHeaders,
                             format = described?.format,
                             durationSec = described?.durationSec,
                         )
-                        if (previousResolved != resolvedUrl) {
+                        if (newlyResolved) {
                             TrackLog.d(
                                 "BitChord",
                                 "smart buffer source: ${SmartBufferProtocol.describeUrl(dataSpec.uri.toString())} -> " +
@@ -9622,7 +9623,12 @@ class PlaybackService : MediaLibraryService() {
             // turning it off cancels one being filled, and leaves a copy the
             // player has already moved onto alone until the track ends.
             AppSettings.smartTrackBuffering.collect { on ->
-                if (on) maybeStartSmartBuffer() else stopSmartBuffer()
+                if (on) {
+                    SmartTrackBuffer.adoptStreamsResolvedWhileOff()
+                    maybeStartSmartBuffer()
+                } else {
+                    stopSmartBuffer()
+                }
             }
         }
         scope.launch {

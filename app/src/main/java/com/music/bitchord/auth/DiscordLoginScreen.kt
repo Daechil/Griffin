@@ -13,6 +13,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Button
 import androidx.compose.material3.Surface
@@ -561,7 +562,9 @@ fun DiscordLoginScreen(
     )
         failure?.let { check ->
             Surface(Modifier.fillMaxWidth(), tonalElevation = 6.dp) {
-                Column(Modifier.padding(16.dp)) {
+                // KO: edge to edge, so the message and its button have to clear the
+                // navigation bar themselves; the surface still runs behind it.
+                Column(Modifier.navigationBarsPadding().padding(16.dp)) {
                     Text(
                         stringResource(
                             if (check == DiscordTokenCheck.REFUSED) {

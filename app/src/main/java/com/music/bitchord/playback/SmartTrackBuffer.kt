@@ -228,6 +228,8 @@ object SmartTrackBuffer {
     private const val HEAD_BYTES = 64
     private const val TAG = "BitChord"
     private const val MAX_RESOLVED_STREAMS = 128
+    /** The playing track, the next one, and room for their analysis reads. */
+    private const val MAX_RESOLVED_WHILE_OFF = 8
     private const val RESOLVED_POLL_MS = 100L
     private const val RESOLVED_WAIT_MS = 15_000L
     private const val PROGRESS_LOG_BYTES = 1024L * 1024
@@ -278,6 +280,13 @@ object SmartTrackBuffer {
 
     /** Authoritative resolved stream per exact playback URI, from the resolver seam. */
     private val resolvedStreams = LinkedHashMap<String, Stream>(16, 0.75f, true)
+
+    /**
+     * KO: the last few tracks opened while the setting was off. Nothing reads
+     * these until it is turned on, when the song already playing needs its
+     * stream: see [adoptStreamsResolvedWhileOff].
+     */
+    private val resolvedWhileOff = LinkedHashMap<String, Stream>(16, 0.75f, true)
 
     private val runCounter = AtomicLong()
 
@@ -345,7 +354,7 @@ object SmartTrackBuffer {
             if (manifestsByMediaId.containsKey(mediaId)) return true
             if (activeSegmentRenditions.containsKey(mediaId)) return true
             val key = renditionKey
-            if (key != null && resolvedStreams[key]?.url?.let(::isManifestUrl) == true) return true
+            if (key != null && resolvedStreamLocked(key)?.url?.let(::isManifestUrl) == true) return true
             return resolvedStreams[mediaId]?.url?.let(::isManifestUrl) == true
         }
     }
@@ -473,6 +482,7 @@ object SmartTrackBuffer {
             recordsByUri.clear()
             uriByMediaId.clear()
             resolvedStreams.clear()
+            resolvedWhileOff.clear()
             manifestTracked.clear()
             resetSegmentScopeLocked()
             activeRun = runCounter.incrementAndGet()
@@ -496,6 +506,59 @@ object SmartTrackBuffer {
         // still serves playback, but it is no longer spending bandwidth and
         // must stop making read-ahead of the next track wait.
         return synchronized(lock) { recordsByUri.values.any { it.scope != null } }
+    }
+
+    /**
+     * KO: the resolver seam's way in, called for every open the player makes.
+     * Returns true when a stream was recorded that was not on record already,
+     * which is the only time it is worth a log line.
+     *
+     * A URI served unchanged is not recorded. That is every DASH/HLS segment,
+     * one every few seconds, and each used to push a track out of
+     * [resolvedStreams]; the rest are plain-URL tracks, which
+     * [resolvedStreamLocked] answers for without a record. While the setting
+     * is off nothing goes into [resolvedStreams] at all.
+     */
+    fun noteResolvedStream(
+        playbackUri: String,
+        url: String,
+        headers: Map<String, String>,
+        format: StreamFormat? = null,
+        durationSec: Int? = null,
+    ): Boolean {
+        if (playbackUri.isEmpty() || url.isEmpty() || playbackUri == url) return false
+        synchronized(lock) {
+            if (!isEnabled()) {
+                // Older than this open, so no longer what the player is on.
+                resolvedStreams.remove(playbackUri)
+                resolvedWhileOff[playbackUri] = Stream(url, headers, format, durationSec)
+                if (resolvedWhileOff.size > MAX_RESOLVED_WHILE_OFF) {
+                    resolvedWhileOff.remove(resolvedWhileOff.keys.first())
+                }
+                return false
+            }
+            val changed = resolvedStreams[playbackUri]?.url != url
+            recordResolvedStream(playbackUri, url, headers, format, durationSec)
+            return changed
+        }
+    }
+
+    /**
+     * KO: called as the setting is turned on. The song playing was opened while
+     * it was off and may not be opened again before it ends, so its stream comes
+     * from [resolvedWhileOff]. Anything recorded since is newer and is kept.
+     */
+    fun adoptStreamsResolvedWhileOff() {
+        synchronized(lock) {
+            resolvedWhileOff.forEach { (playbackUri, stream) ->
+                if (playbackUri !in resolvedStreams) {
+                    recordResolvedStream(
+                        playbackUri, stream.url, stream.headers, stream.format, stream.durationSec,
+                    )
+                }
+            }
+            resolvedWhileOff.clear()
+        }
     }
 
     /**
@@ -525,7 +588,16 @@ object SmartTrackBuffer {
 
     /** The stream the resolver served for [playbackUri], if it has been seen. */
     fun resolvedStreamOf(playbackUri: String): Stream? =
-        synchronized(lock) { resolvedStreams[playbackUri] }
+        synchronized(lock) { resolvedStreamLocked(playbackUri) }
+
+    /**
+     * KO: a plain http(s) URI with nothing on record was served as it is (see
+     * [noteResolvedStream]), so it is its own stream.
+     */
+    private fun resolvedStreamLocked(playbackUri: String): Stream? =
+        resolvedStreams[playbackUri]
+            ?: playbackUri.takeIf { it.startsWith("https://") || it.startsWith("http://") }
+                ?.let { Stream(url = it, format = SmartBufferProtocol.formatFromUrl(it)) }
 
     /**
      * The stream the player has really opened for [playbackUri], waiting up to
@@ -582,7 +654,7 @@ object SmartTrackBuffer {
         fullyCached && (streamUrl == null || !isManifestUrl(streamUrl))
 
     private fun authoritativeStreamUrlLocked(playbackUri: String, mediaId: String): String? =
-        resolvedStreams[playbackUri]?.url ?: StreamChoice.of(mediaId)?.url
+        resolvedStreamLocked(playbackUri)?.url ?: StreamChoice.of(mediaId)?.url
 
     /**
      * A whole, authoritative copy of the track [uri] is playing, if ready.
@@ -1114,7 +1186,7 @@ object SmartTrackBuffer {
 
         synchronized(lock) {
             val existingActive = activeSegmentRenditions[mediaId]
-            val resolvedManifestUrl = resolvedStreams[key]?.url?.takeIf(::isManifestUrl)
+            val resolvedManifestUrl = resolvedStreamLocked(key)?.url?.takeIf(::isManifestUrl)
             val existingState = manifestsByMediaId[mediaId]?.takeIf { it.renditionKey == key }
             val manifestUrl = existingState?.manifestUrl
                 ?: existingActive?.takeIf { it.renditionKey == key }?.manifestUrl
@@ -1140,7 +1212,7 @@ object SmartTrackBuffer {
 
             var manifestState = manifestsByMediaId[mediaId]?.takeIf { it.renditionKey == key }
             if (manifestState == null && manifestUrl != null && isDashManifest(manifestUrl)) {
-                val resolved = resolvedStreams[key]
+                val resolved = resolvedStreamLocked(key)
                 val manifestStream = if (resolved != null && resolved.url == manifestUrl) {
                     resolved
                 } else {
@@ -1934,6 +2006,7 @@ object SmartTrackBuffer {
             recordsByUri.clear()
             uriByMediaId.clear()
             resolvedStreams.clear()
+            resolvedWhileOff.clear()
             manifestTracked.clear()
             all.forEach { retireRecordLocked(it) }
             val keep = all.filter { it.pins > 0 }.flatMap { it.files }.toSet()

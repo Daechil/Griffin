@@ -1,5 +1,6 @@
 package com.music.bitchord.playback
 
+import com.music.bitchord.data.settings.AppSettings
 import com.music.bitchord.data.sources.SourceStream
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
@@ -49,6 +50,7 @@ class SmartTrackBufferTest {
 
     @After
     fun tearDown() {
+        AppSettings.smartTrackBuffering.value = false
         SmartTrackBuffer.release()
         runCatching { server.shutdown() }
         directory.deleteRecursively()
@@ -184,6 +186,92 @@ class SmartTrackBufferTest {
         }
         assertEquals(tidal, SmartTrackBuffer.awaitResolvedStream(playbackUri, timeoutMs = 5_000))
         assertNull(SmartTrackBuffer.awaitResolvedStream("bitchord://watch?v=never", timeoutMs = 50))
+    }
+
+    @Test
+    fun `segments opened as they are never push a track off the record`() {
+        AppSettings.smartTrackBuffering.value = true
+        val track = "bitchord://watch?v=video-13"
+        val manifest = "https://cdn.example/video-13/manifest.mpd"
+        assertTrue("a first open is recorded", note(track, manifest))
+
+        // More segments than the record holds, as a long DASH track opens.
+        repeat(300) { index ->
+            val segment = "https://cdn.example/video-13/$index.mp4?token=t"
+            assertFalse("a segment is neither recorded nor logged", note(segment, segment))
+        }
+
+        assertEquals(manifest, SmartTrackBuffer.resolvedStreamOf(track)?.url)
+        assertFalse("reopening the same stream is not news", note(track, manifest))
+    }
+
+    @Test
+    fun `a rendition swap is recorded over the stream it replaces`() {
+        AppSettings.smartTrackBuffering.value = true
+        val track = "bitchord://watch?v=video-14"
+        val headers = mapOf("User-Agent" to "test")
+        assertTrue(note(track, "https://cdn.example/opus"))
+        assertTrue(SmartTrackBuffer.noteResolvedStream(track, "https://cdn.example/flac", headers))
+
+        assertEquals(
+            SmartTrackBuffer.Stream("https://cdn.example/flac", headers),
+            SmartTrackBuffer.resolvedStreamOf(track),
+        )
+    }
+
+    @Test
+    fun `nothing is recorded or logged while the setting is off`() {
+        AppSettings.smartTrackBuffering.value = false
+        repeat(300) { index ->
+            val track = "bitchord://watch?v=off-$index"
+            assertFalse(note(track, "https://cdn.example/off-$index"))
+            assertNull(SmartTrackBuffer.resolvedStreamOf(track))
+        }
+    }
+
+    @Test
+    fun `turning the setting on mid-track finds the stream already playing`() {
+        val track = "bitchord://source?s=addon&t=15"
+        AppSettings.smartTrackBuffering.value = true
+        note(track, "https://cdn.example/last-week")
+
+        AppSettings.smartTrackBuffering.value = false
+        note(track, "https://cdn.example/playing")
+        // Its segments and the next track's read-ahead do not displace it.
+        repeat(300) { index -> "https://cdn.example/$index.mp4".let { note(it, it) } }
+        note("bitchord://watch?v=next", "https://cdn.example/next")
+
+        AppSettings.smartTrackBuffering.value = true
+        SmartTrackBuffer.adoptStreamsResolvedWhileOff()
+
+        assertEquals("https://cdn.example/playing", SmartTrackBuffer.resolvedStreamOf(track)?.url)
+    }
+
+    @Test
+    fun `a stream recorded since the setting came on is not replaced by an older one`() {
+        val track = "bitchord://source?s=addon&t=16"
+        AppSettings.smartTrackBuffering.value = false
+        note(track, "https://cdn.example/before")
+        AppSettings.smartTrackBuffering.value = true
+        note(track, "https://cdn.example/after")
+
+        SmartTrackBuffer.adoptStreamsResolvedWhileOff()
+
+        assertEquals("https://cdn.example/after", SmartTrackBuffer.resolvedStreamOf(track)?.url)
+    }
+
+    @Test
+    fun `a plain URL track is still served from its copy`() = runBlocking {
+        // Its URI resolves to itself, so it leaves no record of its own.
+        AppSettings.smartTrackBuffering.value = true
+        server.dispatcher = wholeBody()
+        val url = server.url("/dav/song.flac").toString()
+        assertFalse(note(url, url))
+
+        val file = SmartTrackBuffer.download("plain-url", url, SmartTrackBuffer.Stream(url))
+
+        assertNotNull(file)
+        assertEquals(file, SmartTrackBuffer.copyForPlayback(url)?.file)
     }
 
     @Test
@@ -524,6 +612,10 @@ class SmartTrackBufferTest {
         assertTrue(SmartTrackBuffer.tokenFor("video-1") != SmartTrackBuffer.tokenFor("video-2"))
         assertEquals(16, SmartTrackBuffer.tokenFor("video-1").length)
     }
+
+    /** An open of [uri] that the player's resolver answered with [url]. */
+    private fun note(uri: String, url: String): Boolean =
+        SmartTrackBuffer.noteResolvedStream(uri, url, emptyMap())
 
     /** Pins [mediaId] to [url], as the player's resolver would. */
     private fun pinned(mediaId: String, url: String) {
