@@ -118,6 +118,48 @@ internal class PcSpeaker(
         changed()
     }
 
+    /**
+     * The desktop is already playing music of its own: this phone becomes its
+     * remote without sending anything, its queue and track taking the place of
+     * the phone's, as though the phone had handed them over. Refused while the
+     * phone is playing itself, since that music is the one being listened to.
+     */
+    fun attach(peer: String, state: State, queue: Queue?) {
+        if (active) return
+        val track = state.track ?: return
+        if (!state.active || !isPortable(track.id)) return
+        val player = localPlayer() ?: return
+        val sounding = player.playWhenReady &&
+            player.playbackState != Player.STATE_IDLE &&
+            player.playbackState != Player.STATE_ENDED
+        if (sounding) return
+        val (tracks, index) = queue
+            ?.takeIf { it.tracks.getOrNull(it.index)?.id == track.id }
+            ?.let { it.tracks to it.index }
+            ?: (listOf(track) to 0)
+        // Set while still inactive, so this queue swap isn't taken for the
+        // listener picking something to send to the desktop.
+        player.pause()
+        player.stop()
+        player.repeatMode = Repeat.toPlayer(state.repeat)
+        player.setMediaItems(tracks.map { it.toSong().toMediaItem() }, index, state.positionMs.coerceAtLeast(0L))
+        peerId = peer
+        active = true
+        loading = false
+        status = state
+        statusAt = SystemClock.elapsedRealtime()
+        requestedAt = 0L
+        wantsPlay = state.playing
+        peerQueue = queue
+        fromPeer.clear()
+        tracks.mapNotNullTo(fromPeer) { it.id.takeUnless(::isPortable) }
+        followedTo = -1
+        sentIds = tracks.map { it.id } + "@$index"
+        sink?.onRemoteRouteChanged()
+        sink?.onRemotePlaybackChanged()
+        changed()
+    }
+
     /** Hands the music back to the phone at the desktop's place; [resumeHere] plays on here. */
     fun stop(resumeHere: Boolean) {
         if (!active) return
@@ -125,7 +167,12 @@ internal class PcSpeaker(
         val s = status
         val wasPlaying = wantsPlay
         val position = positionMs
-        if (peer != null) send(peer, Release(stop = true))
+        if (peer != null) {
+            // Paused first: the desktop stops on a Release only for music this
+            // phone sent it, not for its own that this phone took up.
+            send(peer, Control("pause"))
+            send(peer, Release(stop = true))
+        }
         active = false
         peerId = null
         status = null
@@ -159,6 +206,9 @@ internal class PcSpeaker(
 
     override fun play() {
         if (!active) return
+        // A load in flight already says to play: a second "play" reaching the
+        // desktop mid-load toggles its pending start off again.
+        if (loading && wantsPlay) return
         wantsPlay = true
         control(Control("play"))
     }
@@ -215,7 +265,11 @@ internal class PcSpeaker(
             if ((0 until player.mediaItemCount).any { isPortable(player.getMediaItemAt(it).mediaId) }) player.seekToNextMediaItem()
             return
         }
-        if (item.mediaId in sentWindow() && !loading) {
+        // A new queue (a song tapped in a list) is loaded whole: the desktop's
+        // queue is still the old one, so a jump to a track it doesn't hold
+        // would leave it playing what it was.
+        val newQueue = reason == Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED
+        if (item.mediaId in sentWindow() && !loading && !newQueue) {
             val at = placeOnDesktop(player, item.mediaId)
             requestedPositionMs = 0L
             requestedAt = SystemClock.elapsedRealtime()
@@ -233,6 +287,12 @@ internal class PcSpeaker(
             status = status?.copy(shuffle = shuffle)
             control(Control("shuffle", shuffle = shuffle))
         }
+        // The playing track itself changed with the queue (a song tapped in a
+        // list): the transition that follows loads it, queue and all. Sent
+        // now, the desktop would drop this queue as not matching what it plays.
+        val current = localPlayer()?.currentMediaItem?.mediaId
+        val desktops = sentWindow().getOrNull(sentIndex())
+        if (current != null && desktops != null && current != desktops) return
         sendQueue()
     }
 

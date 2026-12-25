@@ -386,6 +386,7 @@ import com.music.bitchord.data.settings.LocalMusicSort
 import com.music.bitchord.ui.screens.HomeScreen
 import com.music.bitchord.ui.screens.MixesScreen
 import com.music.bitchord.ui.screens.LibraryGridPage
+import com.music.bitchord.ui.screens.usesSpotifyStylePage
 import com.music.bitchord.ui.screens.LibraryScreen
 import com.music.bitchord.ui.screens.MoodGenrePlaylistsScreen
 import com.music.bitchord.ui.screens.SearchScreen
@@ -1565,6 +1566,12 @@ private fun BitChordApp(
         source: QueueSource,
         boundedContext: Boolean = false,
         continuationToken: String? = null,
+        /**
+         * Every song in the player, however many: the whole list is there to
+         * scroll to and pick from in the queue. Only for a short, complete list
+         * — see the long-list rule below.
+         */
+        fullQueue: Boolean = false,
     ) {
         // A Spotify page lists songs it has not found on YouTube Music yet (or
         // never will); those can't be queued, so play the rest in their order.
@@ -1608,7 +1615,8 @@ private fun BitChordApp(
                 // Any list too long to fit the window goes this way too, whatever
                 // page it came from: a whole library in the player is a whole
                 // library re-sent to every media controller on each queue edit.
-                val bounded = boundedContext || songs.size > BoundedQueuePlanner.MAX_PHYSICAL_CONTEXT
+                val bounded = boundedContext ||
+                    (!fullQueue && songs.size > BoundedQueuePlanner.MAX_PHYSICAL_CONTEXT)
                 if (bounded && !LanConnect.phoneIsRemote()) {
                     c.playBoundedContext(songs, index, source, continuationToken)
                 } else {
@@ -3143,6 +3151,7 @@ private fun BitChordApp(
                                             null
                                         },
                                         contentPadding = listPadding,
+                                        onSortChange = AppSettings::setLibrarySort,
                                     )
                                 }
                             } else if (pageRoute == AppRoute.Moods) {
@@ -4214,7 +4223,9 @@ private fun BitChordApp(
                                 // folder offers (see `LocalSearchField`), adapted to
                                 // the one thing a playlist or album card carries: a
                                 // title.
-                                if (route is AppRoute.LibraryShowAll) {
+                                // The Playlists and Albums pages carry their own sort
+                                // control under the search field.
+                                if (route is AppRoute.LibraryShowAll && !usesSpotifyStylePage(route.shelf)) {
                                     Box {
                                         IconButton(onClick = { dialogs.librarySortMenuOpen = true }) {
                                             Icon(

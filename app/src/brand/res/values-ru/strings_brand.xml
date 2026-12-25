@@ -8,6 +8,8 @@
     <string name="update_failed_body">Не удалось загрузить Griffin %1$s.</string>
     <string name="widget_open_bitchord">Открыть Griffin</string>
     <string name="app_language_description">Выберите язык, используемый в Griffin.</string>
+    <string name="lock_screen_open_app">Открыть Griffin</string>
+    <string name="lock_screen_quick_actions">Кнопки фонарика и Griffin</string>
     <string name="high_performance_battery_warning">Сначала установите для использования батареи Griffin значение «Без ограничений». Более высокая частота обновления расходует больше заряда батареи, ресурсов процессора и графического процессора и может нагревать устройство.</string>
     <string name="enable_high_performance_confirmation">Включайте только если для использования батареи Griffin установлено значение «Без ограничений». Android всё равно может ограничивать частоту обновления, если устройство нагревается или заряд низкий.</string>
     <string name="discord_sign_in_footer">Вход открывает страницу входа Discord. В Griffin ничего не вводится.</string>
@@ -39,4 +41,5 @@
     <string name="connect_subtitle">Воспроизведение в Griffin на компьютере по Wi-Fi, через точку доступа или USB</string>
     <string name="connect_visible_subtitle">Позволяет Griffin на ПК в этой сети найти этот телефон. Управлять им могут только сопряжённые ПК.</string>
     <string name="connect_how_to_pair">На ПК откройте Griffin → Devices → Pair a phone, затем примите код здесь.</string>
+    <string name="connect_download_pc">Скачать Griffin для ПК</string>
 </resources>

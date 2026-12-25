@@ -849,7 +849,8 @@ internal fun AppDialogsHost(
                 }
                 DiscordLoginScreen(
                     rejectedToken = rejectedToken,
-                    onTokenCaptured = { token ->
+                    onTokenVerified = { token, account ->
+                        AppSettings.setDiscordAccount(account.username, account.name, account.avatar)
                         AppSettings.setDiscordToken(token)
                         dialogs.showDiscordLogin = false
                     },

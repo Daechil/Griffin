@@ -8,6 +8,8 @@
     <string name="update_failed_body">無法下載 Griffin %1$s。</string>
     <string name="widget_open_bitchord">開啟 Griffin</string>
     <string name="app_language_description">選擇 Griffin 使用的語言。</string>
+    <string name="lock_screen_open_app">開啟 Griffin</string>
+    <string name="lock_screen_quick_actions">手電筒和 Griffin 按鈕</string>
     <string name="high_performance_battery_warning">請先將 Griffin 的電量使用設定為“不受限制”。更高的重新整理率會消耗更多電量、CPU 和 GPU 資源，並可能使裝置發熱。</string>
     <string name="enable_high_performance_confirmation">僅當 Griffin 的電量使用設定為“不受限制”時才啟用。裝置發熱或電量不足時，Android 仍可能限制重新整理率。</string>
     <string name="discord_sign_in_footer">登入會開啟 Discord 的登入頁面，你不會在 Griffin 中輸入任何內容。</string>
@@ -39,4 +41,5 @@
     <string name="connect_subtitle">透過 Wi-Fi、熱點或 USB 在桌面版 Griffin 上播放</string>
     <string name="connect_visible_subtitle">允許此網路中電腦上的 Griffin 找到這支手機。只有已配對的電腦可以控制它。</string>
     <string name="connect_how_to_pair">在電腦上開啟 Griffin → Devices → Pair a phone，然後在此接受代碼。</string>
+    <string name="connect_download_pc">下載電腦版 Griffin</string>
 </resources>

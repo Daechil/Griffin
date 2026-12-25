@@ -12,6 +12,8 @@
     <string name="app_language_description">Choose the language used by Griffin.</string>
     <string name="equalizer_footer">Shapes the sound inside Griffin, before it reaches the system.</string>
     <string name="system_equalizer_footer">Runs after Griffin\'s, on the whole audio session. Using both applies both.</string>
+    <string name="lock_screen_open_app">Open Griffin</string>
+    <string name="lock_screen_quick_actions">Flashlight and Griffin buttons</string>
     <string name="high_performance_battery_warning">First set Griffin\'s battery usage to Unrestricted. Higher refresh rates use more battery, CPU and GPU, and may warm your device.</string>
     <string name="enable_high_performance_confirmation">Enable only if Griffin\'s battery use is set to Unrestricted. Android can still limit the refresh rate when the device is hot or low on power.</string>
     <string name="add_addon_detail">Point Griffin at an addon server you host or were given a link to</string>
@@ -39,4 +41,5 @@
     <string name="connect_subtitle">Play on Griffin for desktop over Wi-Fi, hotspot or USB</string>
     <string name="connect_visible_subtitle">Lets Griffin on a PC on this network find this phone. Only PCs you pair can control it.</string>
     <string name="connect_how_to_pair">On your PC, open Griffin → Devices → Pair a phone, then accept the code here.</string>
+    <string name="connect_download_pc">Download Griffin for PC</string>
 </resources>

@@ -8,6 +8,8 @@
     <string name="update_failed_body">Griffin %1$s をダウンロードできませんでした。</string>
     <string name="widget_open_bitchord">Griffinを開く</string>
     <string name="app_language_description">Griffinで使用する言語を選択してください。</string>
+    <string name="lock_screen_open_app">Griffinを開く</string>
+    <string name="lock_screen_quick_actions">ライトとGriffinのボタン</string>
     <string name="high_performance_battery_warning">まずGriffinのバッテリー使用を「制限なし」に設定してください。リフレッシュレートを上げるとバッテリー、CPU、GPUの消費が増え、デバイスが熱くなることがあります。</string>
     <string name="enable_high_performance_confirmation">Griffinのバッテリー使用が「制限なし」に設定されている場合のみ有効にしてください。デバイスが熱くなったり電力が少なくなったりすると、Androidがリフレッシュレートを制限することがあります。</string>
     <string name="discord_sign_in_footer">ログインするとDiscordのログインページが開きます。Griffinに何かが入力されることはありません。</string>
@@ -39,4 +41,5 @@
     <string name="connect_subtitle">Wi-Fi、テザリング、USB経由でデスクトップ版Griffinで再生</string>
     <string name="connect_visible_subtitle">このネットワーク上のPCのGriffinがこのスマートフォンを見つけられるようにします。操作できるのはペア設定したPCだけです。</string>
     <string name="connect_how_to_pair">PCでGriffinを開き、Devices → Pair a phone を選んでから、ここでコードを承認してください。</string>
+    <string name="connect_download_pc">PC版Griffinをダウンロード</string>
 </resources>

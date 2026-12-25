@@ -8,6 +8,8 @@
     <string name="update_failed_body">Griffin %1$s डाउनलोड नहीं हो सका।</string>
     <string name="widget_open_bitchord">Griffin खोलें</string>
     <string name="app_language_description">Griffin द्वारा उपयोग की जाने वाली भाषा चुनें।</string>
+    <string name="lock_screen_open_app">Griffin खोलें</string>
+    <string name="lock_screen_quick_actions">फ़्लैशलाइट और Griffin बटन</string>
     <string name="high_performance_battery_warning">पहले Griffin की बैटरी उपयोग सेटिंग को “अप्रतिबंधित” पर सेट करें। ज़्यादा रिफ़्रेश रेट ज़्यादा बैटरी, CPU और GPU इस्तेमाल करते हैं, और इससे आपका डिवाइस गर्म हो सकता है।</string>
     <string name="enable_high_performance_confirmation">इसे तभी चालू करें जब Griffin की बैटरी उपयोग सेटिंग “अप्रतिबंधित” पर हो। डिवाइस गर्म होने या पावर कम होने पर Android फिर भी रिफ़्रेश रेट सीमित कर सकता है।</string>
     <string name="discord_sign_in_footer">साइन इन करने पर Discord का लॉगिन पेज खुलता है। Griffin में कुछ भी टाइप नहीं किया जाता।</string>
@@ -38,4 +40,5 @@
     <string name="connect_subtitle">Wi-Fi, हॉटस्पॉट या USB से डेस्कटॉप के Griffin पर चलाएँ</string>
     <string name="connect_visible_subtitle">इससे इस नेटवर्क के किसी PC पर मौजूद Griffin इस फ़ोन को ढूँढ सकता है। सिर्फ़ पेयर किए गए PC ही इसे कंट्रोल कर सकते हैं।</string>
     <string name="connect_how_to_pair">अपने PC पर Griffin → Devices → Pair a phone खोलें, फिर यहाँ कोड स्वीकार करें।</string>
+    <string name="connect_download_pc">PC के लिए Griffin डाउनलोड करें</string>
 </resources>

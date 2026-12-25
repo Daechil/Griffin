@@ -1081,4 +1081,8 @@ Adding: %4$s
     <string name="song_background_cost_gemini_paid">Google Search Grounding (list price: ~$0.014/query on 3.5 · ~$0.035/prompt on 2.5)</string>
     <string name="song_background_gemini_free35_unavailable">New Google Search song background lookups are skipped on the Gemini 3.5 Flash-Lite free tier. Saved backgrounds and regular translation, pronunciation, and explanations still work.</string>
     <string name="discord_session_expired">Sign-in expired. Tap to sign in again.</string>
+    <string name="lock_screen_player_replaces_lyrics">Turning this on turns off Lock screen lyrics.</string>
+    <string name="lock_screen_lyrics_replaces_player">Turning this on turns off the Lock screen player.</string>
+    <string name="discord_sign_in_refused">Discord refused this sign-in, so it wasn\'t saved. Sign in again above.</string>
+    <string name="discord_sign_in_check_failed">Couldn\'t reach Discord to check this sign-in, so it wasn\'t saved. Check your connection and try again.</string>
 </resources>

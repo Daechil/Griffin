@@ -42,13 +42,27 @@ object LosslessManifests {
     /** Whether [uri] is a manifest this app saved, and nothing else. */
     fun isOurs(uri: Uri): Boolean {
         if (uri.scheme != "file") return false
-        val root = dir?.canonicalFile ?: return false
-        val file = uri.path?.let { File(it).canonicalFile } ?: return false
-        return file.parentFile == root
+        return uri.path?.let { isInDir(File(it)) } == true
     }
 
-    /** As [isOurs], for a URL kept as text. */
-    fun isOurs(url: String): Boolean = url.startsWith("file:") && isOurs(Uri.parse(url))
+    /**
+     * As [isOurs], for a URL kept as text. Read the way the readers of such a
+     * URL open it (`File(URI(url))`), so what is checked is what is opened; a
+     * URL that doesn't name a plain local file is not ours.
+     */
+    fun isOurs(url: String): Boolean = url.startsWith("file:") &&
+        runCatching { isInDir(File(java.net.URI(url))) }.getOrDefault(false)
+
+    private fun isInDir(file: File): Boolean {
+        val root = dir?.canonicalFile ?: return false
+        return file.canonicalFile.parentFile == root
+    }
+
+    /** The manifest saved at [url], or an [java.io.IOException] for any file [isOurs] doesn't vouch for. */
+    fun read(url: String): String {
+        if (!isOurs(url)) throw java.io.IOException("Not a saved lossless manifest")
+        return File(java.net.URI(url)).readText()
+    }
 
     /**
      * Plays a saved manifest from its file and everything else through

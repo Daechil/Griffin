@@ -161,7 +161,8 @@ internal fun LyricsToggles(
 /**
  * Karaoke's mic. Tapping it turns Karaoke on and off; while it is on, a column of four
  * discs (vocals, drums, bass, instruments) stands over it on the right, each with its own
- * slider to its left, and tapping a disc mutes that part or brings it back. Offered for
+ * slider to its left, and tapping a disc mutes that part or brings it back. On a phone
+ * that finds the vocals alone the column is just the vocals' disc. Offered for
  * every song, timed lyrics or not: the split comes from the audio. What stops it cutting
  * (this output, a song it couldn't read, a phone too slow for it) is said over the column. [onTouch] hears every tap and slide, so the controls around it
  * don't time out while it is being set.
@@ -293,7 +294,7 @@ internal fun KaraokeControl(
     }
 }
 
-/** The four discs with their sliders, and any note, right-aligned over the mic. */
+/** The four discs with their sliders (or the vocals' alone), and any note, right-aligned over the mic. */
 @Composable
 private fun StemColumn(
     stems: Boolean,
@@ -313,6 +314,7 @@ private fun StemColumn(
     } else {
         Modifier
     }
+    val vocalsOnly by settings.karaokeVocalsOnly.collectAsStateWithLifecycle()
     Column(
         modifier = heightLimitModifier,
         horizontalAlignment = Alignment.End,
@@ -350,7 +352,7 @@ private fun StemColumn(
                     modifier = Modifier.size(20.dp),
                 )
             }
-            for (stem in KaraokeStem.entries) {
+            for (stem in if (vocalsOnly) listOf(KaraokeStem.Vocals) else KaraokeStem.entries) {
                 StemRow(stem, saved[stem]) {
                     onTouch()
                     settings.setKaraokeLevel(stem, it)

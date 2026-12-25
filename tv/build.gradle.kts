@@ -90,8 +90,8 @@ android {
         // Haze falls back to a translucent scrim below that.
         minSdk = 26
         targetSdk = 36
-        versionCode = 47
-        versionName = "1.11.1"
+        versionCode = 48
+        versionName = "1.12"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -112,7 +112,7 @@ android {
         // AppUpdateChecker.apkAssetUrl.
         buildConfigField("String", "UPDATE_APK_PREFIX", "\"BitChordTV-\"")
         // Read by the phone's AppUpdateChecker, which this module compiles too.
-        buildConfigField("String", "UPDATE_REPO", "\"kushagrasinghx/BitChord\"")
+        buildConfigField("String", "UPDATE_REPO", "\"TeamBitChord/BitChord\"")
     }
 
     splits {

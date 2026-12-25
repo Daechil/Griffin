@@ -107,10 +107,15 @@ internal class SharedCalls<T>(
                 }
             }
         }
-        return entry.work.await().also { result ->
-            // By identity, so a retry that has already replaced this entry is
-            // not thrown away along with the failure it replaced.
-            if (result.isFailure) entries.remove(key, entry)
+        return try {
+            entry.work.await().also { result ->
+                // By identity, so a retry that has already replaced this entry is
+                // not thrown away along with the failure it replaced.
+                if (result.isFailure) entries.remove(key, entry)
+            }
+        } catch (error: Throwable) {
+            if (entry.work.isCompleted) entries.remove(key, entry)
+            throw error
         }
     }
 

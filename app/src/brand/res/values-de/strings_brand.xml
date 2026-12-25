@@ -8,6 +8,8 @@
     <string name="update_failed_body">Griffin %1$s konnte nicht heruntergeladen werden.</string>
     <string name="widget_open_bitchord">Griffin öffnen</string>
     <string name="app_language_description">Wähle die von Griffin verwendete Sprache.</string>
+    <string name="lock_screen_open_app">Griffin öffnen</string>
+    <string name="lock_screen_quick_actions">Taschenlampen- und Griffin-Tasten</string>
     <string name="high_performance_battery_warning">Stelle zuerst den Akkuverbrauch von Griffin auf Uneingeschränkt. Höhere Bildwiederholraten verbrauchen mehr Akku, CPU und GPU und können dein Gerät erwärmen.</string>
     <string name="enable_high_performance_confirmation">Aktiviere dies nur, wenn der Akkuverbrauch von Griffin auf Uneingeschränkt gesetzt ist. Android kann die Bildwiederholrate weiterhin einschränken, wenn das Gerät heiß ist oder der Akku schwach ist.</string>
     <string name="discord_sign_in_footer">Die Anmeldung öffnet Discords Login-Seite. Es wird nichts in Griffin eingegeben.</string>
@@ -38,4 +40,5 @@
     <string name="connect_subtitle">Über WLAN, Hotspot oder USB auf Griffin für den Desktop abspielen</string>
     <string name="connect_visible_subtitle">Griffin auf einem PC in diesem Netzwerk kann dieses Telefon finden. Nur gekoppelte PCs können es steuern.</string>
     <string name="connect_how_to_pair">Öffne auf deinem PC Griffin → Devices → Pair a phone und bestätige dann hier den Code.</string>
+    <string name="connect_download_pc">Griffin für PC herunterladen</string>
 </resources>

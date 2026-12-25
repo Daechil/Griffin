@@ -58,7 +58,6 @@ import com.music.bitchord.auth.clearDiscordWebSession
 import com.music.bitchord.auth.clearDiscordWebSessionAndAwait
 import com.music.bitchord.data.NerdStats
 import com.music.bitchord.data.discord.DiscordRPC
-import com.music.bitchord.data.discord.SuperProperties
 import com.music.bitchord.data.discord.discordAudioQualityLine
 import com.music.bitchord.data.model.CARD_ART_PX
 import com.music.bitchord.data.model.Song
@@ -68,7 +67,7 @@ import com.music.bitchord.ui.components.ChoiceAlert
 import com.music.bitchord.ui.components.DiscordTokenAlert
 import com.music.bitchord.ui.components.TextValueAlert
 import com.music.bitchord.ui.components.thumbnailBorder
-import com.my.kizzy.rpc.KizzyRPC
+import com.my.kizzy.rpc.DiscordAuthenticationRefused
 import dev.chrisbanes.haze.HazeState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -199,11 +198,7 @@ fun DiscordScreen(
             return@LaunchedEffect
         }
         withContext(Dispatchers.IO) {
-            KizzyRPC.getUserInfo(
-                token,
-                SuperProperties.userAgent,
-                SuperProperties.superPropertiesBase64,
-            ).onSuccess {
+            DiscordRPC.getUserInfo(token).onSuccess {
                 AppSettings.setDiscordAuthRejected(false)
                 AppSettings.setDiscordAccount(it.username, it.name, it.avatar)
             }
@@ -775,6 +770,7 @@ fun DiscordDialogHost(
     onDismiss: () -> Unit,
 ) {
     val rejectedToken = stringResource(R.string.discord_token_rejected)
+    val checkFailed = stringResource(R.string.discord_sign_in_check_failed)
     when (which) {
         DiscordDialog.TOKEN -> {
             val scope = rememberCoroutineScope()
@@ -796,18 +792,14 @@ fun DiscordDialogHost(
                     scope.launch {
                         val trimmed = input.trim()
                         val info = withContext(Dispatchers.IO) {
-                            KizzyRPC.getUserInfo(
-                                trimmed,
-                                SuperProperties.userAgent,
-                                SuperProperties.superPropertiesBase64,
-                            )
+                            DiscordRPC.getUserInfo(trimmed)
                         }
                         info.onSuccess {
                             AppSettings.setDiscordAccount(it.username, it.name, it.avatar)
                             AppSettings.setDiscordToken(trimmed)
                             onDismiss()
                         }.onFailure {
-                            error = rejectedToken
+                            error = if (it is DiscordAuthenticationRefused) rejectedToken else checkFailed
                             checking = false
                         }
                     }

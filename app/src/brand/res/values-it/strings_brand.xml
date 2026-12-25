@@ -9,6 +9,8 @@
     <string name="update_failed_body">Impossibile scaricare Griffin %1$s.</string>
     <string name="widget_open_bitchord">Apri Griffin</string>
     <string name="app_language_description">Scegli la lingua usata da Griffin.</string>
+    <string name="lock_screen_open_app">Apri Griffin</string>
+    <string name="lock_screen_quick_actions">Pulsanti torcia e Griffin</string>
     <string name="high_performance_battery_warning">Imposta prima l\'uso della batteria di Griffin su Illimitato. Frequenze di aggiornamento più alte usano più batteria, CPU e GPU e possono scaldare il dispositivo.</string>
     <string name="enable_high_performance_confirmation">Attivala solo se l\'uso della batteria di Griffin è impostato su Illimitato. Android può comunque limitare la frequenza di aggiornamento quando il dispositivo è caldo o ha poca batteria.</string>
     <string name="discord_sign_in_footer">L\'accesso apre la pagina di login di Discord. Nulla viene digitato in Griffin.</string>
@@ -39,4 +41,5 @@
     <string name="connect_subtitle">Riproduci su Griffin per desktop tramite Wi-Fi, hotspot o USB</string>
     <string name="connect_visible_subtitle">Consente a Griffin su un PC di questa rete di trovare questo telefono. Solo i PC associati possono controllarlo.</string>
     <string name="connect_how_to_pair">Sul PC apri Griffin → Devices → Pair a phone, poi accetta il codice qui.</string>
+    <string name="connect_download_pc">Scarica Griffin per PC</string>
 </resources>

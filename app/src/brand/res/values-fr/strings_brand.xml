@@ -8,6 +8,8 @@
     <string name="update_failed_body">Impossible de télécharger Griffin %1$s.</string>
     <string name="widget_open_bitchord">Ouvrir Griffin</string>
     <string name="app_language_description">Choisissez la langue utilisée par Griffin.</string>
+    <string name="lock_screen_open_app">Ouvrir Griffin</string>
+    <string name="lock_screen_quick_actions">Boutons lampe torche et Griffin</string>
     <string name="high_performance_battery_warning">Réglez d\'abord l\'utilisation de la batterie de Griffin sur Illimitée. Des taux de rafraîchissement plus élevés consomment plus de batterie, de CPU et de GPU, et peuvent faire chauffer votre appareil.</string>
     <string name="enable_high_performance_confirmation">Activez-le seulement si l\'utilisation de la batterie de Griffin est réglée sur Illimitée. Android peut tout de même limiter le taux de rafraîchissement lorsque l\'appareil est chaud ou en manque d\'énergie.</string>
     <string name="discord_sign_in_footer">La connexion ouvre la page de connexion de Discord. Rien n\'est saisi dans Griffin.</string>
@@ -39,4 +41,5 @@
     <string name="connect_subtitle">Écoutez sur Griffin pour ordinateur via Wi-Fi, point d’accès ou USB</string>
     <string name="connect_visible_subtitle">Permet à Griffin sur un PC de ce réseau de trouver ce téléphone. Seuls les PC associés peuvent le contrôler.</string>
     <string name="connect_how_to_pair">Sur votre PC, ouvrez Griffin → Devices → Pair a phone, puis acceptez le code ici.</string>
+    <string name="connect_download_pc">Télécharger Griffin pour PC</string>
 </resources>

@@ -133,6 +133,25 @@ class AuditionPaceTest {
     }
 
     @Test
+    fun `the bytes a fully buffered track must show shrink with what is left of it`() {
+        fun verdict(remainingMs: Long, bytes: Long) = evaluateAuditionBuffer(
+            bufferedMs = 60_000L,
+            bufferedPercentage = 100,
+            currentPositionMs = 60_000L - remainingMs,
+            bytesLoaded = bytes,
+            nowMs = 500L,
+            pace = AuditionPace(),
+            remainingMs = remainingMs,
+        )
+        // 32 kbps over 30 s is 120 kB: under it is still a claim, not a download.
+        assertEquals(AuditionBufferDecision.Waiting("transferred_bytes"), verdict(30_000L, 119_999L))
+        assertEquals(AuditionBufferDecision.Ready(60_000L), verdict(30_000L, 120_000L))
+        // Never below 16 KB, never above the full floor.
+        assertEquals(AuditionBufferDecision.Waiting("transferred_bytes"), verdict(1_000L, 16L * 1024 - 1))
+        assertEquals(AuditionBufferDecision.Ready(60_000L), verdict(600_000L, 1L * 1024 * 1024))
+    }
+
+    @Test
     fun `P2-2 slow audition does not blacklist source for future plays while genuine rejections do`() {
         val target = TrackMatcher.Target(title = "Slow Train", artist = "Test Artist", durationSec = 210)
         val sourceId = "tidal-builtin"

@@ -8,6 +8,8 @@
     <string name="update_failed_body">Gagal mengunduh Griffin %1$s.</string>
     <string name="widget_open_bitchord">Buka Griffin</string>
     <string name="app_language_description">Pilih bahasa yang digunakan Griffin.</string>
+    <string name="lock_screen_open_app">Buka Griffin</string>
+    <string name="lock_screen_quick_actions">Tombol senter dan Griffin</string>
     <string name="high_performance_battery_warning">Atur dulu penggunaan baterai Griffin ke Tidak Dibatasi. Refresh rate yang lebih tinggi menggunakan lebih banyak baterai, CPU, dan GPU, serta dapat membuat perangkat Anda menjadi hangat.</string>
     <string name="enable_high_performance_confirmation">Aktifkan hanya jika penggunaan baterai Griffin diatur ke Tidak Dibatasi. Android tetap dapat membatasi refresh rate saat perangkat panas atau baterai lemah.</string>
     <string name="discord_sign_in_footer">Masuk akan membuka halaman login Discord. Tidak ada yang diketik ke Griffin.</string>
@@ -38,4 +40,5 @@
     <string name="connect_subtitle">Putar di Griffin desktop lewat Wi-Fi, hotspot, atau USB</string>
     <string name="connect_visible_subtitle">Memungkinkan Griffin di PC pada jaringan ini menemukan ponsel ini. Hanya PC yang Anda sambungkan yang dapat mengontrolnya.</string>
     <string name="connect_how_to_pair">Di PC, buka Griffin → Devices → Pair a phone, lalu terima kodenya di sini.</string>
+    <string name="connect_download_pc">Unduh Griffin untuk PC</string>
 </resources>

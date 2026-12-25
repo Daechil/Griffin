@@ -12,6 +12,8 @@
     <string name="app_language_description">Griffin에서 사용할 언어를 선택하세요.</string>
     <string name="equalizer_footer">음원이 시스템에 도달하기 전에 Griffin에서 다듬어요.</string>
     <string name="system_equalizer_footer">Griffin 설정 이후, 전체 오디오 세션에 적용돼요. 두 설정 모두 쓰면 동시에 적용돼요.</string>
+    <string name="lock_screen_open_app">Griffin 열기</string>
+    <string name="lock_screen_quick_actions">손전등과 Griffin 버튼</string>
     <string name="high_performance_battery_warning">먼저 Griffin의 배터리 사용을 제한 없음으로 설정하세요. 주사율이 높을수록 배터리, CPU, GPU를 더 사용하며, 기기가 뜨거워질 수 있어요.</string>
     <string name="enable_high_performance_confirmation">Griffin의 배터리 사용을 제한 없음으로 설정한 경우에만 켜세요. 기기가 뜨겁거나 배터리 잔량이 적다면 Android에서 여전히 주사율을 제한할 수 있어요.</string>
     <string name="add_addon_detail">직접 호스팅하는 애드온 서버나 링크를 받은 서버를 Griffin에 연결해 보세요</string>
@@ -30,4 +32,5 @@
     <string name="bit_perfect_mode_off_subtitle">오디오가 Android 믹서와 Griffin 효과를 거쳐요.</string>
     <string name="usb_allow_fixed_volume_confirm_message">Griffin에서 이 유형의 DAC 음량을 설정할 수 없어 최대 레벨로 재생되며, DAC 자체의 노브가 있는 경우에만 음량을 조절할 수 있어요. 민감한 헤드폰에서는 위험할 정도로 크게 들릴 수 있어요.</string>
     <string name="replay_year_opener_start">Griffin에서 보낸</string>
+    <string name="connect_download_pc">PC용 Griffin 다운로드</string>
 </resources>

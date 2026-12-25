@@ -15,7 +15,7 @@ YouTube Music을 바탕으로, 가사를 자연스럽게 번역하고 FLAC으로
 [![Latest release](https://img.shields.io/github/v/release/Daechil/Griffin?style=for-the-badge&labelColor=0d1117&label=release)](https://github.com/Daechil/Griffin/releases/latest)
 [![Beta](https://img.shields.io/github/v/release/Daechil/Griffin?include_prereleases&filter=*-beta*&style=for-the-badge&labelColor=0d1117&label=beta&color=orange)](https://github.com/Daechil/Griffin/releases)
 [![Windows Desktop](https://img.shields.io/badge/Windows-Griffin%20Desktop-0078D4?style=for-the-badge&labelColor=0d1117)](https://github.com/Daechil/Griffin-Desktop)
-[![Based on](https://img.shields.io/badge/based%20on-BitChord%201.10.1-6e40c9?style=for-the-badge&labelColor=0d1117)](https://github.com/kushagrasinghx/BitChord)
+[![Based on](https://img.shields.io/badge/based%20on-BitChord%201.12-6e40c9?style=for-the-badge&labelColor=0d1117)](https://github.com/kushagrasinghx/BitChord)
 [![License](https://img.shields.io/badge/license-GPLv3-blue?style=for-the-badge&labelColor=0d1117)](LICENSE)
 
 [**⬇ 다운로드**](https://github.com/Daechil/Griffin/releases/latest) · [**설치**](#설치) · [**최근 업데이트**](#최근-업데이트) · [**기능 한눈에**](#기능-한눈에) · [**자세한 기능**](#자세한-기능) · [**Claude 설정과 요금**](#claude-설정과-요금) · [**직접 빌드**](#직접-빌드하기) · [**English**](#english)
@@ -23,7 +23,7 @@ YouTube Music을 바탕으로, 가사를 자연스럽게 번역하고 FLAC으로
 </div>
 
 > [!IMPORTANT]
-> 원본 [BitChord](https://github.com/kushagrasinghx/BitChord) **1.10.1**을 바탕으로 만든 **비공식 개인 포크**예요. 예전 이름은 **BitChord KO**였어요. 원작자와는 관련이 없고, YouTube·Google·Anthropic과도 관련이 없어요.
+> 원본 [BitChord](https://github.com/kushagrasinghx/BitChord) **1.12**을 바탕으로 만든 **비공식 개인 포크**예요. 예전 이름은 **BitChord KO**였어요. 원작자와는 관련이 없고, YouTube·Google·Anthropic과도 관련이 없어요.
 > 이 포크에서 추가한 기능에 문제가 있으면 원본 저장소가 아니라 **이 저장소의 [Issues](https://github.com/Daechil/Griffin/issues)** 에 남겨 주세요.
 
 ---
@@ -449,7 +449,7 @@ GitHub Actions의 **`Korean build (arm64)`** 워크플로가 빌드하고 릴리
 
 ## English
 
-**Griffin** (formerly BitChord KO) is an unofficial personal fork of [BitChord](https://github.com/kushagrasinghx/BitChord) **1.10.1** for Korean listeners.
+**Griffin** (formerly BitChord KO) is an unofficial personal fork of [BitChord](https://github.com/kushagrasinghx/BitChord) **1.12** for Korean listeners.
 It installs **alongside** the official app (package `com.griffin.music`). It ships **arm64 phone APKs only** from [Releases](https://github.com/Daechil/Griffin/releases/latest), and it updates itself from this repository. A companion Windows client lives in [**Griffin-Desktop**](https://github.com/Daechil/Griffin-Desktop).
 
 Since 2.0.0 Griffin has its own version numbers: stable builds are `X.Y.Z` (e.g. `2.0.0`), beta builds `X.Y.Z-beta.N`, published as GitHub pre-releases and offered only when **Settings › About and updates › Get beta versions** is on.

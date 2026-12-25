@@ -258,6 +258,7 @@
     <string name="shelf_hits_today">Hits today</string>
     <string name="shelf_listen_again">Listen again</string>
     <string name="speed_dial">Speed dial</string>
+    <string name="santa_cap_play">Play Christmas music</string>
     <string name="shelf_mixed_for_you">Mixed for you</string>
     <string name="shelf_new_releases">New releases</string>
     <string name="shelf_quick_picks">Quick picks</string>
@@ -370,9 +371,7 @@
     <string name="lyrics_furigana_loading">Adding furigana…</string>
     <string name="lyrics_furigana_show">Show furigana</string>
     <string name="lyrics_furigana_hide">Hide furigana</string>
-    <string name="automix_part_loop_soon">loop mix %1$s</string>
-    <string name="automix_part_looping">looping</string>
-    <string name="automix_part_letting_go">handing over</string>
+    <string name="automix_part_gapless">gapless %1$s</string>
     <string name="automix_part_crossfade">crossfade %1$s</string>
     <string name="automix_part_filter">filter mix %1$s</string>
     <string name="automix_part_beat">beat mix %1$s</string>
@@ -405,4 +404,18 @@
     <string name="lossless_miss_timeout">%1$s did not buffer in time</string>
     <string name="queue_tidy_short">Tidy</string>
     <string name="source_generic">Source</string>
+    <string name="library_search_in">Search in %1$s</string>
+    <string name="library_search_no_matches">No results for “%1$s”</string>
+    <string name="library_search_no_matches_hint">Try searching again using a different spelling or keyword.</string>
+    <string name="library_view_list">List view</string>
+    <string name="library_view_grid">Grid view</string>
+    <string name="library_sort_recents">Recents</string>
+    <string name="library_sort_alphabetical">Alphabetical</string>
+    <string name="library_sort_alphabetical_desc">Alphabetical (Z–A)</string>
+    <string name="library_kind_playlist">Playlist</string>
+    <string name="library_kind_album">Album</string>
+    <plurals name="library_item_count">
+        <item quantity="one">%1$d item</item>
+        <item quantity="other">%1$d items</item>
+    </plurals>
 </resources>

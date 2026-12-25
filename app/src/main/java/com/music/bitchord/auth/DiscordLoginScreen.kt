@@ -10,23 +10,38 @@ import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Button
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import com.music.bitchord.R
 import com.music.bitchord.data.TrackLog
+import com.music.bitchord.data.discord.DiscordRPC
 import com.music.bitchord.data.web.QuietWebChromeClient
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.suspendCancellableCoroutine
-import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
+import com.my.kizzy.rpc.DiscordAuthenticationRefused
+import com.my.kizzy.rpc.UserInfo
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.coroutines.resume
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Reads the token out of a completed login by dropping an iframe into the page
@@ -229,19 +244,21 @@ internal enum class CapturedTokenDecision {
 /**
  * Decides whether a token harvested from the login WebView should be accepted.
  * When re-signing in after a gateway 4004 rejection, a token equal to
- * [rejectedToken] is ignored so the screen keeps waiting for a fresh login.
+ * [rejectedToken] is ignored so the screen keeps waiting for a fresh login;
+ * so is one in [refusedTokens], which Discord has answered 401 to on this screen.
  */
 internal fun decideCapturedDiscordToken(
     url: String?,
     rawMessage: String,
     rejectedToken: String?,
+    refusedTokens: Set<String> = emptySet(),
 ): CapturedTokenDecision {
     if (!isAllowedDiscordWebUrl(url)) return CapturedTokenDecision.IGNORE_INVALID
     if (rawMessage.isBlank() || rawMessage == "null" || rawMessage == "undefined") {
         return CapturedTokenDecision.IGNORE_INVALID
     }
     if (!isDiscordTokenShape(rawMessage)) return CapturedTokenDecision.IGNORE_INVALID
-    if (!rejectedToken.isNullOrEmpty() && rawMessage == rejectedToken) {
+    if ((!rejectedToken.isNullOrEmpty() && rawMessage == rejectedToken) || rawMessage in refusedTokens) {
         return CapturedTokenDecision.IGNORE_REJECTED
     }
     return CapturedTokenDecision.ACCEPT
@@ -253,6 +270,23 @@ internal fun decideCapturedDiscordToken(
  */
 internal fun rejectedTokenForLogin(authRejected: Boolean, currentToken: String): String? =
     if (authRejected && currentToken.isNotEmpty()) currentToken else null
+
+/** What Discord said about a captured token, before it is saved. */
+internal enum class DiscordTokenCheck {
+    VERIFIED,
+
+    /** HTTP 401: this token is no good, and asking again won't change that. */
+    REFUSED,
+
+    /** Nobody answered, or not Discord: says nothing about the token, so worth a retry. */
+    CHECK_FAILED,
+}
+
+internal fun discordTokenCheckOf(info: Result<UserInfo>): DiscordTokenCheck = when {
+    info.isSuccess -> DiscordTokenCheck.VERIFIED
+    info.exceptionOrNull() is DiscordAuthenticationRefused -> DiscordTokenCheck.REFUSED
+    else -> DiscordTokenCheck.CHECK_FAILED
+}
 
 private val WEBVIEW_VERSION_TOKEN = Regex("""Version/\d+(\.\d+)*\s*""")
 
@@ -306,7 +340,9 @@ private fun isSignedIn(url: String?): Boolean =
  *
  * Loads discord.com/login and lets the real page handle authentication — 2FA,
  * passkeys, the lot. Once the page leaves the sign-in flow this starts lifting
- * the session token out of it, handing it to [onTokenCaptured] once.
+ * the session token out of it, asks Discord whose it is, and hands both to
+ * [onTokenVerified] once. A token Discord refuses, or one it couldn't be asked
+ * about, is never handed over: a dead one saved here fails silently later.
  *
  * There is no OAuth scope that lets a third party set a user's presence, so the
  * account's own token is the only credential that can do this. It goes straight
@@ -315,7 +351,7 @@ private fun isSignedIn(url: String?): Boolean =
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 fun DiscordLoginScreen(
-    onTokenCaptured: (token: String) -> Unit,
+    onTokenVerified: (token: String, account: UserInfo) -> Unit,
     modifier: Modifier = Modifier,
     rejectedToken: String? = null,
 ) {
@@ -323,9 +359,14 @@ fun DiscordLoginScreen(
     var canGoBack by remember { mutableStateOf(false) }
     var released by remember { mutableStateOf(false) }
     var pendingRetry by remember { mutableStateOf<Runnable?>(null) }
+    var failure by remember { mutableStateOf<DiscordTokenCheck?>(null) }
+    var retryCheck by remember { mutableStateOf<(() -> Unit)?>(null) }
+    val verified by rememberUpdatedState(onTokenVerified)
+    val scope = rememberCoroutineScope()
 
+    Column(modifier.fillMaxSize()) {
     AndroidView(
-        modifier = modifier.fillMaxSize(),
+        modifier = Modifier.weight(1f).fillMaxWidth(),
         factory = { context ->
             WebView(context).apply {
                 // Not cosmetic, and not redundant with the modifier above.
@@ -348,6 +389,8 @@ fun DiscordLoginScreen(
                 settings.userAgentString = browserUserAgent(settings.userAgentString)
 
                 var captured = false
+                var checking = false
+                val refusedTokens = mutableSetOf<String>()
                 var attempts = 0
                 var loggedRejected = false
 
@@ -357,7 +400,7 @@ fun DiscordLoginScreen(
                 }
 
                 fun harvestToken() {
-                    if (captured || released) return
+                    if (captured || checking || released) return
                     if (attempts >= MAX_TOKEN_ATTEMPTS) {
                         TrackLog.w(
                             "Discord",
@@ -379,6 +422,48 @@ fun DiscordLoginScreen(
                     }
                     pendingRetry = runnable
                     view.postDelayed(runnable, delayMs)
+                }
+
+                fun finish(view: WebView, token: String, account: UserInfo) {
+                    cancelPendingHarvest(view)
+                    captured = true
+                    TrackLog.d("Discord", "sign-in verified after $attempts read(s)", about = null)
+                    // Hide before handing the token over, so the Discord
+                    // client we're sitting on doesn't flash up as the
+                    // overlay tears down.
+                    view.visibility = View.GONE
+                    // The web client stops here. Left running it opens a
+                    // gateway session of its own on the same token, beside
+                    // the one PlaybackService opens with it.
+                    view.stopLoading()
+                    view.loadUrl("about:blank")
+                    verified(token, account)
+                }
+
+                fun verify(view: WebView, token: String) {
+                    cancelPendingHarvest(view)
+                    checking = true
+                    failure = null
+                    scope.launch {
+                        val info = withContext(Dispatchers.IO) { DiscordRPC.getUserInfo(token) }
+                        checking = false
+                        if (released) return@launch
+                        val check = discordTokenCheckOf(info)
+                        info.getOrNull()?.let { return@launch finish(view, token, it) }
+                        TrackLog.w("Discord", "sign-in not saved: $check", about = null)
+                        failure = check
+                        if (check == DiscordTokenCheck.REFUSED) {
+                            // The page may be signed in again by now with another one.
+                            refusedTokens += token
+                            attempts = 0
+                            scheduleHarvest(view, REJECTED_TOKEN_RETRY_MS)
+                        }
+                    }
+                }
+                retryCheck = {
+                    failure = null
+                    attempts = 0
+                    harvestToken()
                 }
 
                 fun onDiscordUrlObserved(view: WebView?, url: String?) {
@@ -429,11 +514,11 @@ fun DiscordLoginScreen(
                         result: JsResult,
                     ): Boolean {
                         result.confirm()
-                        if (captured || released) return true
+                        if (captured || checking || released) return true
                         // Any page can call alert(). Only a Discord page, a
                         // token-shaped payload, and a token different from the
                         // one just rejected on close 4004 may be captured.
-                        when (decideCapturedDiscordToken(view.url, message, rejectedToken)) {
+                        when (decideCapturedDiscordToken(view.url, message, rejectedToken, refusedTokens)) {
                             CapturedTokenDecision.IGNORE_INVALID -> {
                                 scheduleHarvest(view, TOKEN_RETRY_MS)
                                 return true
@@ -454,23 +539,7 @@ fun DiscordLoginScreen(
                                 return true
                             }
                             CapturedTokenDecision.ACCEPT -> {
-                                cancelPendingHarvest(view)
-                                captured = true
-                                TrackLog.d(
-                                    "Discord",
-                                    "token captured after $attempts read(s)",
-                                    about = null,
-                                )
-                                // Hide before handing the token over, so the Discord
-                                // client we're sitting on doesn't flash up as the
-                                // overlay tears down.
-                                view.visibility = View.GONE
-                                // The web client stops here. Left running it opens a
-                                // gateway session of its own on the same token, beside
-                                // the one PlaybackService opens with it.
-                                view.stopLoading()
-                                view.loadUrl("about:blank")
-                                onTokenCaptured(message)
+                                verify(view, message)
                                 return true
                             }
                         }
@@ -490,6 +559,25 @@ fun DiscordLoginScreen(
             it.destroy()
         },
     )
+        failure?.let { check ->
+            Surface(Modifier.fillMaxWidth(), tonalElevation = 6.dp) {
+                Column(Modifier.padding(16.dp)) {
+                    Text(
+                        stringResource(
+                            if (check == DiscordTokenCheck.REFUSED) {
+                                R.string.discord_sign_in_refused
+                            } else {
+                                R.string.discord_sign_in_check_failed
+                            },
+                        ),
+                    )
+                    if (check == DiscordTokenCheck.CHECK_FAILED) {
+                        Button(onClick = { retryCheck?.invoke() }) { Text(stringResource(R.string.retry)) }
+                    }
+                }
+            }
+        }
+    }
 
     BackHandler(enabled = canGoBack) {
         webView?.goBack()

@@ -25,10 +25,15 @@ import io.ktor.client.engine.okhttp.OkHttp
 import io.ktor.client.request.get
 import io.ktor.client.request.header
 import io.ktor.client.statement.bodyAsText
+import io.ktor.http.HttpStatusCode
+import io.ktor.http.isSuccess
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+
+/** Discord answered a token check with 401: the token itself is refused, not the connection. */
+class DiscordAuthenticationRefused : Exception("Discord refused the sign-in")
 
 /**
  * Modified by Zion Huang
@@ -179,32 +184,48 @@ open class KizzyRPC(
             token: String,
             userAgent: String = "Discord-Android/314013;RNA",
             superPropertiesBase64: String? = null,
-        ): Result<UserInfo> = runCatchingCancellable {
+        ): Result<UserInfo> =
             HttpClient(OkHttp) { engine { preconfigured = Http.transportClient } }.use { client ->
-                val response = client.get("https://discord.com/api/v9/users/@me") {
-                    header("Authorization", token)
-                    header("User-Agent", userAgent)
-                    if (superPropertiesBase64 != null) {
-                        header("X-Super-Properties", superPropertiesBase64)
-                    }
-                }.bodyAsText()
-                // kotlinx rather than org.json: this module is shared with the
-                // desktop, which has no Android JSON on its classpath.
-                val root = json.parseToJsonElement(response).jsonObject
-                fun field(name: String): String? =
-                    root[name]?.jsonPrimitive?.contentOrNull?.takeIf { it != "null" }
-                val id = field("id") ?: error("Discord returned no user id")
-                val username = field("username") ?: error("Discord returned no username")
-                val name = field("global_name") ?: username
-                val avatarHash = field("avatar").orEmpty()
-                val avatar = if (avatarHash.isNotEmpty()) {
-                    "https://cdn.discordapp.com/avatars/$id/$avatarHash.png"
-                } else {
-                    null
-                }
-
-                UserInfo(id, username, name, avatar)
+                getUserInfo(client, "https://discord.com/api/v9/users/@me", token, userAgent, superPropertiesBase64)
             }
+
+        /**
+         * Whose token this is. A 401 is [DiscordAuthenticationRefused]: Discord
+         * answered and the token is no good. Every other failure (offline, a
+         * 5xx, a captive portal's page) says nothing about the token.
+         */
+        internal suspend fun getUserInfo(
+            client: HttpClient,
+            url: String,
+            token: String,
+            userAgent: String,
+            superPropertiesBase64: String?,
+        ): Result<UserInfo> = runCatchingCancellable {
+            val response = client.get(url) {
+                header("Authorization", token)
+                header("User-Agent", userAgent)
+                if (superPropertiesBase64 != null) {
+                    header("X-Super-Properties", superPropertiesBase64)
+                }
+            }
+            if (response.status == HttpStatusCode.Unauthorized) throw DiscordAuthenticationRefused()
+            check(response.status.isSuccess()) { "Discord profile request failed (HTTP ${response.status.value})" }
+            // kotlinx rather than org.json: this module is shared with the
+            // desktop, which has no Android JSON on its classpath.
+            val root = json.parseToJsonElement(response.bodyAsText()).jsonObject
+            fun field(name: String): String? =
+                root[name]?.jsonPrimitive?.contentOrNull?.takeIf { it != "null" }
+            val id = field("id") ?: error("Discord returned no user id")
+            val username = field("username") ?: error("Discord returned no username")
+            val name = field("global_name") ?: username
+            val avatarHash = field("avatar").orEmpty()
+            val avatar = if (avatarHash.isNotEmpty()) {
+                "https://cdn.discordapp.com/avatars/$id/$avatarHash.png"
+            } else {
+                null
+            }
+
+            UserInfo(id, username, name, avatar)
         }
     }
 }

@@ -4,8 +4,8 @@ package com.music.bitchord.playback.smart
  * KO: what Automix is about to do, in the few words the stats line over the
  * artwork has room for — "AutoMix · 크로스페이드 12초 뒤 · 8초".
  *
- * The controller's full English line (both songs' grids, which check cleared
- * each loop, the tempo ramp) is for whoever is debugging a mix, and goes to
+ * The controller's full English line (both songs' grids, the mix style and why
+ * the planner chose it) is for whoever is debugging a mix, and goes to
  * the copied log instead; on the artwork it ran to two lines of internal terms.
  * This carries only the numbers, so the player can put them in the reader's
  * language.
@@ -13,14 +13,8 @@ package com.music.bitchord.playback.smart
  * [inSeconds] is how long until the mix starts, 0 once it has.
  */
 sealed interface AutomixSummary {
-    /** A loop mix is armed and starts in [inSeconds]. */
-    data class LoopSoon(val inSeconds: Int) : AutomixSummary
-
-    /** Both songs are looping under each other. */
-    data object Looping : AutomixSummary
-
-    /** The loop has been let go and the next song is taking over. */
-    data object LettingGo : AutomixSummary
+    /** No blend: the next song starts as this one's sound ends. */
+    data class Gapless(val inSeconds: Int) : AutomixSummary
 
     /** A plain equal-power crossfade of [fadeSeconds]. */
     data class Crossfade(val inSeconds: Int, val fadeSeconds: Int) : AutomixSummary

@@ -149,6 +149,10 @@ class DiscordRPC(
     private fun appName(): String = "Griffin"
 
     companion object {
+        /** Asks Discord whose [token] this is, as the web session it was signed in on. */
+        suspend fun getUserInfo(token: String) =
+            getUserInfo(token, SuperProperties.userAgent, SuperProperties.superPropertiesBase64)
+
         const val PROJECT_URL = "https://github.com/Daechil/Griffin"
 
         const val DEFAULT_BUTTON_1 = "Listen on YouTube Music"

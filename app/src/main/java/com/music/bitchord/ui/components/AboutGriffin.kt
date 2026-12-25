@@ -9,7 +9,7 @@ import com.music.bitchord.BuildConfig
 import com.music.bitchord.R
 
 /** Where Griffin comes from: BitChord, whose GPL-3.0 licence this app carries on. */
-const val UPSTREAM_SOURCE_URL = "https://github.com/kushagrasinghx/BitChord"
+const val UPSTREAM_SOURCE_URL = "https://github.com/TeamBitChord/BitChord"
 
 /**
  * KO: Settings › 기타 › 그리핀 정보 — this build's version (Griffin's own, the BitChord version

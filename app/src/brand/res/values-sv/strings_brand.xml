@@ -12,6 +12,8 @@
     <string name="app_language_description">Välj språket som används av Griffin.</string>
     <string name="equalizer_footer">Formar ljudet inuti Griffin, innan det når systemet.</string>
     <string name="system_equalizer_footer">Körs efter Griffins, på hela ljudsessionen. Att använda båda applicerar båda.</string>
+    <string name="lock_screen_open_app">Öppna Griffin</string>
+    <string name="lock_screen_quick_actions">Knappar för ficklampa och Griffin</string>
     <string name="high_performance_battery_warning">Ställ först in Griffins batterianvändning till Obegränsad. Högre uppdateringsfrekvenser använder mer batteri, CPU och GPU, och kan värma enheten.</string>
     <string name="enable_high_performance_confirmation">Aktivera bara om Griffins batterianvändning är inställd på Obegränsad. Android kan fortfarande begränsa uppdateringsfrekvensen när enheten är varm eller har låg batterinivå.</string>
     <string name="add_addon_detail">Peka Griffin mot en tilläggsserver du hostar eller fått en länk till</string>
@@ -39,4 +41,5 @@
     <string name="connect_subtitle">Spela på Griffin för dator via Wi-Fi, surfzon eller USB</string>
     <string name="connect_visible_subtitle">Låter Griffin på en dator i det här nätverket hitta telefonen. Bara datorer som du parkopplar kan styra den.</string>
     <string name="connect_how_to_pair">Öppna Griffin → Devices → Pair a phone på datorn och godkänn sedan koden här.</string>
+    <string name="connect_download_pc">Ladda ner Griffin för dator</string>
 </resources>

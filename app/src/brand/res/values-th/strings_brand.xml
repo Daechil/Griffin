@@ -8,6 +8,8 @@
     <string name="update_failed_body">ดาวน์โหลด Griffin %1$s ไม่สำเร็จ</string>
     <string name="widget_open_bitchord">เปิด Griffin</string>
     <string name="app_language_description">เลือกภาษาที่ใช้ใน Griffin</string>
+    <string name="lock_screen_open_app">เปิด Griffin</string>
+    <string name="lock_screen_quick_actions">ปุ่มไฟฉายและ Griffin</string>
     <string name="high_performance_battery_warning">ตั้งค่าการใช้แบตเตอรี่ของ Griffin เป็นไม่จำกัดก่อน อัตรารีเฟรชที่สูงขึ้นใช้แบตเตอรี่ CPU และ GPU มากขึ้น และอาจทำให้อุปกรณ์ร้อนขึ้น</string>
     <string name="enable_high_performance_confirmation">เปิดใช้งานเฉพาะเมื่อการใช้แบตเตอรี่ของ Griffin ตั้งเป็นไม่จำกัด Android ยังสามารถจำกัดอัตรารีเฟรชเมื่ออุปกรณ์ร้อนหรือแบตเตอรี่ต่ำ</string>
     <string name="discord_sign_in_footer">การลงชื่อเข้าใช้จะเปิดหน้าเข้าสู่ระบบของ Discord ไม่มีการพิมพ์สิ่งใดลงใน Griffin</string>
@@ -39,4 +41,5 @@
     <string name="connect_subtitle">เล่นบน Griffin บนเดสก์ท็อปผ่าน Wi-Fi ฮอตสปอต หรือ USB</string>
     <string name="connect_visible_subtitle">ให้ Griffin บน PC ในเครือข่ายนี้ค้นหาโทรศัพท์เครื่องนี้ได้ เฉพาะ PC ที่คุณจับคู่เท่านั้นที่ควบคุมได้</string>
     <string name="connect_how_to_pair">บน PC ให้เปิด Griffin → Devices → Pair a phone แล้วยอมรับรหัสที่นี่</string>
+    <string name="connect_download_pc">ดาวน์โหลด Griffin สำหรับ PC</string>
 </resources>

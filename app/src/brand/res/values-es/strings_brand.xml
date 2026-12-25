@@ -8,6 +8,8 @@
     <string name="update_failed_body">No se pudo descargar Griffin %1$s.</string>
     <string name="widget_open_bitchord">Abrir Griffin</string>
     <string name="app_language_description">Elige el idioma que usa Griffin.</string>
+    <string name="lock_screen_open_app">Abrir Griffin</string>
+    <string name="lock_screen_quick_actions">Botones de linterna y Griffin</string>
     <string name="high_performance_battery_warning">Primero configura el uso de batería de Griffin como Sin restricciones. Las frecuencias altas usan más batería, CPU y GPU, y pueden calentar el dispositivo.</string>
     <string name="enable_high_performance_confirmation">Actívalo solo si el uso de batería de Griffin está configurado como Sin restricciones. Android aún puede limitar la frecuencia si el dispositivo está caliente o tiene poca batería.</string>
     <string name="discord_sign_in_footer">El inicio de sesión abre la página de Discord. No se escribe nada dentro de Griffin.</string>
@@ -39,4 +41,5 @@
     <string name="connect_subtitle">Reproduce en Griffin para escritorio por Wi-Fi, punto de acceso o USB</string>
     <string name="connect_visible_subtitle">Permite que Griffin en un PC de esta red encuentre este teléfono. Solo los PC que vincules pueden controlarlo.</string>
     <string name="connect_how_to_pair">En tu PC, abre Griffin → Devices → Pair a phone y acepta el código aquí.</string>
+    <string name="connect_download_pc">Descargar Griffin para PC</string>
 </resources>

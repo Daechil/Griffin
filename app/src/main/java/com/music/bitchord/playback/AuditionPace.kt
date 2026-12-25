@@ -81,7 +81,7 @@ internal sealed interface AuditionBufferDecision {
 /**
  * Evaluates whether an audition player has proven enough buffered audio to swap:
  * - Full lead ([prebufferMs]) or fully buffered track/tail (`bufferedPercentage >= 100`,
- *   allowing genuinely short completed tracks/tails down to [minShortTrackBytes]).
+ *   where the bytes asked for shrink with [remainingMs] down to [minShortTrackBytes]).
  * - Otherwise consults [pace]: ready with a smaller [cushionMs] once proven to outrun
  *   playback ([AuditionPace.Verdict.KeepsUp]), or dropped early on [AuditionPace.Verdict.TooSlow].
  */
@@ -96,12 +96,20 @@ internal fun evaluateAuditionBuffer(
     cushionMs: Long = DEFAULT_CUSHION_MS,
     minProvenBytes: Long = DEFAULT_MIN_PROVEN_LOAD_BYTES,
     minShortTrackBytes: Long = DEFAULT_MIN_PROVEN_SHORT_TRACK_BYTES,
+    remainingMs: Long = 0L,
 ): AuditionBufferDecision {
     val wantedThrough = currentPositionMs + prebufferMs
     if (bufferedMs >= wantedThrough || bufferedPercentage >= 100) {
         // Measured: "buffered through 23466ms" with 2.7kB actually cached, and the swap then looped.
         // Allow genuinely completed short tracks/tails (<1 MB) once fully buffered with real audio bytes.
-        val minBytes = if (bufferedPercentage >= 100) minShortTrackBytes else minProvenBytes
+        // The floor shrinks with what is left to play, at a bitrate no real stream falls below,
+        // so a few kilobytes claiming a whole song still wait.
+        val minBytes = if (bufferedPercentage >= 100) {
+            (remainingMs.coerceAtLeast(0L) * MIN_SHORT_TRACK_BYTES_PER_SECOND / 1000)
+                .coerceIn(minShortTrackBytes, minProvenBytes)
+        } else {
+            minProvenBytes
+        }
         if (bytesLoaded < minBytes) return AuditionBufferDecision.Waiting("transferred_bytes")
         return AuditionBufferDecision.Ready(bufferedMs)
     }
@@ -122,6 +130,9 @@ internal const val DEFAULT_PREBUFFER_MS = 12_000L
 internal const val DEFAULT_CUSHION_MS = 4_000L
 internal const val DEFAULT_MIN_PROVEN_LOAD_BYTES = 1L * 1024 * 1024
 internal const val DEFAULT_MIN_PROVEN_SHORT_TRACK_BYTES = 16L * 1024
+
+/** The floor for a fully buffered short track: 32 kbps, below any real stream. */
+internal const val MIN_SHORT_TRACK_BYTES_PER_SECOND = 4_000L
 
 /**
  * Whether an upgrade audition rejection should record the source as failed for this

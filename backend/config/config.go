@@ -137,7 +137,7 @@ var (
 	// Optional comma-separated list of Android packages for transition periods
 	// (e.g. "com.griffin.music,com.music.bitchord.ko"). Merged with JAM_APP_PACKAGE.
 	InviteAppPackages = getCSV("JAM_APP_PACKAGES", "")
-	InviteDownloadURL = getString("JAM_DOWNLOAD_URL", "https://github.com/kushagrasinghx/BitChord/releases")
+	InviteDownloadURL = getString("JAM_DOWNLOAD_URL", "https://github.com/TeamBitChord/BitChord/releases")
 	InviteLang        = getString("JAM_INVITE_LANG", "en")
 	// Signing-certificate SHA-256 fingerprints for /.well-known/assetlinks.json.
 	AssetLinksSHA256 = getCSV("JAM_ASSETLINKS_SHA256", "")

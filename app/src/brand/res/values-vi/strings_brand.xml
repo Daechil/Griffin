@@ -9,6 +9,8 @@
     <string name="source_unrecognised">Griffin không nhận dạng được liên kết đó</string>
     <string name="widget_open_bitchord">Mở Griffin</string>
     <string name="app_language_description">Chọn ngôn ngữ sử dụng trong Griffin.</string>
+    <string name="lock_screen_open_app">Mở Griffin</string>
+    <string name="lock_screen_quick_actions">Nút đèn pin và Griffin</string>
     <string name="high_performance_battery_warning">Trước tiên hãy đặt mức sử dụng pin của Griffin thành Không hạn chế. Tần số quét cao hơn sử dụng nhiều pin, CPU và GPU hơn, đồng thời có thể làm thiết bị ấm lên.</string>
     <string name="enable_high_performance_confirmation">Chỉ bật nếu mức sử dụng pin của Griffin được đặt thành Không hạn chế. Android vẫn có thể giới hạn tần số quét khi thiết bị nóng hoặc pin yếu.</string>
     <string name="add_addon_detail">Trỏ Griffin tới máy chủ tiện ích bạn tự lưu trữ hoặc được chia sẻ liên kết</string>
@@ -40,4 +42,5 @@
     <string name="connect_subtitle">Phát trên Griffin cho máy tính qua Wi-Fi, điểm phát sóng hoặc USB</string>
     <string name="connect_visible_subtitle">Cho phép Griffin trên máy tính trong mạng này tìm thấy điện thoại. Chỉ máy tính đã ghép đôi mới điều khiển được.</string>
     <string name="connect_how_to_pair">Trên máy tính, mở Griffin → Devices → Pair a phone, rồi chấp nhận mã tại đây.</string>
+    <string name="connect_download_pc">Tải Griffin cho máy tính</string>
 </resources>

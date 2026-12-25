@@ -342,9 +342,7 @@
     <string name="best_part">하이라이트</string>
     <string name="best_part_description">하이라이트로 건너뛰기</string>
     <string name="automix_overview_unavailable">다가오는 AutoMix 전환이 없어요</string>
-    <string name="automix_part_loop_soon">%1$s 루프 믹스</string>
-    <string name="automix_part_looping">루프 믹스 중</string>
-    <string name="automix_part_letting_go">다음 곡으로 넘기는 중</string>
+    <string name="automix_part_gapless">%1$s 갭리스 재생</string>
     <string name="automix_part_crossfade">%1$s 크로스페이드</string>
     <string name="automix_part_filter">%1$s 필터 믹스</string>
     <string name="automix_part_beat">%1$s 비트 믹스</string>
@@ -406,4 +404,18 @@
     <string name="lossless_miss_timeout">%1$s 버퍼링 시간 초과</string>
     <string name="queue_tidy_short">정리</string>
     <string name="source_generic">소스</string>
+    <string name="santa_cap_play">크리스마스 음악 재생</string>
+    <string name="library_search_in">%1$s에서 검색</string>
+    <string name="library_search_no_matches">‘%1$s’ 검색 결과가 없어요</string>
+    <string name="library_search_no_matches_hint">철자나 검색어를 바꿔서 다시 검색해 보세요.</string>
+    <string name="library_view_list">목록으로 보기</string>
+    <string name="library_view_grid">격자로 보기</string>
+    <string name="library_sort_recents">최근 항목</string>
+    <string name="library_sort_alphabetical">가나다순</string>
+    <string name="library_sort_alphabetical_desc">가나다 역순</string>
+    <string name="library_kind_playlist">재생목록</string>
+    <string name="library_kind_album">앨범</string>
+    <plurals name="library_item_count">
+        <item quantity="other">%1$d개 항목</item>
+    </plurals>
 </resources>
