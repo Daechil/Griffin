@@ -290,6 +290,7 @@ object LosslessAutoVerify {
         onSourceCancelled: (LosslessProvider) -> Unit = {},
         onVerifiedDismissResult: (LosslessProvider) -> Unit = {},
         onBackgroundRenewed: (LosslessProvider, Long) -> Unit = { _, _ -> },
+        onForegroundEntered: () -> Unit = {},
         verificationUrl: suspend (LosslessProvider) -> String = { it.session.verificationUrl() },
         observe: (DefaultLifecycleObserver) -> Unit = { ProcessLifecycleOwner.get().lifecycle.addObserver(it) },
     ) {
@@ -301,6 +302,9 @@ object LosslessAutoVerify {
             runCatching { observe(foregroundObserver) }
                 .onFailure { TrackLog.w(TAG, "Auto verify can't follow the app's foreground", it) }
         }
+
+        // A renewal can land during a cold start, before the first onStart; its notice must not outlive the opening.
+        scope.launch { _foreground.collect { open -> if (open) onForegroundEntered() } }
 
         // Central progress notification sync: notifications only in background, and only cancel
         // providers that actually had a progress notification posted.

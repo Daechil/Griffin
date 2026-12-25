@@ -1087,4 +1087,7 @@ Adding: %4$s
     <string name="discord_sign_in_check_failed">Couldn\'t reach Discord to check this sign-in, so it wasn\'t saved. Check your connection and try again.</string>
     <string name="lossless_verify_expired_title">%1$s verification expired</string>
     <string name="lossless_verify_expired_body">Turn it on again in Sources to keep lossless.</string>
+    <string name="lossless_renewed_title">%1$s session renewed</string>
+    <string name="lossless_renewed_body">Good until %1$s.</string>
+    <string name="lossless_renew_failed_title">Couldn’t renew %1$s session</string>
 </resources>

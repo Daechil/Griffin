@@ -1,5 +1,6 @@
 package com.music.bitchord.data.sources.lossless
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -649,5 +650,109 @@ class ZarzExpiredSessionTest {
         assertTrue(session.verified.value)
         assertFalse(session.pastEnd.value)
         assertEquals(newEnd.toEpochMilli(), session.expiresAtMs.value)
+    }
+
+    /** [ZarzSession.renewing] as seen at each new end, on the thread that publishes it, and at each store write. */
+    private suspend fun assertRenewingEndsBeforeTheNewEnd(session: ZarzSession, renew: suspend () -> Unit) {
+        val atNewEnd = mutableListOf<Boolean>()
+        val atWrite = mutableListOf<Boolean>()
+        val watcher = scope.launch(Dispatchers.Unconfined) {
+            session.expiresAtMs.collect { if (it == newEnd.toEpochMilli()) atNewEnd += session.renewing.value }
+        }
+        LosslessStore.write = { key, value -> store[key] = value; atWrite += session.renewing.value }
+        withTimeout(5_000) { renew() }
+        watcher.cancel()
+        assertEquals("still renewing when the new end was published", listOf(false), atNewEnd)
+        assertEquals("still renewing while saving", listOf(false), atWrite)
+    }
+
+    @Test
+    fun renewingEndsBeforeARefreshPublishesItsNewEnd() = runBlocking {
+        var onTheWire = false
+        lateinit var session: ZarzSession
+        session = session("order-refresh") { _, url, _, _ ->
+            if (url.contains("/session/refresh")) onTheWire = session.renewing.value
+            ZarzSession.TestReply(200, grant(if (url.contains("/bootstrap")) end else newEnd))
+        }
+        session.verificationUrl()
+        assertRenewingEndsBeforeTheNewEnd(session) { assertEquals(newEnd.toEpochMilli(), session.renewNow()) }
+        assertTrue("renewing must be true while the request is out", onTheWire)
+    }
+
+    @Test
+    fun renewingEndsBeforeASilentRegrantPublishesItsNewEnd() = runBlocking {
+        var bootstraps = 0
+        val session = session("order-regrant") { _, _, _, _ ->
+            ZarzSession.TestReply(200, grant(if (++bootstraps == 1) end else newEnd))
+        }
+        session.verificationUrl()
+        nowMs = end.toEpochMilli()
+        assertRenewingEndsBeforeTheNewEnd(session) { assertTrue(session.check()) }
+    }
+
+    @Test
+    fun renewingEndsWhenTheRequestThrows() = runBlocking {
+        val failures = listOf(IOException("offline"), CancellationException("cancelled"), IllegalStateException("odd"))
+        for (failure in failures) {
+            for (pastEnd in listOf(false, true)) {
+                nowMs = start.toEpochMilli()
+                val name = "${failure::class.java.simpleName}-$pastEnd"
+                val seen = mutableListOf<Boolean>()
+                var fail = false
+                lateinit var session: ZarzSession
+                session = session("throw-$name") { _, _, _, _ ->
+                    if (fail) { seen += session.renewing.value; throw failure }
+                    ZarzSession.TestReply(200, grant(end))
+                }
+                session.verificationUrl()
+                fail = true
+                if (pastEnd) nowMs = end.toEpochMilli()
+                withTimeout(5_000) { runCatching { session.renewNow() } }
+                assertEquals("$name: true while the request is out", listOf(true), seen)
+                assertFalse("$name: false after it", session.renewing.value)
+                assertTrue("$name: the session is kept", session.verified.value)
+            }
+        }
+    }
+
+    @Test
+    fun renewingEndsAfterARejectedRequestRecoversOrLosesTheSession() = runBlocking {
+        val rejections = mapOf(401 to "SESSION_INVALID", 403 to "REQUEST_AUTH_INVALID", 428 to "VERIFY_REQUIRED")
+        for ((status, code) in rejections) {
+            for (recovers in listOf(true, false)) {
+                val name = "$status-$recovers"
+                val rejection = ZarzSession.TestReply(status, """{"code":"$code","origin":"gateway"}""")
+                val renewals = mutableListOf<Pair<String, Boolean>>()
+                var bootstraps = 0
+                lateinit var session: ZarzSession
+                session = session("reject-$name") { _, url, _, headers ->
+                    when {
+                        url.contains("/session/refresh") -> {
+                            renewals += "refresh" to session.renewing.value
+                            rejection
+                        }
+                        url.contains("/bootstrap") -> if (++bootstraps == 1) {
+                            ZarzSession.TestReply(200, grant(end))
+                        } else {
+                            renewals += "bootstrap" to session.renewing.value
+                            if (recovers) ZarzSession.TestReply(200, grant(newEnd, "s2", "k2")) else rejection
+                        }
+                        headers["X-Zarz-Session"] == "s2" -> {
+                            assertFalse("$name: the retry is not a renewal", session.renewing.value)
+                            ZarzSession.TestReply(200, """{"ok":true}""")
+                        }
+                        else -> rejection
+                    }
+                }
+                session.verificationUrl()
+                val result = withTimeout(5_000) { runCatching { session.get("/stream") } }
+                assertEquals(name, recovers, result.isSuccess)
+                // 428 goes straight to the silent bootstrap.
+                val expected = if (status == 428) listOf("bootstrap") else listOf("refresh", "bootstrap")
+                assertEquals(name, expected.map { it to true }, renewals)
+                assertFalse("$name: false after it", session.renewing.value)
+                assertEquals(name, recovers, session.verified.value)
+            }
+        }
     }
 }

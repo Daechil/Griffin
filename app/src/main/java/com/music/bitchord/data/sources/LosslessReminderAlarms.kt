@@ -1,6 +1,7 @@
 package com.music.bitchord.data.sources
 
 import android.app.AlarmManager
+import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -143,8 +144,9 @@ internal fun classifyNotificationTap(
 /** How a notification-tap renewal is reported once it ends. */
 internal enum class RenewTapFeedback {
     TOAST,
-    /** Renewed after the app was left: the background renewal notice covers it. */
+    /** The source was switched off by hand meanwhile. */
     NONE,
+    NOTIFY_RENEWED,
     NOTIFY_RENEW_FAILED,
     NOTIFY_EXPIRED,
 }
@@ -152,12 +154,51 @@ internal enum class RenewTapFeedback {
 internal fun renewTapFeedback(
     outcome: LosslessReminders.Outcome,
     foreground: Boolean,
-    expiresAtMs: Long?,
+    verified: Boolean,
+    expired: Boolean,
 ): RenewTapFeedback = when {
     foreground -> RenewTapFeedback.TOAST
-    outcome is LosslessReminders.Outcome.Renewed -> RenewTapFeedback.NONE
-    expiresAtMs != null -> RenewTapFeedback.NOTIFY_RENEW_FAILED
-    else -> RenewTapFeedback.NOTIFY_EXPIRED
+    !verified -> if (expired) RenewTapFeedback.NOTIFY_EXPIRED else RenewTapFeedback.NONE
+    // The central notice is skipped if the app was still open as the new end landed; the same ID absorbs a repeat.
+    outcome is LosslessReminders.Outcome.Renewed -> RenewTapFeedback.NOTIFY_RENEWED
+    else -> RenewTapFeedback.NOTIFY_RENEW_FAILED
+}
+
+/** Whole minutes until [endMs], at least 1, or null for a session held past its end, which has none to name. */
+internal fun minutesLeft(endMs: Long?, nowMs: Long): Int? =
+    endMs?.let { ((it - nowMs) / 60_000L).toInt().coerceAtLeast(1) }
+
+/** Title and body of a completion notice. The end can carry a date, so it goes in the body, which can wrap. */
+internal fun completionText(
+    label: String,
+    renewedUntil: String?,
+    string: (Int, String) -> String,
+): Pair<String, String?> =
+    if (renewedUntil == null) {
+        string(R.string.lossless_verify_succeeded_title, label) to null
+    } else {
+        string(R.string.lossless_renewed_title, label) to string(R.string.lossless_renewed_body, renewedUntil)
+    }
+
+/**
+ * Which providers' result ID holds a completion notice. Opening the app clears those (a renewal can land during a
+ * cold start, before the first onStart), but never an alert that has since taken the same ID.
+ */
+internal class ResultNotices {
+    private val completions = mutableSetOf<LosslessProvider>()
+
+    /** Runs [action], which posts or cancels [provider]'s result; [completion] when it posts a completion notice. */
+    @Synchronized
+    fun <T> replace(provider: LosslessProvider, completion: Boolean, action: () -> T): T {
+        if (completion) completions += provider else completions -= provider
+        return action()
+    }
+
+    @Synchronized
+    fun clearCompletions(cancel: (LosslessProvider) -> Unit) {
+        completions.forEach(cancel)
+        completions.clear()
+    }
 }
 
 /**
@@ -192,6 +233,8 @@ object LosslessReminderAlarms {
     private const val REQ_CODE_SUCCEEDED = 4
     private const val REQ_CODE_RENEW_FAILED = 5
     private const val REQ_CODE_EXPIRED = 6
+
+    private val resultNotices = ResultNotices()
 
     /** Call once at startup, after the sources are loaded. */
     fun install(context: Context, scope: CoroutineScope) {
@@ -292,7 +335,8 @@ object LosslessReminderAlarms {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
-    internal fun notifyFailed(context: Context, provider: LosslessProvider, minutes: Int) {
+    /** [minutes] left, or null for a session held past its end: it can still be renewed, but isn't "ending soon". */
+    internal fun notifyFailed(context: Context, provider: LosslessProvider, minutes: Int?) {
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
         ensureSessionsChannel(context, manager)
         val open = PendingIntent.getActivity(
@@ -305,25 +349,45 @@ object LosslessReminderAlarms {
         )
         val notification = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_notification_logo)
-            .setContentTitle(context.getString(R.string.lossless_expiring_title, provider.label))
-            .setContentText(context.getString(R.string.lossless_renew_failed_body, minutes))
+            .setContentTitle(
+                context.getString(
+                    if (minutes != null) R.string.lossless_expiring_title else R.string.lossless_renew_failed_title,
+                    provider.label,
+                ),
+            )
+            .setContentText(
+                if (minutes != null) {
+                    context.getString(R.string.lossless_renew_failed_body, minutes)
+                } else {
+                    context.getString(R.string.lossless_verify_failed_body)
+                },
+            )
             .setContentIntent(open)
             .setAutoCancel(true)
             .build()
         // Without the notification permission nothing shows; the in-app notice still covers the session's end.
-        runCatching { NotificationManagerCompat.from(context).notify(provider.id.hashCode(), notification) }
+        postResult(context, provider, notification)
     }
 
     /** A session ended with auto verify off: a toast in the app, a notification behind it, where a toast is missed. */
-    internal suspend fun announceExpired(context: Context, provider: LosslessProvider) {
+    internal suspend fun announceExpired(context: Context, provider: LosslessProvider) = announceExpired(
+        provider = provider,
+        notify = { notifyExpired(context, provider) },
+        toast = {
+            Toast.makeText(
+                context,
+                context.getString(R.string.lossless_verify_expired_notice, provider.label),
+                Toast.LENGTH_LONG,
+            ).show()
+        },
+    )
+
+    /** [notify] returns false when notifications are blocked, which leaves the [toast]. */
+    internal suspend fun announceExpired(provider: LosslessProvider, notify: () -> Boolean, toast: () -> Unit) {
         val foreground = LosslessAutoVerify.settledForeground()
         if (!provider.session.expired.value) return
-        if (!foreground && notifyExpired(context, provider)) return
-        Toast.makeText(
-            context,
-            context.getString(R.string.lossless_verify_expired_notice, provider.label),
-            Toast.LENGTH_LONG,
-        ).show()
+        if (!foreground && notify()) return
+        toast()
     }
 
     /** False when notifications are blocked. The source is already off, so tapping only opens the app. */
@@ -341,7 +405,7 @@ object LosslessReminderAlarms {
             .setAutoCancel(true)
             .setOnlyAlertOnce(true)
             .build()
-        return runCatching { NotificationManagerCompat.from(context).notify(provider.id.hashCode(), notification) }.isSuccess
+        return postResult(context, provider, notification)
     }
 
     /**
@@ -362,20 +426,20 @@ object LosslessReminderAlarms {
             TrackLog.d(TAG, "Skip verify succeeded notification for ${provider.label}: $reason")
             return
         }
+        val (title, body) = completionText(
+            label = provider.label,
+            renewedUntil = renewedUntilMs?.let { formatEnd(context, it) },
+            string = { id, arg -> context.getString(id, arg) },
+        )
         val builder = NotificationCompat.Builder(context, spec.channelId)
             .setSmallIcon(R.drawable.ic_notification_logo)
-            .setContentTitle(
-                if (renewedUntilMs != null) {
-                    context.getString(R.string.lossless_renewed_until, provider.label, formatEnd(context, renewedUntilMs))
-                } else {
-                    context.getString(R.string.lossless_verify_succeeded_title, provider.label)
-                },
-            )
+            .setContentTitle(title)
             .setSilent(spec.silent)
             .setAutoCancel(true)
             .setContentIntent(openAppOnlyIntent(context, provider, REQ_CODE_SUCCEEDED))
+        body?.let { builder.setContentText(it).setStyle(NotificationCompat.BigTextStyle().bigText(it)) }
         spec.timeoutMs?.let { builder.setTimeoutAfter(it) }
-        runCatching { NotificationManagerCompat.from(context).notify(provider.id.hashCode(), builder.build()) }
+        postResult(context, provider, builder.build(), completion = true)
     }
 
     /** KO: auto verify couldn't finish [provider] without a captcha; tapping opens the captcha dialog directly. */
@@ -415,7 +479,7 @@ object LosslessReminderAlarms {
             .setContentIntent(open)
             .setAutoCancel(true)
             .build()
-        runCatching { NotificationManagerCompat.from(context).notify(provider.id.hashCode(), notification) }
+        postResult(context, provider, notification)
     }
 
     /** Background verification or grant exchange failed; tapping opens the app and retries verification. */
@@ -455,7 +519,7 @@ object LosslessReminderAlarms {
             .setContentIntent(open)
             .setAutoCancel(true)
             .build()
-        runCatching { NotificationManagerCompat.from(context).notify(provider.id.hashCode(), notification) }
+        postResult(context, provider, notification)
     }
 
     internal fun verifyProgressNotificationId(providerId: String): Int {
@@ -523,7 +587,23 @@ object LosslessReminderAlarms {
     }
 
     internal fun dismiss(context: Context, provider: LosslessProvider) {
+        resultNotices.replace(provider, completion = false) { cancelResult(context, provider) }
+    }
+
+    /** The app came on screen: a completion notice has nothing left to say, an alert still does. */
+    internal fun dismissCompletions(context: Context) = resultNotices.clearCompletions { cancelResult(context, it) }
+
+    private fun cancelResult(context: Context, provider: LosslessProvider) {
         runCatching { NotificationManagerCompat.from(context).cancel(provider.id.hashCode()) }
+    }
+
+    private fun postResult(
+        context: Context,
+        provider: LosslessProvider,
+        notification: Notification,
+        completion: Boolean = false,
+    ): Boolean = resultNotices.replace(provider, completion) {
+        runCatching { NotificationManagerCompat.from(context).notify(provider.id.hashCode(), notification) }.isSuccess
     }
 
     /** "18:42", with the date when it isn't today (a session runs hours, so it can end tomorrow). */
@@ -632,15 +712,22 @@ object LosslessRenewLink {
                             app.getString(R.string.lossless_renew_failed, provider.label)
                         }
                     }
-                    val end = provider.session.expiresAtMs.value
-                    when (renewTapFeedback(outcome, LosslessAutoVerify.foreground.value, end)) {
+                    val feedback = renewTapFeedback(
+                        outcome = outcome,
+                        foreground = LosslessAutoVerify.foreground.value,
+                        verified = provider.session.verified.value,
+                        expired = provider.session.expired.value,
+                    )
+                    when (feedback) {
                         RenewTapFeedback.TOAST -> Toast.makeText(app, message, Toast.LENGTH_LONG).show()
                         RenewTapFeedback.NONE -> Unit
-                        RenewTapFeedback.NOTIFY_RENEW_FAILED -> {
-                            val left = ((end ?: 0L) - System.currentTimeMillis()) / 60_000L
-                            LosslessReminderAlarms.notifyFailed(app, provider, left.toInt().coerceAtLeast(1))
-                        }
-                        RenewTapFeedback.NOTIFY_EXPIRED -> LosslessReminderAlarms.notifyExpired(app, provider)
+                        RenewTapFeedback.NOTIFY_RENEWED -> LosslessReminderAlarms.notifySucceeded(
+                            app, provider, (outcome as? LosslessReminders.Outcome.Renewed)?.untilMs,
+                        )
+                        RenewTapFeedback.NOTIFY_RENEW_FAILED -> LosslessReminderAlarms.notifyFailed(
+                            app, provider, minutesLeft(provider.session.expiresAtMs.value, System.currentTimeMillis()),
+                        )
+                        RenewTapFeedback.NOTIFY_EXPIRED -> LosslessReminderAlarms.announceExpired(app, provider)
                     }
                 }
             }

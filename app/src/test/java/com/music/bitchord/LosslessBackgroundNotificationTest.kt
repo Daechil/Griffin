@@ -9,11 +9,14 @@ import com.music.bitchord.data.sources.LosslessReminderAlarms
 import com.music.bitchord.data.sources.LosslessVerifyProgress
 import com.music.bitchord.data.sources.LosslessVerifyStage
 import com.music.bitchord.data.sources.RenewTapFeedback
+import com.music.bitchord.data.sources.ResultNotices
 import com.music.bitchord.data.sources.VerifyNotificationKind
 import com.music.bitchord.data.sources.lossless.LosslessProvider
 import com.music.bitchord.data.sources.lossless.LosslessReminders
 import com.music.bitchord.data.sources.lossless.LosslessStore
 import com.music.bitchord.data.sources.lossless.ZarzSession
+import com.music.bitchord.data.sources.completionText
+import com.music.bitchord.data.sources.minutesLeft
 import com.music.bitchord.data.sources.progressReplacesResult
 import com.music.bitchord.data.sources.renewTapFeedback
 import com.music.bitchord.data.sources.resolveBackgroundProgress
@@ -49,6 +52,10 @@ class LosslessBackgroundNotificationTest {
     private val renewed = mutableListOf<Pair<LosslessProvider, Long>>()
     private val outcomes = mutableListOf<Pair<LosslessProvider, BackgroundVerifyOutcome>>()
     private val dismissed = mutableListOf<LosslessProvider>()
+
+    /** What each source's result ID holds, kept the way the app keeps it. */
+    private val notices = ResultNotices()
+    private val results = mutableMapOf<LosslessProvider, String>()
 
     @Before
     fun wire() {
@@ -91,7 +98,11 @@ class LosslessBackgroundNotificationTest {
                 ops.show.forEach { shade[it.provider] = it.stage; posted += it.provider to it.stage }
             },
             onVerifiedDismissResult = { dismissed += it },
-            onBackgroundRenewed = { p, until -> renewed += p to until },
+            onBackgroundRenewed = { p, until ->
+                renewed += p to until
+                notices.replace(p, completion = true) { results[p] = "renewed" }
+            },
+            onForegroundEntered = { notices.clearCompletions(results::remove) },
         ) {}
         runCurrent()
     }
@@ -371,11 +382,134 @@ class LosslessBackgroundNotificationTest {
     fun `a tapped renewal that ends behind the app is not left to a toast`() {
         val ok = LosslessReminders.Outcome.Renewed(1L)
         val failed = LosslessReminders.Outcome.Failed
-        assertEquals(RenewTapFeedback.TOAST, renewTapFeedback(ok, foreground = true, expiresAtMs = 1L))
-        assertEquals(RenewTapFeedback.TOAST, renewTapFeedback(failed, foreground = true, expiresAtMs = null))
-        assertEquals(RenewTapFeedback.NONE, renewTapFeedback(ok, foreground = false, expiresAtMs = 1L))
-        assertEquals(RenewTapFeedback.NOTIFY_RENEW_FAILED, renewTapFeedback(failed, foreground = false, expiresAtMs = 1L))
-        assertEquals(RenewTapFeedback.NOTIFY_EXPIRED, renewTapFeedback(failed, foreground = false, expiresAtMs = null))
+        fun feedback(outcome: LosslessReminders.Outcome, foreground: Boolean = false) =
+            renewTapFeedback(outcome, foreground, verified = true, expired = false)
+        assertEquals(RenewTapFeedback.TOAST, feedback(ok, foreground = true))
+        assertEquals(RenewTapFeedback.TOAST, feedback(failed, foreground = true))
+        assertEquals(
+            "the central notice is skipped when the app was still open as the new end landed",
+            RenewTapFeedback.NOTIFY_RENEWED,
+            feedback(ok),
+        )
+        assertEquals(RenewTapFeedback.NOTIFY_RENEW_FAILED, feedback(failed))
+    }
+
+    private suspend fun tapFeedbackBehindTheApp(): RenewTapFeedback = renewTapFeedback(
+        outcome = LosslessReminders.renew(tidal),
+        foreground = false,
+        verified = tidal.session.verified.value,
+        expired = tidal.session.expired.value,
+    )
+
+    @Test
+    fun `a tapped renewal that fails for now past the end asks to retry, not that it expired`() = runTest {
+        tidal.session.transportReplyForTest = { _, _, _, _ -> ZarzSession.TestReply(503, "{}") }
+        session(tidal, now.minus(Duration.ofMinutes(5)))
+        assertEquals(RenewTapFeedback.NOTIFY_RENEW_FAILED, tapFeedbackBehindTheApp())
+        assertTrue(tidal.session.verified.value && tidal.session.pastEnd.value)
+        assertNull("no time left to name", minutesLeft(tidal.session.expiresAtMs.value, now.toEpochMilli()))
+        assertEquals(12, minutesLeft(now.toEpochMilli() + 12 * 60_000L, now.toEpochMilli()))
+        assertEquals(1, minutesLeft(now.toEpochMilli() + 5_000L, now.toEpochMilli()))
+    }
+
+    @Test
+    fun `a source switched off during a tapped renewal gets no notice`() = runTest {
+        session(tidal, now.plus(Duration.ofMinutes(40)))
+        val reply = holdReply(tidal)
+        val feedback = backgroundScope.async { tapFeedbackBehindTheApp() }
+        waitFor("the request") { tidal.session.renewing.value }
+        tidal.session.forget()
+        reply.complete(granted())
+        waitFor("the end") { feedback.isCompleted }
+        assertEquals(RenewTapFeedback.NONE, feedback.await())
+        assertEquals(
+            "switched off right after it was renewed",
+            RenewTapFeedback.NONE,
+            renewTapFeedback(LosslessReminders.Outcome.Renewed(1L), foreground = false, verified = false, expired = false),
+        )
+    }
+
+    @Test
+    fun `a tapped renewal that loses the session says it expired`() = runTest {
+        session(tidal, now.minus(Duration.ofMinutes(5)))
+        tidal.session.transportReplyForTest = { _, _, _, _ ->
+            ZarzSession.TestReply(200, """{"challenge_url":"https://example.invalid/check"}""")
+        }
+        assertEquals(RenewTapFeedback.NOTIFY_EXPIRED, tapFeedbackBehindTheApp())
+    }
+
+    private suspend fun loseSession() {
+        session(tidal, now.minus(Duration.ofMinutes(5)))
+        tidal.session.transportReplyForTest = { _, _, _, _ ->
+            ZarzSession.TestReply(200, """{"challenge_url":"https://example.invalid/check"}""")
+        }
+        LosslessReminders.renew(tidal)
+        assertTrue(tidal.session.expired.value)
+    }
+
+    @Test
+    fun `an expiry behind the app is a notification, and a toast only when that is blocked`() = runTest {
+        loseSession()
+        val said = mutableListOf<String>()
+        suspend fun announce(allowed: Boolean) = LosslessReminderAlarms.announceExpired(
+            tidal,
+            notify = { said += "notify"; allowed },
+            toast = { said += "toast" },
+        )
+        announce(allowed = true)
+        assertEquals(listOf("notify"), said)
+
+        said.clear()
+        announce(allowed = false)
+        assertEquals(listOf("notify", "toast"), said)
+
+        said.clear()
+        LosslessAutoVerify.setForegroundForTest(true)
+        announce(allowed = true)
+        assertEquals("back in the app a toast is enough", listOf("toast"), said)
+
+        said.clear()
+        tidal.session.forget()
+        announce(allowed = true)
+        assertTrue("switched off meanwhile", said.isEmpty())
+    }
+
+    @Test
+    fun `a renewal that lands during a cold start leaves no notice once the app is open`() = runTest {
+        val reply = holdReply(tidal)
+        session(tidal, now.minus(Duration.ofMinutes(5))) // reload() starts the re-grant before the first onStart
+        installObservers()
+        waitFor("the request") { tidal.session.renewing.value }
+        reply.complete(granted())
+        waitFor("the notice") { results[tidal] == "renewed" }
+        runCurrent()
+        assertEquals("it stays while the app is not open", "renewed", results[tidal])
+
+        LosslessAutoVerify.setForegroundForTest(true)
+        runCurrent()
+        assertTrue(results.isEmpty())
+    }
+
+    @Test
+    fun `opening the app keeps an alert that replaced a completion notice`() {
+        notices.replace(tidal, completion = true) { results[tidal] = "renewed" }
+        notices.replace(qobuz, completion = true) { results[qobuz] = "renewed" }
+        notices.replace(tidal, completion = false) { results[tidal] = "failed" }
+        notices.clearCompletions(results::remove)
+        assertEquals(mapOf(tidal to "failed"), results)
+
+        results[qobuz] = "posted by something else"
+        notices.clearCompletions(results::remove)
+        assertEquals("each completion is cleared once", 2, results.size)
+    }
+
+    @Test
+    fun `a renewal's end goes in the notice body, where a long date can wrap`() {
+        val string = { id: Int, arg: String -> "$id:$arg" }
+        val (title, body) = completionText("Tidal", "December 27, 6:42 AM", string)
+        assertEquals("${R.string.lossless_renewed_title}:Tidal", title)
+        assertEquals("${R.string.lossless_renewed_body}:December 27, 6:42 AM", body)
+        assertEquals("${R.string.lossless_verify_succeeded_title}:Tidal" to null, completionText("Tidal", null, string))
     }
 
     @Test

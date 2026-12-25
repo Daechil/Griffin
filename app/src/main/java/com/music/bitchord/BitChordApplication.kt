@@ -200,6 +200,7 @@ class BitChordApplication : Application(), SingletonImageLoader.Factory, Configu
                 onBackgroundRenewed = { provider, untilMs ->
                     com.music.bitchord.data.sources.LosslessReminderAlarms.notifySucceeded(this, provider, untilMs)
                 },
+                onForegroundEntered = { com.music.bitchord.data.sources.LosslessReminderAlarms.dismissCompletions(this) },
             )
             // Renews a session before it ends even with the app closed; progress and the result are notifications.
             com.music.bitchord.data.sources.LosslessReminderAlarms.install(this, CoroutineScope(Dispatchers.Main))

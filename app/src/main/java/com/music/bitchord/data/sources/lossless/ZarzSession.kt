@@ -1233,8 +1233,13 @@ class ZarzSession(
         try {
             throttle.beforeRequest(foreground)
             val signed = signedHeaders(currentSnap, "POST", "/v2/session/refresh", text, now.toEpochMilli(), randomHex(12))
-            _renewing.value = true
-            val response = send("POST", "$BASE/session/refresh", text, signed)
+            // Ends before the new end is published and saved, so progress can't come back after the completion notice.
+            val response = try {
+                _renewing.value = true
+                send("POST", "$BASE/session/refresh", text, signed)
+            } finally {
+                _renewing.value = false
+            }
             if (response.code in 200..299) {
                 val fields = parse(response)
                 val candidate = currentSnap.copy(
@@ -1312,8 +1317,6 @@ class ZarzSession(
         } catch (e: Exception) {
             TrackLog.w(TAG, "$appVersion: session refresh failed: ${e.message}")
             RefreshOutcome.Transient(ZarzException("Session refresh failed"))
-        } finally {
-            _renewing.value = false
         }
     }
 
