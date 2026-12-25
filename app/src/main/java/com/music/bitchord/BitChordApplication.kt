@@ -150,11 +150,7 @@ class BitChordApplication : Application(), SingletonImageLoader.Factory, Configu
             SourceRegistry.init(this)
             com.music.bitchord.data.sources.LosslessAutoVerify.load()
             com.music.bitchord.data.sources.LosslessSource.watchExpiry(CoroutineScope(Dispatchers.Main)) { provider ->
-                android.widget.Toast.makeText(
-                    this,
-                    getString(R.string.lossless_verify_expired_notice, provider.label),
-                    android.widget.Toast.LENGTH_LONG,
-                ).show()
+                com.music.bitchord.data.sources.LosslessReminderAlarms.announceExpired(this, provider)
             }
             com.music.bitchord.data.sources.LosslessAutoVerify.install(
                 CoroutineScope(Dispatchers.Main),
@@ -184,7 +180,7 @@ class BitChordApplication : Application(), SingletonImageLoader.Factory, Configu
                     ops.cancel.forEach { provider ->
                         com.music.bitchord.data.sources.LosslessReminderAlarms.cancelVerifying(this, provider)
                     }
-                    ops.show?.let { progress ->
+                    ops.show.forEach { progress ->
                         com.music.bitchord.data.sources.LosslessReminderAlarms.showVerifying(
                             context = this,
                             provider = progress.provider,
@@ -201,8 +197,11 @@ class BitChordApplication : Application(), SingletonImageLoader.Factory, Configu
                 onVerifiedDismissResult = { provider ->
                     com.music.bitchord.data.sources.LosslessReminderAlarms.dismiss(this, provider)
                 },
+                onBackgroundRenewed = { provider, untilMs ->
+                    com.music.bitchord.data.sources.LosslessReminderAlarms.notifySucceeded(this, provider, untilMs)
+                },
             )
-            // Renews a session before it ends even with the app closed; a failure is a notification.
+            // Renews a session before it ends even with the app closed; progress and the result are notifications.
             com.music.bitchord.data.sources.LosslessReminderAlarms.install(this, CoroutineScope(Dispatchers.Main))
             AndroidStreamHooks.initInnerTubeX(this)
             // Its own directory: canvas clips are looping video, not audio, and

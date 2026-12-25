@@ -347,30 +347,43 @@ class LosslessAutoVerifyTest {
 
         // 1. Initial startup null in background -> complete no-op (never wipes existing alerts).
         assertEquals(
-            ProgressNotificationOps(show = null, cancel = emptySet(), nextShown = emptySet()),
-            resolveProgressNotificationOps(prevShown = emptySet(), activeProgress = null, foreground = false),
+            ProgressNotificationOps(show = emptyList(), cancel = emptySet(), nextShown = emptyMap()),
+            resolveProgressNotificationOps(prevShown = emptyMap(), active = emptyMap(), foreground = false),
         )
         // 2. Tidal starts in background -> show Tidal, cancel none.
         assertEquals(
-            ProgressNotificationOps(show = tidal, cancel = emptySet(), nextShown = setOf(LosslessProvider.Tidal)),
-            resolveProgressNotificationOps(prevShown = emptySet(), activeProgress = tidal, foreground = false),
+            ProgressNotificationOps(show = listOf(tidal), cancel = emptySet(), nextShown = shown(tidal)),
+            resolveProgressNotificationOps(prevShown = emptyMap(), active = shown(tidal), foreground = false),
         )
         // 3. Tidal finishes in background -> cancel only Tidal's progress ID.
         assertEquals(
-            ProgressNotificationOps(show = null, cancel = setOf(LosslessProvider.Tidal), nextShown = emptySet()),
-            resolveProgressNotificationOps(prevShown = setOf(LosslessProvider.Tidal), activeProgress = null, foreground = false),
+            ProgressNotificationOps(show = emptyList(), cancel = setOf(LosslessProvider.Tidal), nextShown = emptyMap()),
+            resolveProgressNotificationOps(prevShown = shown(tidal), active = emptyMap(), foreground = false),
         )
         // 4. App returns to foreground while Tidal active -> cancel Tidal progress notification.
         assertEquals(
-            ProgressNotificationOps(show = null, cancel = setOf(LosslessProvider.Tidal), nextShown = emptySet()),
-            resolveProgressNotificationOps(prevShown = setOf(LosslessProvider.Tidal), activeProgress = tidal, foreground = true),
+            ProgressNotificationOps(show = emptyList(), cancel = setOf(LosslessProvider.Tidal), nextShown = emptyMap()),
+            resolveProgressNotificationOps(prevShown = shown(tidal), active = shown(tidal), foreground = true),
         )
         // 5. Queue advances Tidal -> Qobuz in background -> cancel Tidal, show Qobuz.
         assertEquals(
-            ProgressNotificationOps(show = qobuz, cancel = setOf(LosslessProvider.Tidal), nextShown = setOf(LosslessProvider.Qobuz)),
-            resolveProgressNotificationOps(prevShown = setOf(LosslessProvider.Tidal), activeProgress = qobuz, foreground = false),
+            ProgressNotificationOps(show = listOf(qobuz), cancel = setOf(LosslessProvider.Tidal), nextShown = shown(qobuz)),
+            resolveProgressNotificationOps(prevShown = shown(tidal), active = shown(qobuz), foreground = false),
+        )
+        // 6. Qobuz joins while Tidal is unchanged -> only Qobuz is posted, nothing is cancelled.
+        assertEquals(
+            ProgressNotificationOps(show = listOf(qobuz), cancel = emptySet(), nextShown = shown(tidal, qobuz)),
+            resolveProgressNotificationOps(prevShown = shown(tidal), active = shown(tidal, qobuz), foreground = false),
+        )
+        // 7. Tidal moves to its next stage -> posted again on the same ID, not cancelled.
+        val exchanging = tidal.copy(stage = LosslessVerifyStage.EXCHANGING)
+        assertEquals(
+            ProgressNotificationOps(show = listOf(exchanging), cancel = emptySet(), nextShown = shown(exchanging)),
+            resolveProgressNotificationOps(prevShown = shown(tidal), active = shown(exchanging), foreground = false),
         )
     }
+
+    private fun shown(vararg progress: LosslessVerifyProgress) = progress.associateBy { it.provider }
 
     // ---- Plan 5.2 #6: notificationBlockReason -------------------------------
 
@@ -1278,14 +1291,14 @@ class LosslessAutoVerifyTest {
         LosslessAutoVerify.setForegroundForTest(false)
         runCurrent()
         assertEquals(1, opsLog.size)
-        assertEquals(LosslessProvider.Tidal, opsLog[0].show?.provider)
+        assertEquals(LosslessProvider.Tidal, opsLog[0].show.single().provider)
         assertTrue(opsLog[0].cancel.isEmpty())
 
         // Return to foreground -> cancel only Tidal's progress notification.
         LosslessAutoVerify.setForegroundForTest(true)
         runCurrent()
         assertEquals(2, opsLog.size)
-        assertNull(opsLog[1].show)
+        assertTrue(opsLog[1].show.isEmpty())
         assertEquals(setOf(LosslessProvider.Tidal), opsLog[1].cancel)
     }
 
@@ -1373,7 +1386,7 @@ class LosslessAutoVerifyTest {
     }
 
     @Test
-    fun `shouldDismissResultNotificationOnVerified clears stale alerts on foreground or renewal while keeping background 4s success and unverified alerts`() {
+    fun `shouldDismissResultNotificationOnVerified clears stale alerts on foreground or renewal while keeping background success and unverified alerts`() {
         // Foreground automatic / dialog verification -> dismiss stale needs-person/failure alert.
         assertTrue(
             shouldDismissResultNotificationOnVerified(
@@ -1391,7 +1404,8 @@ class LosslessAutoVerifyTest {
                 backgroundSuccessActive = true,
             ),
         )
-        // Session renewal -> dismiss stale failure alert in either foreground or background.
+        // Session renewal -> dismiss stale failure alert in the foreground; in the background the renewal's
+        // own completion notice replaces it on the same ID.
         assertTrue(
             shouldDismissResultNotificationOnVerified(
                 becameVerified = false,
@@ -1400,7 +1414,7 @@ class LosslessAutoVerifyTest {
                 backgroundSuccessActive = false,
             ),
         )
-        assertTrue(
+        assertFalse(
             shouldDismissResultNotificationOnVerified(
                 becameVerified = false,
                 renewed = true,
@@ -1408,7 +1422,7 @@ class LosslessAutoVerifyTest {
                 backgroundSuccessActive = false,
             ),
         )
-        // Background auto-verify / exchange success -> preserve 4s success notification on result ID.
+        // Background auto-verify / exchange success -> preserve success notification on result ID.
         assertFalse(
             shouldDismissResultNotificationOnVerified(
                 becameVerified = true,
@@ -1438,7 +1452,7 @@ class LosslessAutoVerifyTest {
     }
 
     @Test
-    fun `install dismisses stale result notifications on foreground verify and renewal, keeps them on unverified return, and preserves background 4s success`() = runTest {
+    fun `install dismisses stale result notifications on foreground verify and renewal, keeps them on unverified return, and preserves background success`() = runTest {
         val dismissed = mutableListOf<LosslessProvider>()
         val bgOutcomes = mutableListOf<Pair<LosslessProvider, BackgroundVerifyOutcome>>()
         LosslessAutoVerify.install(
@@ -1486,7 +1500,7 @@ class LosslessAutoVerifyTest {
         LosslessProvider.Tidal.session.transportReplyForTest = null
         assertEquals(listOf(LosslessProvider.Tidal), dismissed)
 
-        // 4. Background auto-verify success must keep the 4s success notification (no dismiss call).
+        // 4. Background auto-verify success must keep the success notification (no dismiss call).
         dismissed.clear()
         LosslessAutoVerify.setForegroundForTest(false)
         runCurrent()
@@ -1502,7 +1516,7 @@ class LosslessAutoVerifyTest {
         runCurrent()
         assertEquals(BackgroundVerifyOutcome.Granted, outcome)
         assertEquals(listOf(LosslessProvider.Qobuz to BackgroundVerifyOutcome.Granted), bgOutcomes)
-        assertTrue("background auto-verify success must preserve 4s success notification", dismissed.isEmpty())
+        assertTrue("background auto-verify success must preserve success notification", dismissed.isEmpty())
     }
 
     @Test

@@ -1085,4 +1085,6 @@ Adding: %4$s
     <string name="lock_screen_lyrics_replaces_player">Turning this on turns off the Lock screen player.</string>
     <string name="discord_sign_in_refused">Discord refused this sign-in, so it wasn\'t saved. Sign in again above.</string>
     <string name="discord_sign_in_check_failed">Couldn\'t reach Discord to check this sign-in, so it wasn\'t saved. Check your connection and try again.</string>
+    <string name="lossless_verify_expired_title">%1$s verification expired</string>
+    <string name="lossless_verify_expired_body">Turn it on again in Sources to keep lossless.</string>
 </resources>

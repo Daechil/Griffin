@@ -337,6 +337,14 @@ class ZarzSession(
     /** True while a session is held in storage but its [Record.expiresAt] has already passed. */
     val pastEnd: StateFlow<Boolean> get() = _pastEnd
 
+    private val _renewing = MutableStateFlow(false)
+
+    /**
+     * True only while a `/session/refresh` or silent `/bootstrap` request is on the wire, whoever asked for it
+     * (alarm, reboot, the expiry watcher, or a track request), so background progress never misses a path.
+     */
+    val renewing: StateFlow<Boolean> get() = _renewing
+
     private val _expired = MutableStateFlow(false)
 
     /** The last session ran out or was revoked (not [forget]); cleared once verified again or switched by hand. */
@@ -1026,6 +1034,7 @@ class ZarzSession(
 
         val response = try {
             throttle.beforeRequest(foreground)
+            _renewing.value = true
             send(
                 "GET",
                 "$BASE/bootstrap?app_version=${appVersion.urlEncoded()}&install_id=${snap.installId}",
@@ -1040,6 +1049,8 @@ class ZarzSession(
         } catch (e: IOException) {
             synchronized(stateLock) { lastBootstrapFailureMs = clock() }
             return@withLock RecoveryResult.Transient(e)
+        } finally {
+            _renewing.value = false
         }
 
         if (response.code == 429) {
@@ -1222,6 +1233,7 @@ class ZarzSession(
         try {
             throttle.beforeRequest(foreground)
             val signed = signedHeaders(currentSnap, "POST", "/v2/session/refresh", text, now.toEpochMilli(), randomHex(12))
+            _renewing.value = true
             val response = send("POST", "$BASE/session/refresh", text, signed)
             if (response.code in 200..299) {
                 val fields = parse(response)
@@ -1300,6 +1312,8 @@ class ZarzSession(
         } catch (e: Exception) {
             TrackLog.w(TAG, "$appVersion: session refresh failed: ${e.message}")
             RefreshOutcome.Transient(ZarzException("Session refresh failed"))
+        } finally {
+            _renewing.value = false
         }
     }
 

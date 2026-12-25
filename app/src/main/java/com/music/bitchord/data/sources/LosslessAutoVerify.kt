@@ -22,10 +22,12 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.ContinuationInterceptor
 import kotlin.coroutines.coroutineContext
 
@@ -80,13 +82,13 @@ enum class ForegroundReturnAction {
 }
 
 /**
- * Progress notification diff computed from the previous set of actually-shown progress
- * providers, the current active progress, and whether the app is in the foreground.
+ * Progress notification diff computed from the previously shown progress, the current progress of
+ * every provider, and whether the app is in the foreground.
  */
 data class ProgressNotificationOps(
-    val show: LosslessVerifyProgress?,
+    val show: List<LosslessVerifyProgress>,
     val cancel: Set<LosslessProvider>,
-    val nextShown: Set<LosslessProvider>,
+    val nextShown: Map<LosslessProvider, LosslessVerifyProgress>,
 )
 
 /**
@@ -104,27 +106,47 @@ internal fun shouldRunBackgroundVerify(
 ): Boolean = wanted && !foreground && !verified && !manualDialogOpen && (expired || inPending)
 
 /**
+ * Everything in progress right now, at most one entry per provider. [LosslessAutoVerify.activeProgress]
+ * holds one provider only, so a second one still on the wire is filled in from [inFlight]; session
+ * renewals ([renewing]) come last. A bootstrap for an open captcha dialog is the listener's own, not ours.
+ */
+internal fun resolveBackgroundProgress(
+    auto: LosslessVerifyProgress?,
+    inFlight: Map<LosslessProvider, InFlightKind>,
+    manualDialogOpen: Set<LosslessProvider>,
+    renewLink: LosslessVerifyProgress?,
+    renewing: Set<LosslessProvider>,
+): Map<LosslessProvider, LosslessVerifyProgress> = buildMap {
+    renewing.forEach { put(it, LosslessVerifyProgress(it, LosslessVerifyStage.RENEWING)) }
+    renewLink?.let { put(it.provider, it) }
+    inFlight.forEach { (provider, kind) ->
+        when (kind) {
+            InFlightKind.EXCHANGING -> put(provider, LosslessVerifyProgress(provider, LosslessVerifyStage.EXCHANGING))
+            InFlightKind.BOOTSTRAP -> if (provider !in manualDialogOpen) {
+                put(provider, LosslessVerifyProgress(provider, LosslessVerifyStage.VERIFYING))
+            }
+        }
+    }
+    auto?.let { put(it.provider, it) }
+}
+
+/**
  * Computes progress notification operations so that:
  * - Foreground never shows a progress notification (banner only) and cancels any previously shown one.
- * - Only providers for which a progress notification was actually shown are cancelled (so initial
- *   startup `null` emission is a no-op and never wipes pre-existing notifications).
+ * - Only providers for which a progress notification was actually shown are cancelled (so the initial
+ *   empty startup emission is a no-op and never wipes pre-existing notifications).
+ * - A provider whose progress did not change is not posted again.
  */
 internal fun resolveProgressNotificationOps(
-    prevShown: Set<LosslessProvider>,
-    activeProgress: LosslessVerifyProgress?,
+    prevShown: Map<LosslessProvider, LosslessVerifyProgress>,
+    active: Map<LosslessProvider, LosslessVerifyProgress>,
     foreground: Boolean,
 ): ProgressNotificationOps {
-    if (foreground || activeProgress == null) {
-        return ProgressNotificationOps(
-            show = null,
-            cancel = prevShown,
-            nextShown = emptySet(),
-        )
-    }
+    val next = if (foreground) emptyMap() else active
     return ProgressNotificationOps(
-        show = activeProgress,
-        cancel = prevShown - activeProgress.provider,
-        nextShown = setOf(activeProgress.provider),
+        show = next.values.filter { prevShown[it.provider] != it },
+        cancel = prevShown.keys - next.keys,
+        nextShown = next,
     )
 }
 
@@ -145,9 +167,10 @@ internal fun resolveForegroundReturn(
  * Decides whether a verification or renewal transition should dismiss any stale result
  * notification (needs-person / failure) on the result ID:
  * - Returning to the app without verification (`!becameVerified && !renewed`) keeps still-valid alerts.
- * - Foreground verification (automatic, dialog), renewal, or background external verification dismisses stale alerts.
+ * - Foreground verification (automatic, dialog) or renewal, or background external verification dismisses stale alerts.
+ * - A background renewal posts its own completion notice, which replaces the result ID.
  * - Background auto-verify / grant exchange success (`!foreground && backgroundSuccessActive`) keeps
- *   the 4-second success notification that already replaces the result ID.
+ *   the success notification that already replaces the result ID.
  */
 internal fun shouldDismissResultNotificationOnVerified(
     becameVerified: Boolean,
@@ -155,7 +178,7 @@ internal fun shouldDismissResultNotificationOnVerified(
     foreground: Boolean,
     backgroundSuccessActive: Boolean,
 ): Boolean = when {
-    renewed -> true
+    renewed -> foreground
     !becameVerified -> false
     !foreground && backgroundSuccessActive -> false
     else -> true
@@ -175,6 +198,7 @@ object LosslessAutoVerify {
 
     /** How long a broker challenge URL stays reusable before a fresh `/bootstrap` is required. */
     internal const val CHALLENGE_URL_TTL_MS = 3 * 60_000L
+    private const val FOREGROUND_GRACE_MS = 1_500L
 
     private data class CachedChallenge(
         val url: String,
@@ -265,6 +289,7 @@ object LosslessAutoVerify {
         onProgressNotificationOps: (ProgressNotificationOps) -> Unit = {},
         onSourceCancelled: (LosslessProvider) -> Unit = {},
         onVerifiedDismissResult: (LosslessProvider) -> Unit = {},
+        onBackgroundRenewed: (LosslessProvider, Long) -> Unit = { _, _ -> },
         verificationUrl: suspend (LosslessProvider) -> String = { it.session.verificationUrl() },
         observe: (DefaultLifecycleObserver) -> Unit = { ProcessLifecycleOwner.get().lifecycle.addObserver(it) },
     ) {
@@ -280,13 +305,23 @@ object LosslessAutoVerify {
         // Central progress notification sync: notifications only in background, and only cancel
         // providers that actually had a progress notification posted.
         scope.launch {
-            var prevShown = emptySet<LosslessProvider>()
-            combine(_foreground, _activeProgress, LosslessRenewLink.activeProgress) { fg, auto, renew ->
-                Triple(fg, auto, renew)
-            }.distinctUntilChanged().collect { (fg, auto, renew) ->
-                val ops = resolveProgressNotificationOps(prevShown, auto ?: renew, fg)
+            var prevShown = emptyMap<LosslessProvider, LosslessVerifyProgress>()
+            // `verified` drops at once when the source is switched off, before the abandoned request returns.
+            val renewing = combine(
+                LosslessProvider.all.map { provider ->
+                    combine(provider.session.renewing, provider.session.verified) { active, held ->
+                        provider.takeIf { active && held }
+                    }
+                },
+            ) { it.filterNotNull().toSet() }
+            val active = combine(
+                _activeProgress, _inFlight, _manualDialogOpen, LosslessRenewLink.activeProgress, renewing,
+                ::resolveBackgroundProgress,
+            )
+            combine(_foreground, active, ::Pair).distinctUntilChanged().collect { (fg, progress) ->
+                val ops = resolveProgressNotificationOps(prevShown, progress, fg)
                 prevShown = ops.nextShown
-                if (ops.show != null || ops.cancel.isNotEmpty()) {
+                if (ops.show.isNotEmpty() || ops.cancel.isNotEmpty()) {
                     onProgressNotificationOps(ops)
                 }
             }
@@ -304,7 +339,8 @@ object LosslessAutoVerify {
             }
 
             // Verified or renewed -> reset alert sound suppression and dismiss stale
-            // needs-person/failure result notifications (while preserving a background 4s success alert).
+            // needs-person/failure result notifications (while preserving a background success alert).
+            // A renewal that lands in the background says so, whichever path ran it.
             scope.launch {
                 var wasVerified = provider.session.verified.value
                 var lastKnownExpiry = provider.session.expiresAtMs.value
@@ -347,6 +383,7 @@ object LosslessAutoVerify {
                             ) {
                                 onVerifiedDismissResult(provider)
                             }
+                            if (renewed && !_foreground.value) onBackgroundRenewed(provider, expiry)
                         }
                     }
                 }
@@ -680,7 +717,8 @@ object LosslessAutoVerify {
                 is BootstrapResult.Failed -> BackgroundVerifyOutcome.Failed(result.message)
             }
         } finally {
-            if (!_foreground.value) clearProgress(provider)
+            // Back in the foreground the queued host owns the progress; with nothing queued, nobody would clear it.
+            if (!_foreground.value || provider !in _pending.value) clearProgress(provider)
         }
 
         // Returned to foreground while /bootstrap was in flight: the foreground host shares
@@ -877,6 +915,13 @@ object LosslessAutoVerify {
             }
         }
     }
+
+    /**
+     * Whether the app is on screen, allowing for a cold start: a session found lost while the process comes up
+     * is reported before the activity's first onStart.
+     */
+    internal suspend fun settledForeground(graceMs: Long = FOREGROUND_GRACE_MS): Boolean =
+        withTimeoutOrNull(graceMs) { _foreground.first { it } } ?: false
 
     internal fun setForegroundForTest(inForeground: Boolean) {
         _foreground.value = inForeground
