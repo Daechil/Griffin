@@ -1486,6 +1486,7 @@ object SourceResolver {
         // Do not search or try alternate names for an unidentified external substitution.
         if (source.kind != SourceKind.YOUTUBE && TrackMatcher.isUnnamed(target.artist)) return null
         if (source is LosslessSource && (!source.provider.session.verified.value || source.provider.session.isRefused())) {
+            LosslessAutoVerify.onTrackWithoutSession(source.provider)
             return null
         }
         return coroutineScope {

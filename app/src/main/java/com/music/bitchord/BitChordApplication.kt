@@ -74,6 +74,7 @@ class BitChordApplication : Application(), SingletonImageLoader.Factory, Configu
         super.onCreate()
         // First: a crash anywhere after this is kept for the next launch to show.
         com.music.bitchord.data.CrashRecord.install(this)
+        MainScreenLifecycle.install(this)
         // The player is drawn by the shared UI module; this is what it reads
         // underneath — settings, the Canvas decoder, outputs, the party.
         AndroidStreamHooks.installEarly()
@@ -201,6 +202,7 @@ class BitChordApplication : Application(), SingletonImageLoader.Factory, Configu
                     com.music.bitchord.data.sources.LosslessReminderAlarms.notifySucceeded(this, provider, untilMs)
                 },
                 onForegroundEntered = { com.music.bitchord.data.sources.LosslessReminderAlarms.dismissCompletions(this) },
+                runChallenge = { _, url -> com.music.bitchord.auth.runBackgroundChallenge(this, url) },
             )
             // Renews a session before it ends even with the app closed; progress and the result are notifications.
             com.music.bitchord.data.sources.LosslessReminderAlarms.install(this, CoroutineScope(Dispatchers.Main))

@@ -582,6 +582,7 @@ private fun SilentLosslessVerify(provider: LosslessProvider, onDone: () -> Unit,
         delay(SILENT_MS)
         if (!stopped && gate.tryClaimManualFallback()) {
             TrackLog.d(TAG, "Auto verify ${provider.label}: needs a person")
+            LosslessAutoVerify.markChallengeTried(provider, current)
             settled = true
             clearIndicators()
             onNeedsPerson(current)

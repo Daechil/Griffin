@@ -4,8 +4,11 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Bitmap
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import android.view.ViewGroup
 import android.webkit.JavascriptInterface
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -73,6 +76,8 @@ internal fun <V : WebView> V.loadVerification(
     onGrant: (String) -> Unit,
 ): V = apply {
     var granted = false
+    // Not View.post: in the background the page is in no window, and a view in none never runs what is posted to it.
+    val main = Handler(Looper.getMainLooper())
 
     /** True when [target] is not a web page this WebView should load. */
     fun intercept(target: String, fromBridge: Boolean): Boolean {
@@ -98,7 +103,7 @@ internal fun <V : WebView> V.loadVerification(
         object {
             @JavascriptInterface
             fun postMessage(message: String) {
-                post {
+                main.post {
                     val host = this@apply.url?.let { Uri.parse(it).host }
                     if (host.equals(BROKER_HOST, ignoreCase = true)) intercept(message, fromBridge = true)
                 }
@@ -125,6 +130,12 @@ internal fun <V : WebView> V.loadVerification(
             if (request?.isForMainFrame == true && !granted && (errorResponse?.statusCode ?: 0) >= 400) {
                 onMainFrameError("HTTP ${errorResponse?.statusCode}")
             }
+        }
+
+        // Unhandled, a page renderer the system kills takes the app, and the music, down with it.
+        override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+            if (!granted) onMainFrameError(null)
+            return true
         }
     }
     loadUrl(url)

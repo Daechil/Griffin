@@ -3,7 +3,7 @@ package com.music.bitchord.data.sources
 import android.os.SystemClock
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
-import androidx.lifecycle.ProcessLifecycleOwner
+import com.music.bitchord.MainScreenLifecycle
 import com.music.bitchord.data.TrackLog
 import com.music.bitchord.data.runCatchingCancellable
 import com.music.bitchord.data.sources.lossless.LosslessProvider
@@ -16,6 +16,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -70,6 +71,13 @@ sealed interface BackgroundVerifyOutcome {
     data object Granted : BackgroundVerifyOutcome
     data class NeedsPerson(val challengeUrl: String?) : BackgroundVerifyOutcome
     data class Failed(val message: String?) : BackgroundVerifyOutcome
+}
+
+/** How the broker's page ended with nobody there to answer it. */
+sealed interface ChallengeResult {
+    data class Passed(val grant: String) : ChallengeResult
+    data object NeedsPerson : ChallengeResult
+    data class Unreachable(val message: String?) : ChallengeResult
 }
 
 /** What [com.music.bitchord.auth.SilentLosslessVerify] should do when returning to foreground. */
@@ -188,9 +196,9 @@ internal fun shouldDismissResultNotificationOnVerified(
  * KO: the listener's choice to keep Tidal and Qobuz verified without going to
  * Sources. With it on, an ended session leaves the source's switch on: while
  * the app is open a theme-coloured top banner tracks silent checks (and hands
- * off to the manual captcha dialog when needed), and while in the background a
- * quiet progress notification follows broker verification and posts a single
- * result alert per source.
+ * off to the manual captcha dialog when needed), and while in the background the
+ * same check runs with no screen: a quiet progress notification follows it, and a
+ * single result alert per source says how it ended.
  */
 object LosslessAutoVerify {
     private const val KEY = "ko_auto_verify"
@@ -200,9 +208,14 @@ object LosslessAutoVerify {
     internal const val CHALLENGE_URL_TTL_MS = 3 * 60_000L
     private const val FOREGROUND_GRACE_MS = 1_500L
 
+    /** Waits before a check that failed in the background (no network, a busy broker) is tried again. */
+    internal val RETRY_DELAYS_MS = listOf(1L, 5L, 15L, 30L, 60L).map { it * 60_000L }
+
+    /** [tried]: the page was already opened and did not pass by itself. */
     private data class CachedChallenge(
         val url: String,
         val recordedAtMs: Long,
+        val tried: Boolean = false,
     )
 
     private class ActiveExchange(
@@ -223,6 +236,7 @@ object LosslessAutoVerify {
     private val backgroundSuccessPosted = mutableSetOf<LosslessProvider>()
     private val activeBootstraps = mutableMapOf<LosslessProvider, Deferred<BootstrapResult>>()
     private val activeExchanges = mutableMapOf<LosslessProvider, ActiveExchange>()
+    private val activeChallenges = mutableMapOf<LosslessProvider, Deferred<ChallengeResult>>()
 
     /** Monotonic deep-sleep-aware clock seam in milliseconds for deterministic JVM unit tests. */
     internal var clock: () -> Long = SystemClock::elapsedRealtime
@@ -265,7 +279,7 @@ object LosslessAutoVerify {
     private val _manualVerifyRequested = MutableStateFlow<Set<LosslessProvider>>(emptySet())
     internal val manualVerifyRequested: StateFlow<Set<LosslessProvider>> = _manualVerifyRequested.asStateFlow()
 
-    /** Follows whether the app is on screen. */
+    /** Follows whether the app's own screen is up: the lock screen player is not, see [MainScreenLifecycle]. */
     private val foregroundObserver = object : DefaultLifecycleObserver {
         override fun onStart(owner: LifecycleOwner) { _foreground.value = true }
         override fun onStop(owner: LifecycleOwner) { _foreground.value = false }
@@ -278,9 +292,11 @@ object LosslessAutoVerify {
 
     /**
      * After [SourceRegistry.init], with [scope] on the main thread. This is called
-     * from the startup thread, so the observer is added from [scope]: the process
+     * from the startup thread, so the observer is added from [scope]: a
      * lifecycle throws for one added on any other thread, and auto verify would
      * then never see the app open.
+     *
+     * [runChallenge] opens the broker's page in the background; without it, a challenge goes straight to a person.
      */
     fun install(
         scope: CoroutineScope,
@@ -292,7 +308,8 @@ object LosslessAutoVerify {
         onBackgroundRenewed: (LosslessProvider, Long) -> Unit = { _, _ -> },
         onForegroundEntered: () -> Unit = {},
         verificationUrl: suspend (LosslessProvider) -> String = { it.session.verificationUrl() },
-        observe: (DefaultLifecycleObserver) -> Unit = { ProcessLifecycleOwner.get().lifecycle.addObserver(it) },
+        runChallenge: suspend (LosslessProvider, String) -> ChallengeResult = { _, _ -> ChallengeResult.NeedsPerson },
+        observe: (DefaultLifecycleObserver) -> Unit = { MainScreenLifecycle.lifecycle.addObserver(it) },
     ) {
         appScope = scope
         backgroundOutcomeCallback = onBackgroundOutcome
@@ -432,36 +449,61 @@ object LosslessAutoVerify {
                     )
                 }.distinctUntilChanged().collect { due ->
                     if (due) {
-                        bgSequenceMutex.withLock {
-                            val stillWanted = _enabled.value && SourceRegistry.configs.value.any {
-                                it.kind == LosslessSource.kindOf(provider) && it.enabled
-                            }
-                            val stillDue = shouldRunBackgroundVerify(
-                                wanted = stillWanted,
-                                foreground = _foreground.value,
-                                verified = provider.session.verified.value,
-                                expired = provider.session.expired.value,
-                                inPending = provider in _pending.value,
-                                manualDialogOpen = provider in _manualDialogOpen.value,
+                        verifyInBackground(provider) {
+                            tryInBackground(
+                                provider = provider,
+                                verificationUrl = verificationUrl,
+                                runChallenge = runChallenge,
+                                onOutcome = onBackgroundOutcome,
                             )
-                            if (stillDue) {
-                                try {
-                                    tryInBackground(
-                                        provider = provider,
-                                        verificationUrl = verificationUrl,
-                                        onOutcome = onBackgroundOutcome,
-                                    )
-                                } catch (e: CancellationException) {
-                                    // Cancelling the shared bootstrap Deferred when a source or
-                                    // auto-verify is toggled off must not kill this collector;
-                                    // rethrow only if the collector's own scope was cancelled.
-                                    coroutineContext.ensureActive()
-                                }
-                            }
                         }
                     }
                 }
             }
+        }
+    }
+
+    private fun switchedOn(provider: LosslessProvider): Boolean = _enabled.value && SourceRegistry.configs.value.any {
+        it.kind == LosslessSource.kindOf(provider) && it.enabled
+    }
+
+    /**
+     * Runs [attempt] while [provider]'s check is due, and again after each of [RETRY_DELAYS_MS] while it fails:
+     * nothing else would, since a source that stays due is never reported due twice. One that needs a person
+     * has said so, and waits for them.
+     */
+    private suspend fun verifyInBackground(provider: LosslessProvider, attempt: suspend () -> BackgroundVerifyOutcome?) {
+        fun due(retry: Boolean) = shouldRunBackgroundVerify(
+            wanted = switchedOn(provider),
+            foreground = _foreground.value,
+            verified = provider.session.verified.value,
+            // The failed attempt left the queue, but is still owed its retry.
+            expired = provider.session.expired.value || retry,
+            inPending = provider in _pending.value,
+            manualDialogOpen = provider in _manualDialogOpen.value,
+        )
+        for (wait in listOf(0L) + RETRY_DELAYS_MS) {
+            val retry = wait > 0L
+            if (retry) {
+                val called = withTimeoutOrNull(wait) {
+                    combine(_foreground, _enabled, SourceRegistry.configs, provider.session.verified) { _, _, _, _ -> due(retry = true) }
+                        .first { !it }
+                }
+                if (called != null) return
+            }
+            val outcome = bgSequenceMutex.withLock {
+                if (!due(retry)) return
+                try {
+                    attempt()
+                } catch (e: CancellationException) {
+                    // Cancelling the shared bootstrap Deferred when a source or
+                    // auto-verify is toggled off must not kill this collector;
+                    // rethrow only if the collector's own scope was cancelled.
+                    coroutineContext.ensureActive()
+                    null
+                }
+            }
+            if (outcome !is BackgroundVerifyOutcome.Failed) return
         }
     }
 
@@ -475,8 +517,10 @@ object LosslessAutoVerify {
 
     private fun cancelProviderState(provider: LosslessProvider) {
         val bootstrapToCancel: Deferred<BootstrapResult>?
+        val challengeToCancel: Deferred<ChallengeResult>?
         synchronized(queueLock) {
             bootstrapToCancel = activeBootstraps.remove(provider)
+            challengeToCancel = activeChallenges.remove(provider)
             if (_inFlight.value[provider] == InFlightKind.BOOTSTRAP) {
                 _inFlight.value = _inFlight.value - provider
             }
@@ -486,6 +530,7 @@ object LosslessAutoVerify {
             _manualVerifyRequested.value = _manualVerifyRequested.value - provider
         }
         bootstrapToCancel?.cancel()
+        challengeToCancel?.cancel()
         finished(provider)
     }
 
@@ -691,6 +736,7 @@ object LosslessAutoVerify {
     internal suspend fun tryInBackground(
         provider: LosslessProvider,
         verificationUrl: suspend (LosslessProvider) -> String = { it.session.verificationUrl() },
+        runChallenge: suspend (LosslessProvider, String) -> ChallengeResult = { _, _ -> ChallengeResult.NeedsPerson },
         onOutcome: (LosslessProvider, BackgroundVerifyOutcome, Boolean) -> Unit = { p, outcome, alreadyAlerted ->
             backgroundOutcomeCallback(p, outcome, alreadyAlerted)
         },
@@ -700,25 +746,39 @@ object LosslessAutoVerify {
         }
         if (blocked) return null
 
-        val cachedChallenge = synchronized(queueLock) { freshChallengeUrlLocked(provider) }
-        if (cachedChallenge != null) {
-            TrackLog.d(TAG, "Auto verify ${provider.label} in the background: reusing cached challenge")
-            if (!_foreground.value) {
-                val alreadyAlerted = markAndCheckAlreadyAlerted(provider)
-                if (provider !in _manualDialogOpen.value) finished(provider)
-                val outcome = BackgroundVerifyOutcome.NeedsPerson(cachedChallenge)
-                onOutcome(provider, outcome, alreadyAlerted)
-                return outcome
-            }
-            return BackgroundVerifyOutcome.NeedsPerson(cachedChallenge)
-        }
-
-        reportStage(provider, LosslessVerifyStage.VERIFYING)
+        val cached = synchronized(queueLock) { freshChallengeLocked(provider) }
+        if (cached != null) TrackLog.d(TAG, "Auto verify ${provider.label} in the background: reusing cached challenge")
+        if (cached?.tried != true) reportStage(provider, LosslessVerifyStage.VERIFYING)
         val outcome = try {
-            when (val result = awaitBootstrap(provider, verificationUrl)) {
+            when (val result = cached?.let { BootstrapResult.Challenge(it.url) } ?: awaitBootstrap(provider, verificationUrl)) {
                 BootstrapResult.Granted -> BackgroundVerifyOutcome.Granted
-                is BootstrapResult.Challenge -> BackgroundVerifyOutcome.NeedsPerson(result.url)
                 is BootstrapResult.Failed -> BackgroundVerifyOutcome.Failed(result.message)
+                is BootstrapResult.Challenge -> when (
+                    val page = if (cached?.tried == true) ChallengeResult.NeedsPerson else openChallenge(provider, result.url, runChallenge)
+                ) {
+                    // The exchange reports its own result, wherever the app is by then.
+                    is ChallengeResult.Passed -> {
+                        TrackLog.d(TAG, "Auto verify ${provider.label} in the background: passed without a person")
+                        exchangeGrant(provider, page.grant).join()
+                        return if (provider.session.verified.value) {
+                            BackgroundVerifyOutcome.Granted
+                        } else {
+                            BackgroundVerifyOutcome.Failed(null)
+                        }
+                    }
+                    is ChallengeResult.Unreachable -> {
+                        clearChallengeUrl(provider, result.url)
+                        // The app's own page may have spent the kept address before it was left; ask for a new one.
+                        if (cached != null) return tryInBackground(provider, verificationUrl, runChallenge, onOutcome)
+                        BackgroundVerifyOutcome.Failed(page.message)
+                    }
+                    ChallengeResult.NeedsPerson -> {
+                        markChallengeTried(provider, result.url)
+                        BackgroundVerifyOutcome.NeedsPerson(result.url)
+                    }
+                    // Back in the app, which runs the check itself.
+                    null -> BackgroundVerifyOutcome.NeedsPerson(result.url)
+                }
             }
         } finally {
             // Back in the foreground the queued host owns the progress; with nothing queued, nobody would clear it.
@@ -756,14 +816,56 @@ object LosslessAutoVerify {
         return outcome
     }
 
+    /**
+     * [runChallenge] on [url], dropped (null) as soon as the app is open again. Switching the source or auto verify
+     * off cancels it, so a grant that comes too late is never exchanged for a source no longer wanted.
+     */
+    private suspend fun openChallenge(
+        provider: LosslessProvider,
+        url: String,
+        runChallenge: suspend (LosslessProvider, String) -> ChallengeResult,
+    ): ChallengeResult? = coroutineScope {
+        val page = async(start = CoroutineStart.LAZY) { runChallenge(provider, url) }
+        synchronized(queueLock) { activeChallenges[provider] = page }
+        val opened = launch {
+            _foreground.first { it }
+            page.cancel()
+        }
+        try {
+            val result = page.await()
+            if (synchronized(queueLock) { activeChallenges[provider] !== page }) throw CancellationException("Switched off")
+            result
+        } catch (e: CancellationException) {
+            ensureActive()
+            if (!_foreground.value) throw e
+            null
+        } finally {
+            opened.cancel()
+            synchronized(queueLock) { if (activeChallenges[provider] === page) activeChallenges.remove(provider) }
+        }
+    }
+
+    /**
+     * A track is being looked up and [provider], switched on, has no session to answer with. One lost in an earlier
+     * run of the app is not [com.music.bitchord.data.sources.lossless.ZarzSession.expired] in this one, so with the
+     * app never opened (playback resumed from a headset or the notification) nothing else asks for its check. Once
+     * per loss: a check that ended without a session has alerted, and is not run again for every track.
+     */
+    internal fun onTrackWithoutSession(provider: LosslessProvider) {
+        if (_foreground.value || provider.session.verified.value || !switchedOn(provider)) return
+        val asked = synchronized(queueLock) { provider in alertedProviders || provider in _inFlight.value }
+        if (!asked) request(provider)
+    }
+
     fun setEnabled(on: Boolean) {
         _enabled.value = on
         LosslessStore.write(KEY, if (on) "1" else null)
         if (!on) {
-            val toCancel: List<Deferred<BootstrapResult>>
+            val toCancel: List<Deferred<*>>
             synchronized(queueLock) {
-                toCancel = activeBootstraps.values.toList()
+                toCancel = activeBootstraps.values + activeChallenges.values
                 activeBootstraps.clear()
+                activeChallenges.clear()
                 _inFlight.value = _inFlight.value.filterValues { it == InFlightKind.EXCHANGING }
                 lastChallengeUrl.clear()
                 alertedProviders.clear()
@@ -837,10 +939,17 @@ object LosslessAutoVerify {
         }
     }
 
-    private fun freshChallengeUrlLocked(provider: LosslessProvider): String? {
+    /** [url]'s page was opened and did not pass by itself: only a person can, so it is not opened unseen again. */
+    internal fun markChallengeTried(provider: LosslessProvider, url: String) {
+        synchronized(queueLock) {
+            lastChallengeUrl[provider]?.takeIf { it.url == url }?.let { lastChallengeUrl[provider] = it.copy(tried = true) }
+        }
+    }
+
+    private fun freshChallengeLocked(provider: LosslessProvider): CachedChallenge? {
         val entry = lastChallengeUrl[provider] ?: return null
         val ageMs = clock() - entry.recordedAtMs
-        if (ageMs in 0 until CHALLENGE_URL_TTL_MS) return entry.url
+        if (ageMs in 0 until CHALLENGE_URL_TTL_MS) return entry
         lastChallengeUrl.remove(provider)
         return null
     }
@@ -851,7 +960,7 @@ object LosslessAutoVerify {
             if (direct) {
                 _manualVerifyRequested.value = _manualVerifyRequested.value - provider
             }
-            direct to freshChallengeUrlLocked(provider)
+            direct to freshChallengeLocked(provider)?.url
         }
 
     /**
@@ -932,11 +1041,12 @@ object LosslessAutoVerify {
     }
 
     internal fun resetForTest() {
-        val bootstraps: List<Deferred<BootstrapResult>>
+        val bootstraps: List<Deferred<*>>
         val exchanges: List<Job>
         synchronized(queueLock) {
-            bootstraps = activeBootstraps.values.toList()
+            bootstraps = activeBootstraps.values + activeChallenges.values
             activeBootstraps.clear()
+            activeChallenges.clear()
             exchanges = activeExchanges.values.map { entry ->
                 entry.settled = true
                 entry.listeners.clear()
