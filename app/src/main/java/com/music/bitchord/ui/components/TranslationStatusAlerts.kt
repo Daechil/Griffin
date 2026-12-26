@@ -70,6 +70,8 @@ private class StatusWords(
             answer.byGemini && answer.model == com.music.bitchord.data.lyrics.GeminiClient.GEMINI_35_FLASH_LITE -> "Gemini 3.5 Flash-Lite"
             answer.byGemini && answer.model == com.music.bitchord.data.lyrics.GeminiClient.GEMINI_FLASH_LITE -> "Gemini 2.5 Flash-Lite"
             answer.byGemini && answer.model == com.music.bitchord.data.lyrics.GeminiClient.GEMINI_FLASH -> "Gemini 2.5 Flash"
+            answer.byGemini && answer.model == com.music.bitchord.data.lyrics.GeminiClient.GEMINI_HELIUM -> "Gemini 4 Helium"
+            answer.byGemini && answer.model == com.music.bitchord.data.lyrics.GeminiClient.GEMINI_4_NEON -> "Gemini 4 Neon"
             answer.byGemini -> "Gemini"
             answer.model == LyricsTranslation.CLAUDE_SONNET -> sonnet
             answer.model == LyricsTranslation.CLAUDE_SONNET_LEGACY -> "Sonnet 5.5"

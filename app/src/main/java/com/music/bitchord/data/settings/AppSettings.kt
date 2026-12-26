@@ -1171,21 +1171,28 @@ object AppSettings {
      * plus Grounding search unit rates:
      * - `gemini-3.5-flash-lite`: $0.30/1M in, $2.50/1M out (incl. thoughts), $0.03/1M cached (10%), $14/1,000 search queries.
      * - `gemini-2.5-flash-lite`: $0.10/1M in, $0.40/1M out (incl. thoughts), $0.01/1M cached (10%), $35/1,000 grounded prompts.
+     * - `gemini-helium`: $1.50/1M in, $7.50/1M out (incl. thoughts), $0.075/1M cached (5%), $14/1,000 search queries.
+     * - `gemini-4-neon` (paid tier only): $3.00/1M in, $15.00/1M out (incl. thoughts), $0.15/1M cached (5%), $14/1,000 search queries.
      */
     fun geminiPricePerMillion(model: String): Pair<Double, Double> {
         val read = com.music.bitchord.data.lyrics.LyricsTranslation.CACHE_READ_SUFFIX
         if (model.endsWith(read)) {
             val base = model.removeSuffix(read)
-            return geminiPricePerMillion(base).first * 0.10 to 0.0
+            val cachedShare = if (com.music.bitchord.data.lyrics.GeminiClient.isGemini4Model(base)) 0.05 else 0.10
+            return geminiPricePerMillion(base).first * cachedShare to 0.0
         }
         if (model == GEMINI_SEARCH_MODEL) return 14_000.0 to 0.0
         if (model.startsWith(GEMINI_SEARCH_MODEL_PREFIX)) {
             val searchModel = model.removePrefix(GEMINI_SEARCH_MODEL_PREFIX)
-            val per1k = if (com.music.bitchord.data.lyrics.GeminiClient.isGemini35Model(searchModel)) 14_000.0 else 35_000.0
+            val perQuery = com.music.bitchord.data.lyrics.GeminiClient.isGemini35Model(searchModel) ||
+                com.music.bitchord.data.lyrics.GeminiClient.isGemini4Model(searchModel)
+            val per1k = if (perQuery) 14_000.0 else 35_000.0
             return per1k to 0.0
         }
         return when (model) {
             com.music.bitchord.data.lyrics.GeminiClient.GEMINI_FLASH_LITE -> 0.10 to 0.40
+            com.music.bitchord.data.lyrics.GeminiClient.GEMINI_HELIUM -> 1.50 to 7.50
+            com.music.bitchord.data.lyrics.GeminiClient.GEMINI_4_NEON -> 3.00 to 15.00
             com.music.bitchord.data.lyrics.GeminiClient.GEMINI_35_FLASH_LITE,
             com.music.bitchord.data.lyrics.GeminiClient.GEMINI_FLASH,
             -> 0.30 to 2.50
@@ -2032,13 +2039,13 @@ object AppSettings {
             prefs.getString(KEY_AI_PROVIDER, null),
         )
         geminiApiKey.value = aiSecureSecrets?.getString(KEY_GEMINI_API_KEY, "").orEmpty()
+        geminiFreeTier.value = prefs.getBoolean(KEY_GEMINI_FREE_TIER, true)
         val rawGeminiModel = prefs.getString(KEY_GEMINI_MODEL, null)
-        val sanitizedGeminiModel = com.music.bitchord.data.lyrics.GeminiClient.sanitizeModel(rawGeminiModel)
+        val sanitizedGeminiModel = com.music.bitchord.data.lyrics.GeminiClient.modelForTier(rawGeminiModel, geminiFreeTier.value)
         geminiModel.value = sanitizedGeminiModel
         if (rawGeminiModel != null && rawGeminiModel != sanitizedGeminiModel) {
             prefs.edit().putString(KEY_GEMINI_MODEL, sanitizedGeminiModel).apply()
         }
-        geminiFreeTier.value = prefs.getBoolean(KEY_GEMINI_FREE_TIER, true)
         geminiUsage.value = readClaudeUsageFrom(KEY_GEMINI_USAGE)
         geminiPaidUsage.value = readClaudeUsageFrom(KEY_GEMINI_PAID_USAGE)
         geminiTodayRequests.value = prefs.getString(KEY_GEMINI_TODAY_REQUESTS, null)?.let { raw ->
@@ -2975,8 +2982,10 @@ object AppSettings {
         return true
     }
 
+    /** Saves the Gemini model. A paid-only model is not taken on the free tier: the current one stays. */
     fun setGeminiModel(value: String) {
         val safe = com.music.bitchord.data.lyrics.GeminiClient.sanitizeModel(value)
+        if (geminiFreeTier.value && com.music.bitchord.data.lyrics.GeminiClient.isPaidOnly(safe)) return
         geminiModel.value = safe
         if (this::prefs.isInitialized) {
             prefs.edit().putString(KEY_GEMINI_MODEL, safe).apply()
@@ -2984,7 +2993,10 @@ object AppSettings {
         com.music.bitchord.data.lyrics.LyricsTranslation.geminiModel = safe
     }
 
+    /** Saves the tier. Turning the free tier on moves a paid-only model to the default one first. */
     fun setGeminiFreeTier(value: Boolean) {
+        val usable = com.music.bitchord.data.lyrics.GeminiClient.modelForTier(geminiModel.value, value)
+        if (usable != geminiModel.value) setGeminiModel(usable)
         geminiFreeTier.value = value
         if (this::prefs.isInitialized) {
             prefs.edit().putBoolean(KEY_GEMINI_FREE_TIER, value).apply()

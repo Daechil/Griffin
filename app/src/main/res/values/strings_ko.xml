@@ -1055,6 +1055,12 @@ Adding: %4$s
     <string name="gemini_model_flash_detail">Legacy model superseded by Gemini 3.5 Flash-Lite since December 2026.</string>
     <string name="gemini_model_flash_lite">Gemini 2.5 Flash-Lite</string>
     <string name="gemini_model_flash_lite_detail">Lightweight legacy 2.5 model (requires prior 2.5 account access; $0 on free tier, paid ~$0.10/1M in, $0.40/1M out).</string>
+    <string name="gemini_model_helium">Gemini 4 Helium</string>
+    <string name="gemini_model_helium_detail">Gemini 4 model for the free and paid tiers ($0 on free tier; paid ~$1.50/1M in, $7.50/1M out). About 3–5x the paid price of 3.5 Flash-Lite.</string>
+    <string name="gemini_model_neon">Gemini 4 Neon</string>
+    <string name="gemini_model_neon_detail">Paid tier only. The most expensive choice, and it always thinks before answering, so it can be slower (~$3.00/1M in, $15.00/1M out).</string>
+    <string name="gemini_model_neon_needs_paid">Gemini 4 Neon is paid only, so the model was not changed. If your Google AI Studio project has billing on, turn off “Using Gemini free tier” and choose it again.</string>
+    <string name="gemini_free_tier_model_switched">Gemini 4 Neon is not available on the free tier, so the model was changed to Gemini 3.5 Flash-Lite.</string>
     <string name="gemini_free_tier">Using Gemini free tier</string>
     <string name="gemini_free_tier_subtitle_on">$0 (free tier) · %1$d successful requests today on this device (PT midnight reset). Free-tier requests have daily limits and inputs may be used to improve Google services.</string>
     <string name="gemini_free_tier_subtitle_off">Paid estimate this month: %1$s · %2$d successful requests today (PT).</string>
@@ -1078,8 +1084,8 @@ Adding: %4$s
     <string name="gemini_key_guide_step3_title">Copy and paste into Griffin</string>
     <string name="gemini_key_guide_step3_body">Copy the AIza… or AQ.… key and paste it into Griffin\'s Gemini API key dialog.</string>
     <string name="song_background_cost_gemini_free">Google Search Grounding ($0 within free quota)</string>
-    <string name="song_background_cost_gemini_paid">Google Search Grounding (list price: ~$0.014/query on 3.5 · ~$0.035/prompt on 2.5)</string>
-    <string name="song_background_gemini_free35_unavailable">New Google Search song background lookups are skipped on the Gemini 3.5 Flash-Lite free tier. Saved backgrounds and regular translation, pronunciation, and explanations still work.</string>
+    <string name="song_background_cost_gemini_paid">Google Search Grounding (list price: ~$0.014/query on 3.5 and 4 · ~$0.035/prompt on 2.5)</string>
+    <string name="song_background_gemini_free35_unavailable">New Google Search song background lookups are skipped on the free tier of Gemini 3.5 Flash-Lite and Gemini 4 Helium. Saved backgrounds and regular translation, pronunciation, and explanations still work.</string>
     <string name="discord_session_expired">Sign-in expired. Tap to sign in again.</string>
     <string name="lock_screen_player_replaces_lyrics">Turning this on turns off Lock screen lyrics.</string>
     <string name="lock_screen_lyrics_replaces_player">Turning this on turns off the Lock screen player.</string>

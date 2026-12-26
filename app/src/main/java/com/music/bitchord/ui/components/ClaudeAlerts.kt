@@ -108,7 +108,7 @@ object KoAlerts {
     /** Gemini API key dialog (hosted in ClaudeAlerts to keep MainActivity bytecode untouched). */
     val geminiKey = MutableStateFlow(false)
 
-    /** Gemini model selector alert (Gemini 2.5 Flash / Gemini 2.5 Flash-Lite). */
+    /** Gemini model selector alert: one choice for each of [GeminiClient.ALLOWED_MODELS]. */
     val geminiModel = MutableStateFlow(false)
 
     /** Gemini monthly usage and today's request count window. */
@@ -348,10 +348,7 @@ fun ClaudeAlerts(
         BackHandler { KoAlerts.geminiModel.value = false }
         val context = LocalContext.current
         val selected by AppSettings.geminiModel.collectAsStateWithLifecycle()
-        val options = listOf(
-            com.music.bitchord.data.lyrics.GeminiClient.GEMINI_35_FLASH_LITE,
-            com.music.bitchord.data.lyrics.GeminiClient.GEMINI_FLASH_LITE,
-        )
+        val options = com.music.bitchord.data.lyrics.GeminiClient.ALLOWED_MODELS.toList()
         val labels = options.associateWith { stringResource(com.music.bitchord.ui.screens.geminiModelLabelRes(it)) }
         val details = options.associateWith { stringResource(com.music.bitchord.ui.screens.geminiModelDetailRes(it)) }
         ChoiceAlert(
@@ -364,6 +361,7 @@ fun ClaudeAlerts(
             detail = { details[it] },
             onSelect = {
                 AppSettings.setGeminiModel(it)
+                if (AppSettings.geminiModel.value != it) KoNotice.show(context.getString(R.string.gemini_model_neon_needs_paid))
                 ClaudeKeyCheck.forgetGeminiModelGone(context)
                 KoAlerts.geminiModel.value = false
             },
@@ -664,6 +662,8 @@ private fun ClaudeLogWindow(onDismiss: () -> Unit) {
     val gemini35FlashLiteLabel = stringResource(R.string.gemini_model_35_flash_lite)
     val geminiFlashLabel = stringResource(R.string.gemini_model_flash)
     val geminiFlashLiteLabel = stringResource(R.string.gemini_model_flash_lite)
+    val geminiHeliumLabel = stringResource(R.string.gemini_model_helium)
+    val geminiNeonLabel = stringResource(R.string.gemini_model_neon)
     // Every label the lines can need, resolved up front: the loop below is not
     // where composable calls belong, and a failure kind is one of a few.
     val failureLabels = com.music.bitchord.data.lyrics.ClaudeFailure.entries.associateWith { claudeFailureLabel(it) }
@@ -714,6 +714,8 @@ private fun ClaudeLogWindow(onDismiss: () -> Unit) {
             com.music.bitchord.data.lyrics.GeminiClient.GEMINI_35_FLASH_LITE -> gemini35FlashLiteLabel
             com.music.bitchord.data.lyrics.GeminiClient.GEMINI_FLASH -> geminiFlashLabel
             com.music.bitchord.data.lyrics.GeminiClient.GEMINI_FLASH_LITE -> geminiFlashLiteLabel
+            com.music.bitchord.data.lyrics.GeminiClient.GEMINI_HELIUM -> geminiHeliumLabel
+            com.music.bitchord.data.lyrics.GeminiClient.GEMINI_4_NEON -> geminiNeonLabel
             else -> entry.model
         } + (entry.responseModel?.takeIf { it.isNotBlank() && it != entry.model }?.let { " → $it" } ?: "")
         val outcome = entry.failureKind?.let { "✗ ${failureLabels[it].orEmpty()}" } ?: "✓ $okText"
@@ -1129,6 +1131,8 @@ private fun GeminiUsageWindow(onDismiss: () -> Unit) {
     val flash35LiteLabel = stringResource(R.string.gemini_model_35_flash_lite)
     val flashLabel = stringResource(R.string.gemini_model_flash)
     val flashLiteLabel = stringResource(R.string.gemini_model_flash_lite)
+    val heliumLabel = stringResource(R.string.gemini_model_helium)
+    val neonLabel = stringResource(R.string.gemini_model_neon)
     val webSearchLabel = stringResource(R.string.song_background_usage_label)
     val webSearchCount = stringResource(R.string.song_background_usage_count)
     val cacheReadCount = stringResource(R.string.claude_usage_cache_read)
@@ -1142,6 +1146,8 @@ private fun GeminiUsageWindow(onDismiss: () -> Unit) {
             com.music.bitchord.data.lyrics.GeminiClient.GEMINI_35_FLASH_LITE -> flash35LiteLabel
             com.music.bitchord.data.lyrics.GeminiClient.GEMINI_FLASH_LITE -> flashLiteLabel
             com.music.bitchord.data.lyrics.GeminiClient.GEMINI_FLASH -> flashLabel
+            com.music.bitchord.data.lyrics.GeminiClient.GEMINI_HELIUM -> heliumLabel
+            com.music.bitchord.data.lyrics.GeminiClient.GEMINI_4_NEON -> neonLabel
             else -> base
         }
         if (model.endsWith(com.music.bitchord.data.lyrics.LyricsTranslation.CACHE_READ_SUFFIX)) {

@@ -66,15 +66,24 @@ object GeminiClient {
     /** Legacy 2.5 Flash model id; [sanitizeModel] migrates saved values to [GEMINI_35_FLASH_LITE]. */
     const val GEMINI_FLASH = "gemini-2.5-flash"
 
+    /** Gemini 4 model on the free and paid tiers. */
+    const val GEMINI_HELIUM = "gemini-helium"
+
+    /** Gemini 4 model on the paid tier only; see [isPaidOnly]. */
+    const val GEMINI_4_NEON = "gemini-4-neon"
+
     /** Default model selected for new and migrated configurations. */
     const val DEFAULT_MODEL = GEMINI_35_FLASH_LITE
 
     /** Strict allowlist of fixed, validated Gemini model IDs. */
-    val ALLOWED_MODELS: Set<String> = linkedSetOf(GEMINI_35_FLASH_LITE, GEMINI_FLASH_LITE)
+    val ALLOWED_MODELS: Set<String> = linkedSetOf(GEMINI_35_FLASH_LITE, GEMINI_FLASH_LITE, GEMINI_HELIUM, GEMINI_4_NEON)
 
     /** Fixed production HTTPS endpoint; never mutated by tests. */
     private const val PRODUCTION_BASE_URL = "https://generativelanguage.googleapis.com"
     internal const val DEFAULT_BASE_URL = PRODUCTION_BASE_URL
+
+    /** Gemini 4's single-request output cap. Thinking counts toward it, so Google advises against lower limits. */
+    private const val GEMINI_4_MAX_OUTPUT_TOKENS = 65_536
 
     private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
     private val json = Json { ignoreUnknownKeys = true }
@@ -246,12 +255,21 @@ object GeminiClient {
 
     fun isGemini35Model(model: String): Boolean = model == GEMINI_35_FLASH_LITE
 
+    fun isGemini4Model(model: String): Boolean = model == GEMINI_HELIUM || model == GEMINI_4_NEON
+
+    /** True for models Google does not offer on the free tier. */
+    fun isPaidOnly(model: String): Boolean = model == GEMINI_4_NEON
+
+    /** [sanitizeModel], with a paid-only model replaced by [DEFAULT_MODEL] on the free tier. */
+    fun modelForTier(model: String?, freeTier: Boolean): String =
+        sanitizeModel(model).let { if (freeTier && isPaidOnly(it)) DEFAULT_MODEL else it }
+
     /**
-     * Returns `false` for free-tier [GEMINI_35_FLASH_LITE] where Google Search Grounding
-     * is unavailable, and `true` otherwise (paid 3.5 Flash-Lite, and free/paid 2.5 Flash-Lite).
+     * Google Search Grounding is available to every model on the paid tier,
+     * and on the free tier only to 2.5 Flash-Lite.
      */
     fun supportsGoogleSearch(model: String, freeTier: Boolean): Boolean =
-        !(sanitizeModel(model) == GEMINI_35_FLASH_LITE && freeTier)
+        !freeTier || sanitizeModel(model) == GEMINI_FLASH_LITE
 
     private fun isLoopbackHttp(url: String): Boolean {
         if (!url.startsWith("http://", ignoreCase = true)) return false
@@ -305,12 +323,12 @@ object GeminiClient {
         else -> if (model == GEMINI_FLASH_LITE) 512 else 1_024
     }
 
-    /** Thinking level for Gemini 3.5 models (`thinkingLevel`). */
-    internal fun thinkingLevelFor(purpose: String): String = when (purpose) {
+    /** Thinking level for Gemini 3.5 and 4 models (`thinkingLevel`). [GEMINI_4_NEON] refuses `MINIMAL`. */
+    internal fun thinkingLevelFor(purpose: String, model: String): String = when (purpose) {
         ClaudeDiagnostics.PURPOSE_ORIGINAL_NAME,
         ClaudeDiagnostics.PURPOSE_SPOTIFY,
         ClaudeDiagnostics.PURPOSE_READING,
-        -> "MINIMAL"
+        -> if (model == GEMINI_4_NEON) "LOW" else "MINIMAL"
         else -> "LOW"
     }
 
@@ -338,14 +356,15 @@ object GeminiClient {
         useGoogleSearch: Boolean,
         includeResponseSchema: Boolean,
     ): JsonObject {
-        val is35 = isGemini35Model(model)
-        val thinkingHeadroom = if (is35) {
-            if (thinkingLevelFor(purpose) == "MINIMAL") 0 else 1_024
+        val is4 = isGemini4Model(model)
+        val usesThinkingLevel = is4 || isGemini35Model(model)
+        val thinkingHeadroom = if (usesThinkingLevel) {
+            if (thinkingLevelFor(purpose, model) == "MINIMAL") 0 else 1_024
         } else {
             thinkingBudgetFor(purpose, model)
         }
         // Reserve output headroom on top of thinking so structured JSON is not cut off.
-        val effectiveMaxTokens = (maxTokens + thinkingHeadroom).coerceAtLeast(maxTokens)
+        val effectiveMaxTokens = if (is4) GEMINI_4_MAX_OUTPUT_TOKENS else (maxTokens + thinkingHeadroom).coerceAtLeast(maxTokens)
         return buildJsonObject {
             putJsonObject("systemInstruction") {
                 putJsonArray("parts") {
@@ -377,10 +396,11 @@ object GeminiClient {
             }
             putJsonObject("generationConfig") {
                 put("maxOutputTokens", effectiveMaxTokens)
-                put("temperature", temperatureFor(purpose))
+                // Gemini 4 takes no sampling parameters.
+                if (!is4) put("temperature", temperatureFor(purpose))
                 putJsonObject("thinkingConfig") {
-                    if (is35) {
-                        put("thinkingLevel", thinkingLevelFor(purpose))
+                    if (usesThinkingLevel) {
+                        put("thinkingLevel", thinkingLevelFor(purpose, model))
                     } else {
                         put("thinkingBudget", thinkingBudgetFor(purpose, model))
                     }
@@ -433,10 +453,10 @@ object GeminiClient {
         val domains = parseGroundingDomains(grounding)
         val queryCount = (grounding?.get("webSearchQueries") as? JsonArray)?.size ?: 0
         val effectiveModel = modelVersion ?: model
-        // Gemini 3.5 bills per search query ($14/1,000 queries); Gemini 2.5 bills per grounded prompt ($35/1,000 prompts).
+        // Gemini 3.5 and 4 bill per search query ($14/1,000 queries); Gemini 2.5 bills per grounded prompt ($35/1,000 prompts).
         val searches = when {
             queryCount <= 0 && domains.isEmpty() -> null
-            isGemini35Model(effectiveModel) -> if (queryCount > 0) queryCount else 1
+            isGemini35Model(effectiveModel) || isGemini4Model(effectiveModel) || isGemini4Model(model) -> if (queryCount > 0) queryCount else 1
             else -> 1
         }
         val totalPromptTokens = usage?.get("promptTokenCount")?.jsonPrimitive?.longOrNull?.coerceAtLeast(0L)
@@ -716,6 +736,9 @@ object GeminiClient {
         if (key.isEmpty()) return AiCallResult(null, ClaudeFailure.KEY_REJECTED, AiProviderId.GEMINI)
         if (key == rejectedKey) {
             return done(ClaudeFailure.KEY_REJECTED, detail = "not sent: Gemini key was refused earlier", sent = false)
+        }
+        if (freeTierAtStart && isPaidOnly(safeModel)) {
+            return done(ClaudeFailure.BAD_REQUEST, detail = "not sent: $safeModel is paid-tier only", sent = false)
         }
         if (useGoogleSearch && !supportsGoogleSearch(safeModel, freeTierAtStart)) {
             return done(

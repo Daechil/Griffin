@@ -175,6 +175,14 @@ fun GeminiFreeTierRow(title: String) {
         com.music.bitchord.data.settings.AppSettings.geminiRequestsToday()
     }
     val format = koFormat()
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val setFreeTier = { on: Boolean ->
+        val before = com.music.bitchord.data.settings.AppSettings.geminiModel.value
+        com.music.bitchord.data.settings.AppSettings.setGeminiFreeTier(on)
+        if (com.music.bitchord.data.settings.AppSettings.geminiModel.value != before) {
+            KoNotice.show(context.getString(com.music.bitchord.R.string.gemini_free_tier_model_switched))
+        }
+    }
     val subtitle = if (freeTier) {
         androidx.compose.ui.res.stringResource(com.music.bitchord.R.string.gemini_free_tier_subtitle_on, countToday)
     } else {
@@ -195,10 +203,10 @@ fun GeminiFreeTierRow(title: String) {
         trailing = {
             IosSwitch(
                 checked = freeTier,
-                onCheckedChange = com.music.bitchord.data.settings.AppSettings::setGeminiFreeTier,
+                onCheckedChange = setFreeTier,
             )
         },
-        onClick = { com.music.bitchord.data.settings.AppSettings.setGeminiFreeTier(!freeTier) },
+        onClick = { setFreeTier(!freeTier) },
     )
 }
 

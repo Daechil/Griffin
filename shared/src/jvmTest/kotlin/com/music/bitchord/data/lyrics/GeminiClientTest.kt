@@ -1155,4 +1155,185 @@ class GeminiClientTest {
         )
         assertEquals(listOf("namu.wiki", "Wikipedia", "나무위키"), claudeStored.sources)
     }
+
+    @Test
+    fun `Gemini 4 models join the allowlist while default, migration and rejection stay the same`() {
+        assertEquals("gemini-helium", GeminiClient.sanitizeModel("gemini-helium"))
+        assertEquals("gemini-4-neon", GeminiClient.sanitizeModel(" gemini-4-neon "))
+        assertEquals(
+            setOf("gemini-3.5-flash-lite", "gemini-2.5-flash-lite", "gemini-helium", "gemini-4-neon"),
+            GeminiClient.ALLOWED_MODELS,
+        )
+        assertEquals("gemini-3.5-flash-lite", GeminiClient.DEFAULT_MODEL)
+        assertEquals("gemini-3.5-flash-lite", GeminiClient.sanitizeModel("gemini-2.5-flash"))
+        for (bad in listOf(null, "", "gemini-4-helium", "gemini-4-neon/../x", "gemini-4-neon?key=1", "GEMINI-HELIUM")) {
+            assertEquals("gemini-3.5-flash-lite", GeminiClient.sanitizeModel(bad), "must fall back for $bad")
+        }
+
+        for (model in listOf("gemini-helium", "gemini-4-neon")) {
+            assertEquals(
+                "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent",
+                GeminiClient.endpointUrl(model, baseOverride = null),
+            )
+            assertFailsWith<IllegalArgumentException> { GeminiClient.endpointUrl(model, baseOverride = "http://example.com") }
+        }
+        assertFailsWith<IllegalArgumentException> { GeminiClient.endpointUrl("gemini-4-neon/../x") }
+    }
+
+    @Test
+    fun `every allowed Gemini model has its own translation, reading, furigana, meaning and background cache`() {
+        val models = listOf("gemini-3.5-flash-lite", "gemini-2.5-flash-lite", "gemini-helium", "gemini-4-neon")
+        val keysOf = listOf<(String) -> String>(
+            { LyricsTranslation.geminiTranslationCachePrefix("t", it) },
+            { LyricsTranslation.geminiReadingCachePrefix("t", it) },
+            { LyricsTranslation.geminiFuriganaCachePrefix("t", it) },
+            { LyricsTranslation.geminiMeaningCachePrefix("t", it) },
+            { SongBackgrounds.geminiKeyOf("Song", "Artist", it) },
+        )
+        for (keyOf in keysOf) assertEquals(models.size, models.map(keyOf).toSet().size)
+        assertEquals("gemini\u0000gemini-helium\u0000auto\u0000natural\u0000t", LyricsTranslation.geminiTranslationCachePrefix("t", "gemini-helium"))
+    }
+
+    /** Sends one real request to the MockWebServer and returns the JSON body that went out. */
+    private suspend fun sentBody(model: String, purpose: String, search: Boolean = false): JsonObject {
+        server.enqueue(MockResponse().setResponseCode(200).setBody(geminiOkResponse("""{"answer":"ok"}""", modelVersion = model)))
+        val res = GeminiClient.ask(
+            purpose = purpose,
+            system = "sys",
+            model = model,
+            input = "in",
+            schema = simpleSchema(),
+            maxTokens = 4_000,
+            useGoogleSearch = search,
+        ) { text, _ -> LyricsTranslation.Parsed(text) }
+        assertNull(res.failure, "$model/$purpose")
+        val request = assertNotNull(server.takeRequest(5, TimeUnit.SECONDS), "$model/$purpose was not sent")
+        assertEquals("/v1beta/models/$model:generateContent", request.path)
+        assertEquals(geminiKey, request.getHeader("x-goog-api-key"))
+        return json.parseToJsonElement(request.body.readUtf8()).jsonObject
+    }
+
+    @Test
+    fun `Gemini 4 requests use a supported thinkingLevel, the full output cap and no sampling parameters`() = runBlocking {
+        val quick = listOf(
+            ClaudeDiagnostics.PURPOSE_ORIGINAL_NAME,
+            ClaudeDiagnostics.PURPOSE_SPOTIFY,
+            ClaudeDiagnostics.PURPOSE_READING,
+        )
+        val careful = listOf(
+            ClaudeDiagnostics.PURPOSE_TRANSLATE,
+            ClaudeDiagnostics.PURPOSE_FURIGANA,
+            ClaudeDiagnostics.PURPOSE_MEANING,
+            ClaudeDiagnostics.PURPOSE_BACKGROUND,
+            ClaudeDiagnostics.PURPOSE_QUEUE,
+        )
+        for ((model, freeTier) in listOf("gemini-helium" to true, "gemini-helium" to false, "gemini-4-neon" to false)) {
+            LyricsTranslation.geminiFreeTier = freeTier
+            for (purpose in quick + careful) {
+                val config = sentBody(model, purpose)["generationConfig"]!!.jsonObject
+                val label = "$model/$purpose/free=$freeTier"
+                val expected = if (model == "gemini-helium" && purpose in quick) "MINIMAL" else "LOW"
+                assertEquals("""{"thinkingLevel":"$expected"}""", config["thinkingConfig"].toString(), label)
+                assertEquals("65536", config["maxOutputTokens"]?.jsonPrimitive?.content, label)
+                for (sampling in listOf("temperature", "topP", "topK")) assertNull(config[sampling], "$label sent $sampling")
+                assertEquals("application/json", config["responseMimeType"]?.jsonPrimitive?.content, label)
+                assertNotNull(config["responseSchema"], label)
+            }
+        }
+    }
+
+    @Test
+    fun `Gemini 3-5 and 2-5 request settings are unchanged`() = runBlocking {
+        for (freeTier in listOf(true, false)) {
+            LyricsTranslation.geminiFreeTier = freeTier
+            suspend fun config(model: String, purpose: String): JsonObject {
+                val config = sentBody(model, purpose)["generationConfig"]!!.jsonObject
+                return JsonObject(config.filterKeys { it in setOf("maxOutputTokens", "temperature", "thinkingConfig") })
+            }
+            assertEquals(
+                """{"maxOutputTokens":5024,"temperature":0.3,"thinkingConfig":{"thinkingLevel":"LOW"}}""",
+                config("gemini-3.5-flash-lite", ClaudeDiagnostics.PURPOSE_TRANSLATE).toString(),
+            )
+            assertEquals(
+                """{"maxOutputTokens":4000,"temperature":0.1,"thinkingConfig":{"thinkingLevel":"MINIMAL"}}""",
+                config("gemini-3.5-flash-lite", ClaudeDiagnostics.PURPOSE_READING).toString(),
+            )
+            assertEquals(
+                """{"maxOutputTokens":4512,"temperature":0.3,"thinkingConfig":{"thinkingBudget":512}}""",
+                config("gemini-2.5-flash-lite", ClaudeDiagnostics.PURPOSE_TRANSLATE).toString(),
+            )
+            assertEquals(
+                """{"maxOutputTokens":4000,"temperature":0.1,"thinkingConfig":{"thinkingBudget":0}}""",
+                config("gemini-2.5-flash-lite", ClaudeDiagnostics.PURPOSE_READING).toString(),
+            )
+        }
+    }
+
+    @Test
+    fun `Gemini 4 grounds with Google Search on the paid tier only`() = runBlocking {
+        for (model in listOf("gemini-helium", "gemini-4-neon")) {
+            assertFalse(GeminiClient.supportsGoogleSearch(model, freeTier = true), model)
+            assertTrue(GeminiClient.supportsGoogleSearch(model, freeTier = false), model)
+
+            LyricsTranslation.geminiFreeTier = false
+            val tools = sentBody(model, ClaudeDiagnostics.PURPOSE_BACKGROUND, search = true)["tools"]
+            assertEquals("""[{"google_search":{}}]""", tools.toString(), model)
+
+            LyricsTranslation.geminiFreeTier = true
+            val before = server.requestCount
+            val blocked = GeminiClient.ask(
+                purpose = ClaudeDiagnostics.PURPOSE_BACKGROUND,
+                system = "sys",
+                model = model,
+                input = "in",
+                schema = simpleSchema(),
+                useGoogleSearch = true,
+            ) { text, _ -> LyricsTranslation.Parsed(text) }
+            assertEquals(ClaudeFailure.BAD_REQUEST, blocked.failure, model)
+            assertEquals(before, server.requestCount, "$model must not search on the free tier")
+        }
+    }
+
+    @Test
+    fun `Gemini 4 counts every search query, also when the answer names a dated model version`() = runBlocking {
+        val billed = mutableListOf<Pair<String, Int>>()
+        GeminiClient.usageSink = { model, _, _, _, _, searches, _ -> billed += model to searches }
+        LyricsTranslation.geminiFreeTier = false
+        val grounding = """{"webSearchQueries":["q1","q2","q3"],"groundingChunks":[]}"""
+        for ((model, version) in listOf("gemini-helium" to "gemini-helium", "gemini-4-neon" to "gemini-4-neon-001")) {
+            server.enqueue(MockResponse().setResponseCode(200).setBody(geminiOkResponse("""{"answer":"ok"}""", groundingJson = grounding, modelVersion = version)))
+            GeminiClient.ask(
+                purpose = ClaudeDiagnostics.PURPOSE_BACKGROUND,
+                system = "sys",
+                model = model,
+                input = "in",
+                schema = simpleSchema(),
+                useGoogleSearch = true,
+            ) { text, _ -> LyricsTranslation.Parsed(text) }
+        }
+        assertEquals(listOf("gemini-helium" to 3, "gemini-4-neon" to 3), billed)
+    }
+
+    @Test
+    fun `free tier never sends a paid-only gemini-4-neon request or counts it as usage`() = runBlocking {
+        var counted = 0
+        GeminiClient.usageSink = { _, _, _, _, _, _, _ -> counted++ }
+        ClaudeDiagnostics.clear()
+        LyricsTranslation.geminiFreeTier = true
+        val res = GeminiClient.ask(
+            purpose = ClaudeDiagnostics.PURPOSE_TRANSLATE,
+            system = "sys",
+            model = "gemini-4-neon",
+            input = "SECRET_LYRIC_LINE",
+            schema = simpleSchema(),
+        ) { text, _ -> LyricsTranslation.Parsed(text) }
+        assertNull(res.value)
+        assertEquals(ClaudeFailure.BAD_REQUEST, res.failure)
+        assertEquals(0, server.requestCount)
+        assertEquals(0, counted)
+        assertFalse(GeminiClient.keyRejected.value)
+        val entry = ClaudeDiagnostics.entries.value.first()
+        assertEquals("gemini-4-neon", entry.model)
+        assertEquals("not sent: gemini-4-neon is paid-tier only", entry.detail)
+    }
 }

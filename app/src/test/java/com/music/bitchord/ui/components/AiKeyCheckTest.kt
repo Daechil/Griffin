@@ -370,6 +370,107 @@ class AiKeyCheckTest {
         )
     }
 
+    @Test
+    fun `Gemini 4 cost uses list prices, 5 percent cached input and per-query search`() {
+        fun cost(model: String, input: Long = 0, output: Long = 0, cached: Long = 0, searches: Int = 0) =
+            AppSettings.geminiRequestCostUsd(model, input, output, cached, searches)
+        val million = 1_000_000L
+
+        assertEquals(1.50, cost("gemini-helium", input = million), 1e-9)
+        assertEquals(7.50, cost("gemini-helium", output = million), 1e-9)
+        assertEquals(0.075, cost("gemini-helium", cached = million), 1e-9)
+        assertEquals(0.028, cost("gemini-helium", searches = 2), 1e-9)
+
+        assertEquals(3.00, cost("gemini-4-neon", input = million), 1e-9)
+        assertEquals(15.00, cost("gemini-4-neon", output = million), 1e-9)
+        assertEquals(0.15, cost("gemini-4-neon", cached = million), 1e-9)
+        assertEquals(0.028, cost("gemini-4-neon", searches = 2), 1e-9)
+
+        // 3.5 and 2.5 keep their 10 percent cached price and search rates.
+        assertEquals(0.03, cost("gemini-3.5-flash-lite", cached = million), 1e-9)
+        assertEquals(0.01, cost("gemini-2.5-flash-lite", cached = million), 1e-9)
+        assertEquals(0.014, cost("gemini-3.5-flash-lite", searches = 1), 1e-9)
+        assertEquals(0.035, cost("gemini-2.5-flash-lite", searches = 1), 1e-9)
+    }
+
+    @Test
+    fun `Gemini 4 usage bills thoughts as output and adds up the same today and this month`() {
+        AppSettings.resetGeminiUsage()
+        AppSettings.setGeminiFreeTier(false)
+        AppSettings.recordGeminiUsage("gemini-4-neon", 100_000, 10_000, 10_000, 200_000, 3, freeTier = false)
+        // $0.30 input + $0.30 output and thoughts + $0.03 cached + $0.042 searches
+        assertEquals(0.672, AppSettings.geminiSpentTodayUsd(), 1e-9)
+        assertEquals(0.672, AppSettings.geminiEstimatedUsdThisMonth(), 1e-9)
+        assertEquals(100_000L, AppSettings.geminiPaidUsage.value.inputTokens)
+
+        // The free tier covers Helium: counted as a request, never as money.
+        AppSettings.recordGeminiUsage("gemini-helium", 100_000, 10_000, 0, 0, 0, freeTier = true)
+        assertEquals(0.672, AppSettings.geminiPaidUsdThisMonth(), 1e-9)
+        assertEquals(2, AppSettings.geminiRequestsToday())
+    }
+
+    @Test
+    fun `free tier and paid-only Neon can never be set together`() {
+        fun state() = Triple(AppSettings.geminiModel.value, LyricsTranslation.geminiModel, AppSettings.geminiFreeTier.value)
+
+        // Picking Neon on the free tier leaves the current choice alone.
+        AppSettings.setGeminiFreeTier(true)
+        AppSettings.setGeminiModel("gemini-2.5-flash-lite")
+        AppSettings.setGeminiModel("gemini-4-neon")
+        assertEquals(Triple("gemini-2.5-flash-lite", "gemini-2.5-flash-lite", true), state())
+
+        // On the paid tier it can be picked.
+        AppSettings.setGeminiFreeTier(false)
+        AppSettings.setGeminiModel("gemini-4-neon")
+        assertEquals(Triple("gemini-4-neon", "gemini-4-neon", false), state())
+
+        // Going back to the free tier moves Neon to the default model, and it does not come back by itself.
+        AppSettings.setGeminiFreeTier(true)
+        assertEquals(Triple("gemini-3.5-flash-lite", "gemini-3.5-flash-lite", true), state())
+        AppSettings.setGeminiFreeTier(false)
+        assertEquals(Triple("gemini-3.5-flash-lite", "gemini-3.5-flash-lite", false), state())
+
+        // Helium works on both tiers.
+        AppSettings.setGeminiModel("gemini-helium")
+        AppSettings.setGeminiFreeTier(true)
+        assertEquals(Triple("gemini-helium", "gemini-helium", true), state())
+    }
+
+    @Test
+    fun `saved or imported settings load into a valid Gemini tier and model`() {
+        fun loaded(vararg saved: Pair<String, Any?>): Pair<String, String?> {
+            val prefs = FakeSharedPreferences(mutableMapOf(*saved))
+            AppSettings.attachPrefsForTest(prefs, FakeSharedPreferences())
+            assertEquals(AppSettings.geminiModel.value, LyricsTranslation.geminiModel)
+            return AppSettings.geminiModel.value to prefs.getString("ko_gemini_model", null)
+        }
+        val default = "gemini-3.5-flash-lite"
+        assertEquals(default to null, loaded())
+        assertEquals("gemini-4-neon" to "gemini-4-neon", loaded("ko_gemini_model" to "gemini-4-neon", "ko_gemini_free_tier" to false))
+        assertEquals(default to default, loaded("ko_gemini_model" to "gemini-4-neon", "ko_gemini_free_tier" to true))
+        // No saved tier means the free tier.
+        assertEquals(default to default, loaded("ko_gemini_model" to "gemini-4-neon"))
+        assertEquals("gemini-helium" to "gemini-helium", loaded("ko_gemini_model" to "gemini-helium"))
+        assertEquals(default to default, loaded("ko_gemini_model" to "gemini-2.5-flash", "ko_gemini_free_tier" to false))
+    }
+
+    @Test
+    fun `every selectable Gemini model has its own label and description, and Helium search follows the tier`() {
+        val models = GeminiClient.ALLOWED_MODELS
+        assertTrue(models.containsAll(listOf("gemini-helium", "gemini-4-neon")))
+        assertEquals(models.size, models.map { com.music.bitchord.ui.screens.geminiModelLabelRes(it) }.toSet().size)
+        assertEquals(models.size, models.map { com.music.bitchord.ui.screens.geminiModelDetailRes(it) }.toSet().size)
+
+        assertEquals(
+            com.music.bitchord.R.string.song_background_gemini_free35_unavailable,
+            songBackgroundGeminiDetailRes("gemini-helium", geminiFreeTier = true),
+        )
+        assertEquals(
+            com.music.bitchord.R.string.song_background_cost_gemini_paid,
+            songBackgroundGeminiDetailRes("gemini-helium", geminiFreeTier = false),
+        )
+    }
+
     private class FakeSharedPreferences(
         private val map: MutableMap<String, Any?> = LinkedHashMap(),
     ) : SharedPreferences {

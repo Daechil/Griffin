@@ -1647,7 +1647,7 @@ fun SettingsScreen(
                     }
                     if (geminiApiKey.isNotBlank()) {
                         val geminiModelTitle = stringResource(R.string.gemini_model)
-                        row(geminiModelTitle, "gemini", "model", "flash", "lite", "ai") {
+                        row(geminiModelTitle, "gemini", "model", "flash", "lite", "helium", "neon", "ai") {
                             SettingsRow(
                                 icon = SfIcons.AutoAwesome,
                                 title = geminiModelTitle,
@@ -4838,12 +4838,16 @@ internal fun claudeModelDetailRes(model: String): Int =
 internal fun geminiModelLabelRes(model: String): Int = when (model) {
     com.music.bitchord.data.lyrics.GeminiClient.GEMINI_FLASH_LITE -> R.string.gemini_model_flash_lite
     com.music.bitchord.data.lyrics.GeminiClient.GEMINI_FLASH -> R.string.gemini_model_flash
+    com.music.bitchord.data.lyrics.GeminiClient.GEMINI_HELIUM -> R.string.gemini_model_helium
+    com.music.bitchord.data.lyrics.GeminiClient.GEMINI_4_NEON -> R.string.gemini_model_neon
     else -> R.string.gemini_model_35_flash_lite
 }
 
 internal fun geminiModelDetailRes(model: String): Int = when (model) {
     com.music.bitchord.data.lyrics.GeminiClient.GEMINI_FLASH_LITE -> R.string.gemini_model_flash_lite_detail
     com.music.bitchord.data.lyrics.GeminiClient.GEMINI_FLASH -> R.string.gemini_model_flash_detail
+    com.music.bitchord.data.lyrics.GeminiClient.GEMINI_HELIUM -> R.string.gemini_model_helium_detail
+    com.music.bitchord.data.lyrics.GeminiClient.GEMINI_4_NEON -> R.string.gemini_model_neon_detail
     else -> R.string.gemini_model_35_flash_lite_detail
 }
 
