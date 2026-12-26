@@ -41,6 +41,8 @@
     <exclude domain="file" path="waveforms" />
     <exclude domain="file" path="waveforms_played" />
     <exclude domain="file" path="smart_analysis" />
+    <exclude domain="file" path="lyrics_sync" />
+    <exclude domain="sharedpref" path="lyrics_sync.xml" />
     <exclude domain="file" path="innertubex_players" />
     <exclude domain="file" path="translate_ahead/download_waiting.json" />
     <exclude domain="database" path="exoplayer_internal.db" />

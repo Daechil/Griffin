@@ -44,6 +44,8 @@ object BackupBudget {
         "file" to "waveforms",
         "file" to "waveforms_played",
         "file" to "smart_analysis",
+        "file" to "lyrics_sync",
+        "sharedpref" to "lyrics_sync.xml",
         "file" to "innertubex_players",
         "file" to "translate_ahead/download_waiting.json",
         "database" to "exoplayer_internal.db",
