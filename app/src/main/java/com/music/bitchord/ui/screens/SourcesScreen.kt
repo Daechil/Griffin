@@ -56,6 +56,7 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -90,6 +91,8 @@ import com.music.bitchord.data.sources.lossless.LosslessProvider
 import com.music.bitchord.auth.LosslessVerifyDialog
 import com.music.bitchord.auth.resolveBannerProgress
 import com.music.bitchord.ui.components.AddonEditorAlert
+import com.music.bitchord.ui.components.LosslessCutGate
+import com.music.bitchord.ui.components.LosslessCutWarningAlert
 import dev.chrisbanes.haze.HazeState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -188,6 +191,32 @@ fun SourcesScreen(
             LosslessAutoVerify.afterActiveExchange(provider) {
                 if (!provider.session.verified.value) SourceRegistry.setEnabled(configId, false)
             }
+        }
+    }
+
+    val setSourceEnabled = { id: String, enabled: Boolean ->
+        SourceRegistry.setEnabled(id, enabled)
+        // Turning a built-in lossless source on always verifies
+        // afresh; turning it off drops its session.
+        SourceRegistry.config(id)?.takeIf { it.kind.isLossless }?.let { config ->
+            LosslessSource.toggled(enabled, LosslessSource.providerFor(config.kind))?.let {
+                // KO: with auto verify on, its own dialog takes the check.
+                if (LosslessAutoVerify.enabled.value) LosslessAutoVerify.request(it)
+                else verifying = it to id
+            }
+        }
+        Unit
+    }
+    // KO: switching one on first explains the cut as a track moves to FLAC.
+    val cutGate = rememberSaveable(saver = LosslessCutGate.Saver) { LosslessCutGate() }
+    if (cutGate.waiting != null) {
+        LosslessCutWarningAlert { confirmed, dontShowAgain ->
+            cutGate.answer(
+                confirmed = confirmed,
+                dontShowAgain = dontShowAgain,
+                stopWarning = { AppSettings.setLosslessCutWarning(false) },
+                apply = setSourceEnabled,
+            )
         }
     }
 
@@ -360,17 +389,13 @@ fun SourcesScreen(
                             null
                         } else {
                             ({ enabled ->
-                                SourceRegistry.setEnabled(config.id, enabled)
-                                // Turning a built-in lossless source on always verifies
-                                // afresh; turning it off drops its session.
-                                if (config.kind.isLossless) {
-                                    LosslessSource.toggled(enabled, LosslessSource.providerFor(config.kind))
-                                        ?.let {
-                                            // KO: with auto verify on, its own dialog takes the check.
-                                            if (LosslessAutoVerify.enabled.value) LosslessAutoVerify.request(it)
-                                            else verifying = it to config.id
-                                        }
-                                }
+                                cutGate.toggle(
+                                    id = config.id,
+                                    kind = config.kind,
+                                    on = enabled,
+                                    warn = AppSettings.losslessCutWarning.value,
+                                    apply = setSourceEnabled,
+                                )
                             })
                         },
                         handle = handle,

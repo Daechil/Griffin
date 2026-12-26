@@ -1096,4 +1096,8 @@ Adding: %4$s
     <string name="lossless_renewed_title">%1$s session renewed</string>
     <string name="lossless_renewed_body">Good until %1$s.</string>
     <string name="lossless_renew_failed_title">Couldn’t renew %1$s session</string>
+    <string name="lossless_cut_warning_title">Playback may cut briefly</string>
+    <string name="lossless_cut_warning_body">Songs start right away in regular audio (Opus) and switch to FLAC once it’s ready. You may hear a brief pause or cut at the switch.\n\nTo reduce it, turn on Read ahead or Wait for lossless in Settings › Playback › Lossless playback.</string>
+    <string name="lossless_cut_warning_confirm">Turn on</string>
+    <string name="lossless_cut_warning_dont_show">Don’t show again</string>
 </resources>

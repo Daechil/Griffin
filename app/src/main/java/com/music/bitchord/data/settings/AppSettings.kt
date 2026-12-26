@@ -314,6 +314,9 @@ object AppSettings {
     /** KO: seconds a track that wasn't read ahead waits for a lossless copy before starting on YouTube (0 = no wait). */
     val losslessWaitSeconds = MutableStateFlow(0)
 
+    /** KO: explain the Opus-to-FLAC cut before a built-in lossless source is switched on. */
+    val losslessCutWarning = MutableStateFlow(LosslessCutWarningPreference.DEFAULT)
+
     /**
      * Keep ordinary downloads in Music/BitChord where other music apps can see
      * them. Off (the default) keeps downloads in this app's private storage.
@@ -1914,6 +1917,7 @@ object AppSettings {
         losslessReadAheadWhenBuffered.value = prefs.getBoolean(KEY_LOSSLESS_READ_AHEAD_BUFFERED, false)
         losslessReadAheadMeteredOne.value = prefs.getBoolean(KEY_LOSSLESS_READ_AHEAD_METERED_ONE, true)
         losslessWaitSeconds.value = prefs.getInt(KEY_LOSSLESS_WAIT_SECONDS, 0).coerceIn(0, 10)
+        losslessCutWarning.value = LosslessCutWarningPreference.read(prefs)
         exportDownloads.value = prefs.getBoolean(KEY_EXPORT_DOWNLOADS, false)
         syncDownloadedPlaylists.value = prefs.getBoolean(KEY_SYNC_DOWNLOADED_PLAYLISTS, false)
         downloadLikedSongs.value = prefs.getBoolean(KEY_DOWNLOAD_LIKED_SONGS, false)
@@ -2461,6 +2465,11 @@ object AppSettings {
     fun setLosslessWaitSeconds(value: Int) {
         losslessWaitSeconds.value = value.coerceIn(0, 10)
         prefs.edit().putInt(KEY_LOSSLESS_WAIT_SECONDS, losslessWaitSeconds.value).apply()
+    }
+
+    fun setLosslessCutWarning(value: Boolean) {
+        losslessCutWarning.value = value
+        LosslessCutWarningPreference.write(prefs, value)
     }
 
     fun setWifiOnlyDownloads(value: Boolean) {
