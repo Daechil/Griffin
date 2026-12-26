@@ -84,10 +84,16 @@ object TrackMatcher {
      * in the other script (below).
      */
     fun queries(target: Target): List<String> {
-        val title = searchableTitle(target.title, target.artist)
+        val parts = parseTitle(target.title, target.artist)
+        val title = (parts.words + parts.versions).joinToString(" ")
         if (title.isBlank()) return emptyList()
         val artist = primaryArtist(target.artist)
-        val out = if (artist.isBlank()) mutableListOf(title) else mutableListOf("$title $artist", title)
+        val out = when {
+            // The singer first, then without: not every catalogue files the name, and [score] turns the others away.
+            parts.voices.isNotEmpty() -> listOf(parts.searchable, title).mapTo(mutableListOf()) { "$it $artist".trim() }
+            artist.isBlank() -> mutableListOf(title)
+            else -> mutableListOf("$title $artist", title)
+        }
         // The other script, asked once and without the artist: a pure-katakana
         // title ("コイコガレ") never meets its romaji-filed row ("Koi Kogare")
         // when only one script is asked for, and neither index answers the
@@ -103,9 +109,8 @@ object TrackMatcher {
         return out.distinct()
     }
 
-    /** The title with the packaging taken off, version markers kept. */
-    fun searchableTitle(title: String, artist: String = ""): String =
-        parseTitle(title, artist).let { (it.words + it.versions).joinToString(" ") }
+    /** The title with the packaging taken off, version markers and the singers of a version kept. */
+    fun searchableTitle(title: String, artist: String = ""): String = parseTitle(title, artist).searchable
 
     /** The first credited artist — who a catalogue is most likely to file the track under. */
     fun primaryArtist(artist: String): String {
@@ -309,6 +314,16 @@ object TrackMatcher {
         val effectiveVersions = got.versions + ((albumMarks intersect NOVOCAL_TAKES) - exceptions) +
             (albumMarks intersect requested)
         if (requested != effectiveVersions) return null
+        // The same song sung by another is another recording, and a name on one side only cannot
+        // be told from the plain take. A plain row on a named single is that single's.
+        val voices = wanted.voiceKeys
+        val rowVoices = got.voiceKeys.ifEmpty { if (voices.isEmpty()) voices else voiceKeys(candidate.albumName) }
+        if (voices != rowVoices) return null
+        if (voices.isEmpty()) {
+            val release = voiceKeys(target.album)
+            val other = voiceKeys(candidate.albumName)
+            if (release.isNotEmpty() && other.isNotEmpty() && release != other) return null
+        }
 
         val creditedArtist = artistScore(target.artist, candidate.artist)
         val duration = durationScore(
@@ -433,11 +448,21 @@ object TrackMatcher {
         val versions: Set<String>,
         /** Words dropped with the packaging. A hint for scoring, never a veto. */
         val context: Set<String>,
-    )
+        /** KO: whose version it is, as printed: "이스마엘" in "(Vocal. 이스마엘)" and in "(이스마엘 ver.)". Must agree exactly. */
+        val voices: Set<String> = emptySet(),
+    ) {
+        /** [voices] for comparing, with no accents or spaces. */
+        val voiceKeys: Set<String> get() = voices.mapTo(mutableSetOf()) { foldLatin(it.replace(" ", "")) }
+        val searchable: String get() = (words + versions + voices).joinToString(" ")
+    }
+
+    /** The singers named by a title or a release; see [TitleParts.voices]. */
+    internal fun voiceKeys(title: String?, artist: String = ""): Set<String> = parseTitle(title.orEmpty(), artist).voiceKeys
 
     internal fun parseTitle(raw: String, artist: String = ""): TitleParts {
         val versions = sortedSetOf<String>()
         val context = mutableSetOf<String>()
+        val voices = mutableSetOf<String>()
         var text = normalize(raw)
 
         // A guest credit printed in Portuguese — YouTube Music Brazil writes
@@ -457,14 +482,14 @@ object TrackMatcher {
             if (!BRACKETED.containsMatchIn(text)) return@repeat
             text = BRACKETED.replace(text) { match ->
                 titleAside(match.groupValues[1])?.let(titleAsides::add)
-                classify(match.groupValues[1], versions, context)
+                classify(match.groupValues[1], versions, context, voices)
                 " "
             }
         }
         // An unbalanced bracket — a title truncated mid-aside — takes the rest
         // of the line with it rather than leaving half an aside in the core.
         text.indexOfFirst { it == '(' || it == '[' }.takeIf { it >= 0 }?.let { open ->
-            classify(text.substring(open), versions, context)
+            classify(text.substring(open), versions, context, voices)
             text = text.substring(0, open)
         }
 
@@ -481,18 +506,18 @@ object TrackMatcher {
             val head = text.substring(0, dash.range.first)
             val tail = text.substring(dash.range.last + 1)
             text = if (isArtistName(head, artist)) {
-                classify(head, versions, context)
+                classify(head, versions, context, voices)
                 tail
             } else if (!hasFilingLatin(head) && hasFilingLatin(tail) && !isArtistName(tail, artist) &&
-                !isMrTake(tail)
+                !isMrTake(tail) && voicesIn(tail).isEmpty()
             ) {
                 // "紅蓮華 - LiSA" is the title and its artist, not a
                 // transliteration: the Latin tail only takes over when it
                 // isn't just the credit.
-                classify(head, versions, context)
+                classify(head, versions, context, voices)
                 tail
             } else {
-                classify(tail, versions, context)
+                classify(tail, versions, context, voices)
                 head
             }
         }
@@ -544,6 +569,7 @@ object TrackMatcher {
             core = coreString,
             versions = versions,
             context = context,
+            voices = voices,
         )
     }
 
@@ -559,7 +585,7 @@ object TrackMatcher {
         val aside = segment.replace(FEATURING, " ")
         val words = aside.split(WORD_SPLIT).map { it.replace(NON_ALNUM, "") }.filter { it.isNotEmpty() }
         if (words.isEmpty() || words.all { it in NOISE_WORDS }) return null
-        if (words.joinToString("") in NEUTRAL_SEGMENTS || takeMarkers(aside).isNotEmpty()) return null
+        if (words.joinToString("") in NEUTRAL_SEGMENTS || takeMarkers(aside).isNotEmpty() || voicesIn(aside).isNotEmpty()) return null
         return aside
     }
 
@@ -578,12 +604,19 @@ object TrackMatcher {
         segment: String,
         versions: MutableSet<String>,
         context: MutableSet<String>,
+        voices: MutableSet<String>,
     ) {
         val words = segment.split(WORD_SPLIT)
             .map { it.replace(NON_ALNUM, "") }
             .filter { it.isNotEmpty() }
         if (words.isEmpty()) return
         if (words.joinToString("") in NEUTRAL_SEGMENTS) return
+        // "Vocal. 이스마엘" and "이스마엘 ver." say the same: the name is what counts, not the word beside it.
+        val named = voicesIn(segment)
+        if (named.isNotEmpty()) {
+            voices += named
+            return
+        }
         val marks = takeMarkers(segment)
         if (marks.isNotEmpty()) {
             versions += marks
@@ -592,6 +625,22 @@ object TrackMatcher {
         // A single CJK syllable is a whole title: the length gate exists
         // for Latin glue words and must not drop it.
         context += words.filter { (it.length > 2 || containsCJKChar(it)) && it !in NOISE_WORDS }
+    }
+
+    /**
+     * KO: the singers or characters [segment] says a version is by; none when it
+     * names another take ("Live ver.") or nobody ("Vocal", "Album Ver.").
+     */
+    private fun voicesIn(segment: String): List<String> {
+        val text = segment.replace(FEATURING, " ").replace("vocals by", "vocal by")
+        if (!VOICE_WORDS.containsAll(takeMarkers(text))) return emptyList()
+        return listOf(VOICE_AFTER, VOICE_BEFORE).firstNotNullOfOrNull { label ->
+            label.find(text)?.groupValues?.get(1).orEmpty().split(VOICE_SEPARATORS).map { name ->
+                name.split(WORD_SPLIT).map { it.replace(NON_ALNUM, "") }
+                    .filter { word -> word !in NOISE_WORDS && word !in NOT_VOICES && !word.all(Char::isDigit) }
+                    .joinToString(" ")
+            }.filter { it.isNotEmpty() }.ifEmpty { null }
+        }.orEmpty()
     }
 
     /**
@@ -1088,6 +1137,13 @@ object TrackMatcher {
         """\bpart\.\s+(?!(?:\d|[ivx]+\b))[^)\]]*[)\]]?|\bpart\s+(?:esp\.?|especial)\b[^)\]]*[)\]]?""",
         RegexOption.IGNORE_CASE,
     )
+    /** What is printed ahead of a singer's name. "Vo" needs its dot or colon to be the label. */
+    private val VOICE_AFTER = Regex(
+        """(?<![\p{L}\p{N}])(?:(?:vocal\s+by|vocal|보컬|ボーカル|cv|성우|声優)(?![\p{L}\p{N}])|vo\s*[.:])(.*)""",
+    )
+    /** What is printed after it. */
+    private val VOICE_BEFORE = Regex("""(.*?)(?<![\p{L}\p{N}])(?:ver|version|버전|バージョン)(?![\p{L}\p{N}])""")
+    private val VOICE_SEPARATORS = Regex("""[,/·、×+]|\band\b""")
     /** `~` and the wave dash `〜` join words in Japanese titles ("真夜中のドア〜stay"). */
     private val WORD_SPLIT = Regex("""[\s.·~〜]+""")
     /**
@@ -1271,6 +1327,15 @@ object TrackMatcher {
         "featuring", "with", "new", "latest", "free", "download", "remaster",
         "remastered", "explicit", "clean", "bonus", "track", "deluxe", "original",
         "album", "single", "hd", "hq", "4k", "mp3",
+    )
+
+    /** The take words that can stand beside a singer's name without naming another take. */
+    private val VOICE_WORDS = setOf("vocal", "version", "バージョン")
+
+    /** With [NOISE_WORDS], what stands where a singer's name would and is not one. */
+    private val NOT_VOICES = VOICE_WORDS + setOf(
+        "ver", "버전", "only", "cut", "up", "guide", "main", "lead", "less", "radio", "stereo", "mono",
+        "studio", "standard", "mv", "digital", "cd", "performance",
     )
 
     private val ALBUM_NOISE_WORDS = setOf(

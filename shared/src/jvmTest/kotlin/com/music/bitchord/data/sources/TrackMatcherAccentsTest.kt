@@ -280,6 +280,45 @@ class TrackMatcherAccentsTest {
     }
 
     @Test
+    fun aVersionIsNamedByItsSingerAndNothingElseIsTakenForOne() {
+        fun named(label: String) = TrackMatcher.parseTitle("노래 $label").also { assertEquals("노래", it.core, label) }.voiceKeys
+        for (label in listOf(
+            "(Vocal. 이스마엘)", "(Vocal by 이스마엘)", "(Vocals by 이스마엘)", "(Vo: 이스마엘)", "(보컬: 이스마엘)", "(ボーカル 이스마엘)",
+            "(CV.이스마엘)", "(성우 이스마엘)", "(声優：이스마엘)", "(이스마엘 버전)", "(이스마엘 バージョン)", "(이스마엘 Vocal Ver.)",
+            "(Main Vocal. 이스마엘)", "(Vocal. 이스마엘 feat. 단테)", "[Vocal. 이스마엘", "- Vo. 이스마엘", "| 이스마엘 ver.",
+        )) {
+            assertEquals(setOf("이스마엘"), named(label), label)
+            assertEquals(emptySet(), TrackMatcher.parseTitle("노래 $label").versions, label)
+        }
+        for (label in listOf("(Vocal. A, B)", "(A & B ver.)", "(CV. A/B)", "(Vocal. B×A)", "(Vo. A、B)", "(A + B Version)", "(Vocal. A·B)")) {
+            assertEquals(setOf("a", "b"), named(label), label)
+        }
+        for ((label, versions) in listOf(
+            "(Vocal)" to setOf("vocal"), "(Vocals Only)" to setOf("vocals"), "(Vocal Only)" to setOf("vocal"), "(New Version)" to setOf("version"),
+            "(Live ver.)" to setOf("live"), "(이스마엘 Live ver.)" to setOf("live"), "(English Ver.)" to setOf("englishver"),
+            "(2024 Mix)" to setOf("mix"), "(Off Vocal)" to setOf("instrumental"), "(Piano ver.)" to setOf("piano"),
+            "(2024 Ver.)" to emptySet(), "(Official MV Ver.)" to emptySet(), "(Radio Edit)" to emptySet(), "(보컬로이드 이스마엘)" to emptySet(),
+            "(Vol. 2)" to emptySet(), "(feat. 이스마엘)" to emptySet(), "(Remastered 2024)" to emptySet(),
+        )) {
+            assertEquals(emptySet(), named(label), label)
+            assertEquals(versions, TrackMatcher.parseTitle("노래 $label").versions, label)
+        }
+        assertEquals("", TrackMatcher.parseTitle("(이스마엘 ver.)").core)
+    }
+
+    @Test
+    fun aReleaseNamesTheSingerOnlyWhereTheTitlesDoNot() {
+        fun fits(asked: String, onAlbum: String?, got: String, from: String?) =
+            TrackMatcher.score(song(got, "A").copy(albumName = from), TrackMatcher.Target(asked, "A", album = onAlbum)) != null
+        assertFalse(fits("노래", "노래 (Vocal. 이스마엘)", "노래", "노래 (Vocal. 히스클리프)"))
+        assertTrue(fits("노래", "노래 (Vocal. 이스마엘)", "노래", "노래 (이스마엘 ver.)"))
+        assertTrue(fits("노래", null, "노래", "노래 (Vocal. 히스클리프)"))
+        assertTrue(fits("노래 (Vocal. 이스마엘)", null, "노래 (Vocal. 이스마엘)", "노래 (Vocal. 히스클리프)"))
+        assertFalse(fits("노래 (Vocal. 이스마엘)", null, "노래 (Vocal. Ishmael)", null))
+        assertEquals(listOf("노래 이스마엘", "노래"), TrackMatcher.queries(TrackMatcher.Target("노래 (Vocal. 이스마엘)")))
+    }
+
+    @Test
     fun unnamedCreditBlocksOnlyExternalSubstitution() {
         val row = song("Home", "Other Artist").copy(durationText = "3:21")
         val unknown = TrackMatcher.Target("Home", "", 200)

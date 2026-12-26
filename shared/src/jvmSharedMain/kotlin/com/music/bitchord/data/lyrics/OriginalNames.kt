@@ -5,6 +5,7 @@ import com.music.bitchord.data.innertube.Innertube
 import com.music.bitchord.data.innertube.InnertubeParser
 import com.music.bitchord.data.model.SearchFilter
 import com.music.bitchord.data.model.SearchResult
+import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.sources.TrackMatcher
 import java.io.File
 import java.io.IOException
@@ -289,11 +290,13 @@ object OriginalNames {
         queriedWithArtist: Boolean,
     ): Name? {
         val wanted = takes(title, artist)
+        val wantedVoices = TrackMatcher.voiceKeys(title, artist)
         val wantedHangul = title.filter { hasHangul(it.toString()) }
         val sameSong = candidates.filter { candidate ->
             val hangul = candidate.title.filter { hasHangul(it.toString()) }
             candidate.title.isNotBlank() && candidate.artist.isNotBlank() &&
                 takes(candidate.title, candidate.artist) == wanted &&
+                TrackMatcher.voiceKeys(candidate.title, candidate.artist) == wantedVoices &&
                 // A Latin title has nothing to be translated from, so it has to agree.
                 (hasHangul(title) || compact(candidate.title) == compact(title)) &&
                 // A Hangul name the row does print has to be the one asked for.
@@ -396,9 +399,13 @@ object OriginalNames {
         return null
     }
 
-    /** The title's take markers, Korean spellings read as the English ones. */
-    internal fun takes(title: String, artist: String): Set<String> =
-        TrackMatcher.parseTitle(title, artist).versions.mapTo(mutableSetOf()) { KOREAN_TAKES[it] ?: it }
+    /**
+     * The title's take markers, Korean spellings read as the English ones. A singer's
+     * version is one mark whoever it names: a translation writes the name otherwise.
+     */
+    internal fun takes(title: String, artist: String): Set<String> = TrackMatcher.parseTitle(title, artist).let { parts ->
+        parts.versions.mapTo(mutableSetOf()) { KOREAN_TAKES[it] ?: it }.apply { if (parts.voices.isNotEmpty()) add("voice") }
+    }
 
     private val KOREAN_TAKES = mapOf("커버" to "cover", "라이브" to "live", "리믹스" to "remix")
 
@@ -419,7 +426,12 @@ object OriginalNames {
         val songs = InnertubeParser.parseSearchPage(response, includeVideos = false).rows
             .filterIsInstance<SearchResult.Track>()
             .map { it.song }
-            .take(TOP_ROWS)
+        return pickYouTubeMatch(songs, title, artist, durationMs)
+    }
+
+    internal fun pickYouTubeMatch(rows: List<Song>, title: String, artist: String, durationMs: Long): Name? {
+        val songs = rows.take(TOP_ROWS)
+        val voices = TrackMatcher.voiceKeys(title, artist)
         val seconds = (durationMs / 1000).toInt()
         for (song in songs) {
             if (hasHangul(song.title)) {
@@ -428,6 +440,7 @@ object OriginalNames {
                 if (compact(song.title) == compact(title)) return null
                 continue
             }
+            if (TrackMatcher.voiceKeys(song.title, song.artist) != voices) continue
             // The length is the only check that works across scripts, so a row
             // without one is not taken on trust.
             val length = TrackMatcher.secondsOf(song.durationText) ?: continue
@@ -521,7 +534,9 @@ object OriginalNames {
 
     // ---- Pieces ---------------------------------------------------------------------
 
-    private fun key(title: String, artist: String) = compact(title) + "\u0000" + compact(artist)
+    /** The singers of a named version are part of it, since [compact] drops them with the brackets. */
+    internal fun key(title: String, artist: String): String =
+        (listOf(compact(title), compact(artist)) + TrackMatcher.voiceKeys(title, artist).sorted()).joinToString("\u0000")
 
     /** Lower case, letters and digits only: "발묘 (Cover)" and "발묘" are one song. */
     private fun compact(text: String): String =

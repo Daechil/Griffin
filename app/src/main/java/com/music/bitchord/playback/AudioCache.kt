@@ -1200,7 +1200,7 @@ object AudioCache {
      */
     private const val CACHE_FORMAT = 1
     private const val KEY_MATCHING_SCHEMA = "matching_schema"
-    internal const val MATCHER_CACHE_GEN = 3
+    internal const val MATCHER_CACHE_GEN = 4
     private const val ALT_SUFFIX = "#alt"
 
     internal fun staleMatcherKeys(previous: Int, keys: Set<String>): List<String> =

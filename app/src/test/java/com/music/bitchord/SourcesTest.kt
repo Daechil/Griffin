@@ -1204,10 +1204,28 @@ class SourcesTest {
     }
 
     @Test
+    fun `a better quality never brings another singer's version`() = runBlocking {
+        val asked = song("사라지네 (Vocal. 이스마엘)", "ProjectMoon", "3:27")
+        val other = asked.copy(videoId = "other", title = "사라지네 (Vocal. 히스클리프)")
+        val target = TrackMatcher.targetOf(asked)
+        val wrong = FakeSource("Qobuz", 0, StreamFormat("flac", bitDepth = 24), kind = SourceKind.QOBUZ, candidates = listOf(other))
+        val right = FakeSource("Tidal", 5, StreamFormat("flac", bitDepth = 16), kind = SourceKind.TIDAL, candidates = listOf(asked))
+        suspend fun choose(vararg sources: FakeSource) =
+            SourceResolver.bestAcross(sources.toList(), target, StreamRequest.Lossless, waitForAll = true)?.second?.format?.bitDepth
+        assertEquals(16, choose(wrong, right))
+        assertNull(choose(wrong))
+        // Both on one catalogue, the wrong one listed first and in the better quality.
+        val rows = TrackMatcher.preferredRows(TrackMatcher.rankedForSource(listOf(other.copy(sourceHiRes = true), asked), target)) { if (it.sourceHiRes) 1 else 0 }
+        assertEquals(listOf("x"), rows.map { it.song.videoId })
+    }
+
+    @Test
     fun matcherCacheGenerationOnlyDropsSubstitutionKeysOnce() {
         val stale = setOf("a#alt", "b#alt-noatmos", "c#hifi", "d#hifi-2", "e#hifi#watch", "src|f#stereo#hifi")
         val keys = stale + setOf("a", "b", "c#youtube", "download:file", "d#download", "src|f#stereo")
         assertEquals(stale, AudioCache.staleMatcherKeys(2, keys).toSet())
+        // Kept by a build that took one singer's version for another's.
+        assertEquals(stale, AudioCache.staleMatcherKeys(3, keys).toSet())
         assertTrue(AudioCache.staleMatcherKeys(AudioCache.MATCHER_CACHE_GEN, keys).isEmpty())
     }
 

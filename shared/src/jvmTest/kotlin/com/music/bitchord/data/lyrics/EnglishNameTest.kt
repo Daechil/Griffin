@@ -1,6 +1,7 @@
 package com.music.bitchord.data.lyrics
 
 import com.music.bitchord.data.lyrics.OriginalNames.AppleCandidate
+import com.music.bitchord.data.model.Song
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -161,6 +162,36 @@ class EnglishNameTest {
         assertEquals("C", accepted?.title)
         assertEquals(listOf("A", "C"), offered)
         assertEquals(false, later)
+    }
+
+    @Test
+    fun `another singer's version is no name for this one`() {
+        val asked = "사라지네 (Vocal. Ishmael)"
+        fun rows(vararg titles: String) = titles.map { AppleCandidate(it, "ProjectMoon", 207) }
+        assertNull(pick(rows("Vanish (Vocal. Heathcliff)", "Vanish"), asked, "ProjectMoon", 207))
+        assertEquals("Vanish (ISHMAEL ver.)", pick(rows("Vanish (Vocal. Heathcliff)", "Vanish (ISHMAEL ver.)"), asked, "ProjectMoon", 207)?.title)
+        fun search(title: String) = OriginalNames.pickYouTubeMatch(
+            listOf(Song("x", title, "ProjectMoon", thumbnailUrl = null, durationText = "3:27")), asked, "ProjectMoon", 207_000L,
+        )?.title
+        assertNull(search("Vanish (Vocal. Heathcliff)"))
+        assertNull(search("Vanish"))
+        assertEquals("Vanish (Vo. Ishmael)", search("Vanish (Vo. Ishmael)"))
+    }
+
+    @Test
+    fun `the video's own name may write the singer otherwise, but not leave them out`() = runBlocking {
+        val wanted = OriginalNames.takes("사라지네 (Vocal. 이스마엘)", "ProjectMoon")
+        suspend fun offered(title: String) = OriginalNames.firstAccepted(listOf(suspend { OriginalNames.Name(title, "ProjectMoon") }), wanted) { true }
+        assertEquals("Vanish (Vocal. Ishmael)", offered("Vanish (Vocal. Ishmael)")?.title)
+        assertNull(offered("Vanish"))
+    }
+
+    @Test
+    fun `each singer's version is remembered on its own, and other songs as before`() {
+        val keys = listOf("사라지네", "사라지네 (Vocal. 이스마엘)", "사라지네 (Vocal. 히스클리프)").map { OriginalNames.key(it, "ProjectMoon") }
+        assertEquals(3, keys.toSet().size)
+        assertEquals("사라지네\u0000projectmoon", keys.first())
+        assertEquals(OriginalNames.key("발묘", "나나호시"), OriginalNames.key("발묘 (Cover)", "나나호시"))
     }
 
     @Test
