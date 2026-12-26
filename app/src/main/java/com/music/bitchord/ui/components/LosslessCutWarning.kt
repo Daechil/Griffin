@@ -32,12 +32,13 @@ internal class LosslessCutGate(waiting: String? = null) {
         if (on && warn && kind.isLossless) waiting = id else apply(id, on)
     }
 
-    /** The warning was answered. Cancelling leaves the source as it was; a ticked "don't show again" holds either way. */
+    /** The warning was answered. Cancelling leaves everything as it was, a ticked "don't show again" included. */
     fun answer(confirmed: Boolean, dontShowAgain: Boolean, stopWarning: () -> Unit, apply: (id: String, on: Boolean) -> Unit) {
         val id = waiting ?: return
         waiting = null
+        if (!confirmed) return
         if (dontShowAgain) stopWarning()
-        if (confirmed) apply(id, true)
+        apply(id, true)
     }
 
     companion object {

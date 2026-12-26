@@ -190,7 +190,7 @@ fun LosslessAutoVerifyHost() {
                 if (provider in manualRequested) {
                     val (direct, cachedUrl) = LosslessAutoVerify.consumeManualVerify(provider)
                     if (direct) {
-                        if (!cachedUrl.isNullOrBlank()) challengeUrl = cachedUrl
+                        challengeUrl = cachedUrl
                         needsPerson = true
                     }
                 }
@@ -445,7 +445,7 @@ private fun SilentLosslessVerify(provider: LosslessProvider, onDone: () -> Unit,
     fun drop() {
         unseen.getAndSet(null)?.let {
             root?.removeView(it)
-            it.destroy()
+            it.closeVerification()
         }
     }
 

@@ -26,7 +26,7 @@ internal suspend fun runBackgroundChallenge(context: Context, url: String): Chal
     var page: WebView? = null
     try {
         page = WebView(context.applicationContext).apply {
-            webChromeClient = QuietWebChromeClient()
+            webChromeClient = QuietWebChromeClient(inWindow = false)
             // In no window, so nothing else gives the page the screen's size.
             val screen = resources.displayMetrics
             measure(
@@ -47,6 +47,6 @@ internal suspend fun runBackgroundChallenge(context: Context, url: String): Chal
         TrackLog.w("BitChord", "Auto verify can't open the check in the background", e)
         ChallengeResult.NeedsPerson
     } finally {
-        page?.destroy()
+        page?.closeVerification()
     }
 }

@@ -4,7 +4,7 @@ import android.content.SharedPreferences
 
 /**
  * KO: whether switching Tidal or Qobuz on first explains the brief cut as a
- * track moves from Opus to FLAC. Off once the listener ticks "don't show again".
+ * track moves from Opus to FLAC. Off once the listener confirms with "don't show again" ticked.
  *
  * Separate from [AppSettings] for the reason [SmartBufferingPreference] is.
  */

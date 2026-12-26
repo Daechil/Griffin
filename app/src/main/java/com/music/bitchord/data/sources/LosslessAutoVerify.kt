@@ -25,6 +25,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -262,6 +263,16 @@ object LosslessAutoVerify {
     private val _foreground = MutableStateFlow(false)
     val foreground: StateFlow<Boolean> = _foreground.asStateFlow()
 
+    /** The app's screen as [_foreground] has it, with how often it was opened: a short visit leaves only the count changed. */
+    private data class AppScreen(val open: Boolean = false, val visits: Int = 0)
+
+    private val _screen = MutableStateFlow(AppScreen())
+
+    private fun setForeground(open: Boolean) {
+        _foreground.value = open
+        _screen.update { if (open && !it.open) AppScreen(open = true, visits = it.visits + 1) else it.copy(open = open) }
+    }
+
     private val _inFlight = MutableStateFlow<Map<LosslessProvider, InFlightKind>>(emptyMap())
     val inFlight: StateFlow<Map<LosslessProvider, InFlightKind>> = _inFlight.asStateFlow()
 
@@ -281,8 +292,8 @@ object LosslessAutoVerify {
 
     /** Follows whether the app's own screen is up: the lock screen player is not, see [MainScreenLifecycle]. */
     private val foregroundObserver = object : DefaultLifecycleObserver {
-        override fun onStart(owner: LifecycleOwner) { _foreground.value = true }
-        override fun onStop(owner: LifecycleOwner) { _foreground.value = false }
+        override fun onStart(owner: LifecycleOwner) = setForeground(true)
+        override fun onStop(owner: LifecycleOwner) = setForeground(false)
     }
 
     /** After [LosslessStore] is wired. */
@@ -432,22 +443,24 @@ object LosslessAutoVerify {
             scope.launch {
                 combine(
                     wanted,
-                    _foreground,
+                    _screen,
                     provider.session.verified,
                     provider.session.expired,
                     inPending,
-                ) { isWanted, fg, verified, expired, pendingNow ->
-                    BackgroundTriggerSnapshot(isWanted, fg, verified, expired, pendingNow)
+                ) { isWanted, screen, verified, expired, pendingNow ->
+                    BackgroundTriggerSnapshot(isWanted, screen, verified, expired, pendingNow)
                 }.combine(manualOpen) { snap, dialogOpen ->
-                    shouldRunBackgroundVerify(
+                    val due = shouldRunBackgroundVerify(
                         wanted = snap.wanted,
-                        foreground = snap.foreground,
+                        foreground = snap.screen.open,
                         verified = snap.verified,
                         expired = snap.expired,
                         inPending = snap.inPending,
                         manualDialogOpen = dialogOpen,
                     )
-                }.distinctUntilChanged().collect { due ->
+                    // Nothing is collected while a check runs, so an app opened and left meanwhile shows only in the visits.
+                    due to snap.screen.visits
+                }.distinctUntilChanged().collect { (due, _) ->
                     if (due) {
                         verifyInBackground(provider) {
                             tryInBackground(
@@ -455,6 +468,7 @@ object LosslessAutoVerify {
                                 verificationUrl = verificationUrl,
                                 runChallenge = runChallenge,
                                 onOutcome = onBackgroundOutcome,
+                                stillWanted = { switchedOn(provider) },
                             )
                         }
                     }
@@ -482,12 +496,15 @@ object LosslessAutoVerify {
             inPending = provider in _pending.value,
             manualDialogOpen = provider in _manualDialogOpen.value,
         )
+        val visits = _screen.value.visits
         for (wait in listOf(0L) + RETRY_DELAYS_MS) {
             val retry = wait > 0L
             if (retry) {
                 val called = withTimeoutOrNull(wait) {
-                    combine(_foreground, _enabled, SourceRegistry.configs, provider.session.verified) { _, _, _, _ -> due(retry = true) }
-                        .first { !it }
+                    // After a visit to the app the check starts over, with its waits.
+                    combine(
+                        _screen, _enabled, SourceRegistry.configs, provider.session.verified, _manualDialogOpen,
+                    ) { screen, _, _, _, _ -> screen.visits == visits && due(retry = true) }.first { !it }
                 }
                 if (called != null) return
             }
@@ -509,7 +526,7 @@ object LosslessAutoVerify {
 
     private data class BackgroundTriggerSnapshot(
         val wanted: Boolean,
-        val foreground: Boolean,
+        val screen: AppScreen,
         val verified: Boolean,
         val expired: Boolean,
         val inPending: Boolean,
@@ -740,6 +757,7 @@ object LosslessAutoVerify {
         onOutcome: (LosslessProvider, BackgroundVerifyOutcome, Boolean) -> Unit = { p, outcome, alreadyAlerted ->
             backgroundOutcomeCallback(p, outcome, alreadyAlerted)
         },
+        stillWanted: () -> Boolean = { true },
     ): BackgroundVerifyOutcome? {
         val blocked = synchronized(queueLock) {
             provider in _manualDialogOpen.value || _inFlight.value[provider] == InFlightKind.EXCHANGING
@@ -754,10 +772,17 @@ object LosslessAutoVerify {
                 BootstrapResult.Granted -> BackgroundVerifyOutcome.Granted
                 is BootstrapResult.Failed -> BackgroundVerifyOutcome.Failed(result.message)
                 is BootstrapResult.Challenge -> when (
-                    val page = if (cached?.tried == true) ChallengeResult.NeedsPerson else openChallenge(provider, result.url, runChallenge)
+                    val page = if (cached?.tried == true) {
+                        ChallengeResult.NeedsPerson
+                    } else {
+                        openChallenge(provider, result.url, stillWanted, runChallenge)
+                    }
                 ) {
+                    // Back in the app, which runs the check itself, or no longer wanted.
+                    null -> return null
                     // The exchange reports its own result, wherever the app is by then.
                     is ChallengeResult.Passed -> {
+                        if (!stillWanted()) return null
                         TrackLog.d(TAG, "Auto verify ${provider.label} in the background: passed without a person")
                         exchangeGrant(provider, page.grant).join()
                         return if (provider.session.verified.value) {
@@ -769,15 +794,13 @@ object LosslessAutoVerify {
                     is ChallengeResult.Unreachable -> {
                         clearChallengeUrl(provider, result.url)
                         // The app's own page may have spent the kept address before it was left; ask for a new one.
-                        if (cached != null) return tryInBackground(provider, verificationUrl, runChallenge, onOutcome)
+                        if (cached != null) return tryInBackground(provider, verificationUrl, runChallenge, onOutcome, stillWanted)
                         BackgroundVerifyOutcome.Failed(page.message)
                     }
                     ChallengeResult.NeedsPerson -> {
                         markChallengeTried(provider, result.url)
                         BackgroundVerifyOutcome.NeedsPerson(result.url)
                     }
-                    // Back in the app, which runs the check itself.
-                    null -> BackgroundVerifyOutcome.NeedsPerson(result.url)
                 }
             }
         } finally {
@@ -788,6 +811,8 @@ object LosslessAutoVerify {
         // Returned to foreground while /bootstrap was in flight: the foreground host shares
         // the same single-flight Deferred and owns Toast/dialog handling from here.
         if (_foreground.value) return outcome
+        // Switched off meanwhile, which has cleared the check and its alerts already.
+        if (!stillWanted()) return null
 
         val summary = when (outcome) {
             BackgroundVerifyOutcome.Granted -> "granted outright"
@@ -817,18 +842,27 @@ object LosslessAutoVerify {
     }
 
     /**
-     * [runChallenge] on [url], dropped (null) as soon as the app is open again. Switching the source or auto verify
-     * off cancels it, so a grant that comes too late is never exchanged for a source no longer wanted.
+     * [runChallenge] on [url], dropped (null) as soon as the app is open again, and not opened (null) once the source
+     * is no longer [stillWanted]. Switching the source or auto verify off cancels it, so a grant that comes too late
+     * is never exchanged for a source no longer wanted.
      */
     private suspend fun openChallenge(
         provider: LosslessProvider,
         url: String,
+        stillWanted: () -> Boolean,
         runChallenge: suspend (LosslessProvider, String) -> ChallengeResult,
     ): ChallengeResult? = coroutineScope {
         val page = async(start = CoroutineStart.LAZY) { runChallenge(provider, url) }
-        synchronized(queueLock) { activeChallenges[provider] = page }
+        // Under the lock switching off clears [activeChallenges] with: it is seen here, or it cancels this page.
+        val wanted = synchronized(queueLock) { stillWanted().also { if (it) activeChallenges[provider] = page } }
+        if (!wanted) {
+            page.cancel()
+            return@coroutineScope null
+        }
+        var appOpened = false
         val opened = launch {
             _foreground.first { it }
+            appOpened = true
             page.cancel()
         }
         try {
@@ -837,7 +871,7 @@ object LosslessAutoVerify {
             result
         } catch (e: CancellationException) {
             ensureActive()
-            if (!_foreground.value) throw e
+            if (!appOpened) throw e
             null
         } finally {
             opened.cancel()
@@ -853,7 +887,9 @@ object LosslessAutoVerify {
      */
     internal fun onTrackWithoutSession(provider: LosslessProvider) {
         if (_foreground.value || provider.session.verified.value || !switchedOn(provider)) return
-        val asked = synchronized(queueLock) { provider in alertedProviders || provider in _inFlight.value }
+        val asked = synchronized(queueLock) {
+            provider in alertedProviders || provider in _inFlight.value || provider in activeChallenges
+        }
         if (!asked) request(provider)
     }
 
@@ -954,13 +990,17 @@ object LosslessAutoVerify {
         return null
     }
 
+    /**
+     * Whether [provider]'s alert was tapped, and the kept address for the dialog to open. One already tried unseen is
+     * left out: it is single-use, and would greet the person with an error page. The dialog then asks for its own.
+     */
     internal fun consumeManualVerify(provider: LosslessProvider): Pair<Boolean, String?> =
         synchronized(queueLock) {
             val direct = provider in _manualVerifyRequested.value
             if (direct) {
                 _manualVerifyRequested.value = _manualVerifyRequested.value - provider
             }
-            direct to freshChallengeLocked(provider)?.url
+            direct to freshChallengeLocked(provider)?.takeUnless { it.tried }?.url
         }
 
     /**
@@ -1036,9 +1076,7 @@ object LosslessAutoVerify {
     internal suspend fun settledForeground(graceMs: Long = FOREGROUND_GRACE_MS): Boolean =
         withTimeoutOrNull(graceMs) { _foreground.first { it } } ?: false
 
-    internal fun setForegroundForTest(inForeground: Boolean) {
-        _foreground.value = inForeground
-    }
+    internal fun setForegroundForTest(inForeground: Boolean) = setForeground(inForeground)
 
     internal fun resetForTest() {
         val bootstraps: List<Deferred<*>>
@@ -1066,7 +1104,7 @@ object LosslessAutoVerify {
         bootstraps.forEach { it.cancel() }
         exchanges.forEach { it.cancel() }
         clock = SystemClock::elapsedRealtime
-        _foreground.value = false
+        setForeground(false)
         _enabled.value = false
         appScope = null
         backgroundOutcomeCallback = { _, _, _ -> }

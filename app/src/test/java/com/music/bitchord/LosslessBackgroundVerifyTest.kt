@@ -20,10 +20,13 @@ import com.music.bitchord.data.sources.lossless.LosslessStore
 import com.music.bitchord.data.sources.lossless.ZarzSession
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -280,13 +283,184 @@ class LosslessBackgroundVerifyTest {
     }
 
     @Test
+    fun `a source switched off just before its page would open opens none and says nothing`() = runTest {
+        loseSession()
+        LosslessAutoVerify.recordChallengeUrl(tidal, CHECK)
+        // Read as the kept address is looked up: the last step before the page.
+        LosslessAutoVerify.clock = { SourceRegistry.configs.value = listOf(on.copy(enabled = false)); 0L }
+        install()
+        assertEquals(emptyList<String>(), opened)
+        assertTrue(outcomes.isEmpty())
+        assertNull(LosslessAutoVerify.activeProgress.value)
+    }
+
+    @Test
+    fun `a source switched off as its bootstrap fails gets no alert`() = runTest {
+        loseSession()
+        bootstrap = { bootstraps++; SourceRegistry.configs.value = listOf(on.copy(enabled = false)); error("offline") }
+        install()
+        assertEquals(1, bootstraps)
+        assertTrue(outcomes.isEmpty())
+    }
+
+    @Test
+    fun `auto verify switched off as the page passes exchanges nothing`() = runTest {
+        loseSession()
+        replyWithSession()
+        page = { LosslessAutoVerify.setEnabled(false); ChallengeResult.Passed("grant") }
+        install()
+        assertEquals(1, opened.size)
+        assertTrue(LosslessAutoVerify.inFlight.value.isEmpty())
+        assertFalse(tidal.session.verified.value)
+        assertTrue(outcomes.isEmpty())
+    }
+
+    @Test
+    fun `the app opened and left as the page closes still gets its check`() = runTest {
+        loseSession()
+        page = {
+            if (opened.size > 1) {
+                ChallengeResult.NeedsPerson
+            } else {
+                // Gone again before anything else has seen the app open.
+                try { awaitCancellation() } finally { LosslessAutoVerify.setForegroundForTest(false) }
+            }
+        }
+        install()
+        LosslessAutoVerify.setForegroundForTest(true)
+        runCurrent()
+        assertEquals("the check starts over", 2, opened.size)
+        assertEquals("only the check that ended says so", 1, outcomes.size)
+        assertFalse("and it is the first to sound", outcomes.single().second)
+    }
+
+    @Test
+    fun `the app opened and left unnoticed by an open page starts the check over once it fails`() = runTest {
+        loseSession()
+        val offline = CompletableDeferred<ChallengeResult>()
+        page = { if (opened.size == 1) offline.await() else ChallengeResult.NeedsPerson }
+        install()
+        LosslessAutoVerify.setForegroundForTest(true)
+        LosslessAutoVerify.setForegroundForTest(false)
+        runCurrent()
+        offline.complete(ChallengeResult.Unreachable("offline"))
+        runCurrent()
+        assertEquals("without the wait a check nobody touched gets", listOf(CHECK + 1, CHECK + 2), opened)
+    }
+
+    @Test
+    fun `the app opened and left while a retry waits starts the check over`() = runTest {
+        loseSession()
+        bootstrap = { bootstraps++; error("offline") }
+        install()
+        assertEquals(1, bootstraps)
+        LosslessAutoVerify.setForegroundForTest(true)
+        LosslessAutoVerify.setForegroundForTest(false)
+        runCurrent()
+        assertEquals(2, bootstraps)
+        advanceTimeBy(LosslessAutoVerify.RETRY_DELAYS_MS[0] + 1)
+        assertEquals("with its waits from the start", 3, bootstraps)
+    }
+
+    @Test
+    fun `a captcha window opened while a retry waits takes the check over`() = runTest {
+        loseSession()
+        bootstrap = { bootstraps++; error("offline") }
+        install()
+        LosslessAutoVerify.setManualDialogOpen(tidal, true)
+        runCurrent()
+        assertEquals(1, bootstraps)
+        LosslessAutoVerify.setManualDialogOpen(tidal, false)
+        runCurrent()
+        assertEquals("closed again unanswered: the check goes on", 2, bootstraps)
+    }
+
+    @Test
+    fun `a page closed by opening the app has no result`() = runTest {
+        page = { awaitCancellation() }
+        var ended: Result<BackgroundVerifyOutcome?>? = null
+        backgroundScope.launch {
+            ended = runCatching {
+                LosslessAutoVerify.tryInBackground(
+                    provider = tidal,
+                    verificationUrl = { CHECK },
+                    runChallenge = { _, _ -> page() },
+                    onOutcome = { _, outcome, alerted -> outcomes += outcome to alerted },
+                )
+            }
+        }
+        runCurrent()
+        LosslessAutoVerify.setForegroundForTest(true)
+        runCurrent()
+        assertEquals(Result.success(null), ended)
+        assertTrue(outcomes.isEmpty())
+    }
+
+    @Test
+    fun `a tapped alert opens a fresh check, not the page already tried unseen`() = runTest {
+        loseSession()
+        install()
+        assertEquals(listOf(CHECK + 1), opened)
+        LosslessAutoVerify.requestManualVerify(tidal)
+        assertEquals(true to null, LosslessAutoVerify.consumeManualVerify(tidal))
+
+        // Left unanswered: that page is still not opened unseen again.
+        LosslessAutoVerify.finished(tidal)
+        LosslessAutoVerify.request(tidal)
+        runCurrent()
+        assertEquals(listOf(CHECK + 1), opened)
+    }
+
+    @Test
+    fun `a track looked up while the page is open queues nothing more`() = runTest {
+        loseSession()
+        page = { awaitCancellation() }
+        install()
+        assertEquals(1, opened.size)
+        LosslessAutoVerify.onTrackWithoutSession(tidal)
+        assertEquals(emptyList<LosslessProvider>(), LosslessAutoVerify.pending.value)
+    }
+
+    @Test
+    fun `a track looked up on a source refused for now, or switched off, asks for no check`() = runTest {
+        install()
+        store["zarz_session_tidal-web"] =
+            """{"install_id":"i","session_id":"s1","session_secret":"k","expires_at":"${Instant.now().plus(Duration.ofHours(5))}"}"""
+        tidal.session.reload()
+        tidal.session.transportReplyForTest = { _, _, _, _ -> ZarzSession.TestReply(403, """{"error":"Forbidden"}""") }
+        repeat(2) { runCatching { tidal.session.post("/tickets", buildJsonObject { put("provider", "tidal") }) } }
+        assertTrue(tidal.session.isRefused())
+        LosslessAutoVerify.onTrackWithoutSession(tidal)
+        assertEquals(emptyList<LosslessProvider>(), LosslessAutoVerify.pending.value)
+
+        tidal.session.forget()
+        SourceRegistry.configs.value = listOf(on.copy(enabled = false))
+        LosslessAutoVerify.onTrackWithoutSession(tidal)
+        assertEquals(emptyList<LosslessProvider>(), LosslessAutoVerify.pending.value)
+
+        SourceRegistry.configs.value = listOf(on)
+        LosslessAutoVerify.onTrackWithoutSession(tidal)
+        assertEquals("on and with no session, it does ask", listOf(tidal), LosslessAutoVerify.pending.value)
+    }
+
+    @Test
     fun `only the app's own screen counts as the app being open`() {
-        val main = MainScreenLifecycle
-        assertEquals(Lifecycle.Event.ON_START, main.eventFor(started = true, mainScreen = true))
-        assertEquals(Lifecycle.Event.ON_STOP, main.eventFor(started = false, mainScreen = true))
-        assertNull("the lock screen player", main.eventFor(started = true, mainScreen = false))
-        assertNull("the lock screen player", main.eventFor(started = false, mainScreen = false))
-        assertNull("a rotation", main.eventFor(started = false, mainScreen = true, changingConfigurations = true))
+        val screens = StartedMainScreens()
+        assertNull("the lock screen player", screens.eventFor("lock", started = true, mainScreen = false))
+        assertEquals(Lifecycle.Event.ON_START, screens.eventFor("main", started = true, mainScreen = true))
+        assertNull("the lock screen player", screens.eventFor("lock", started = false, mainScreen = false))
+        assertEquals(Lifecycle.Event.ON_STOP, screens.eventFor("main", started = false, mainScreen = true))
+    }
+
+    @Test
+    fun `the app stays open until its last screen stops`() {
+        val screens = StartedMainScreens()
+        screens.eventFor("old", started = true, mainScreen = true)
+        screens.eventFor("new", started = true, mainScreen = true)
+        assertNull("the new one is up", screens.eventFor("old", started = false, mainScreen = true))
+        assertNull("a rotation", screens.eventFor("new", started = false, mainScreen = true, changingConfigurations = true))
+        screens.eventFor("rotated", started = true, mainScreen = true)
+        assertEquals(Lifecycle.Event.ON_STOP, screens.eventFor("rotated", started = false, mainScreen = true))
     }
 
     private companion object {

@@ -59,6 +59,9 @@ import com.music.bitchord.data.sources.lossless.ZarzSession
 /** The only host whose page may hand over a grant through the bridge. */
 private const val BROKER_HOST = "api.zarz.moe"
 
+/** The name the broker's page looks for its grant bridge under. */
+private const val GRANT_BRIDGE = "MornyeGrant"
+
 /** Toasts why [provider]'s check failed. */
 internal fun toastVerifyFailed(context: Context, provider: LosslessProvider, message: String?) {
     Toast.makeText(context, "${provider.label}: ${message ?: context.getString(R.string.lossless_verify_failed)}", Toast.LENGTH_LONG).show()
@@ -75,15 +78,68 @@ internal fun <V : WebView> V.loadVerification(
     onMainFrameError: (String?) -> Unit = {},
     onGrant: (String) -> Unit,
 ): V = apply {
-    var granted = false
+    val client = VerificationClient(
+        pageHost = { this.url?.let { Uri.parse(it).host } },
+        onMainFrameError = onMainFrameError,
+        onGrant = onGrant,
+    )
+    settings.javaScriptEnabled = true
+    settings.domStorageEnabled = true
+    settings.allowFileAccess = false
+    settings.allowContentAccess = false
+    settings.userAgentString = browserUserAgent(settings.userAgentString)
+    // The page's first choice: WebView drops its script-started mornye:// redirect,
+    // so it hands the grant to this bridge instead.
+    addJavascriptInterface(
+        object {
+            @JavascriptInterface
+            fun postMessage(message: String) = client.onBridgeMessage(message)
+        },
+        GRANT_BRIDGE,
+    )
+    webViewClient = client
+    loadUrl(url)
+}
+
+/** Listens to the broker's page for [loadVerification]. */
+internal class VerificationClient(
+    private val pageHost: () -> String?,
+    private val onMainFrameError: (String?) -> Unit,
+    private val onGrant: (String) -> Unit,
     // Not View.post: in the background the page is in no window, and a view in none never runs what is posted to it.
-    val main = Handler(Looper.getMainLooper())
+    private val main: Handler = Handler(Looper.getMainLooper()),
+    private val post: (Runnable) -> Unit = { main.post(it) },
+) : WebViewClient() {
+    private var granted = false
+    @Volatile private var closed = false
+
+    /** Nothing the page still says is passed on after this: it, and the page's owner, may be gone. */
+    fun close() {
+        closed = true
+        main.removeCallbacksAndMessages(null)
+    }
+
+    /**
+     * From the page's script, on WebView's own thread. Heard only while the broker's own
+     * page is showing, so a page the captcha navigates on to can't post a grant.
+     */
+    fun onBridgeMessage(message: String) {
+        if (closed) return
+        post {
+            // Before the address: a destroyed WebView must not be asked for it.
+            if (!closed && pageHost().equals(BROKER_HOST, ignoreCase = true)) intercept(message, fromBridge = true)
+        }
+    }
+
+    private fun fail(message: String?) {
+        if (!granted && !closed) onMainFrameError(message)
+    }
 
     /** True when [target] is not a web page this WebView should load. */
-    fun intercept(target: String, fromBridge: Boolean): Boolean {
+    private fun intercept(target: String, fromBridge: Boolean): Boolean {
         if (!fromBridge && (target.startsWith("http://") || target.startsWith("https://"))) return false
         val grant = ZarzSession.grantFrom(target) ?: target.takeIf { fromBridge && it.startsWith("gr_") }
-        if (grant != null && !granted) {
+        if (grant != null && !granted && !closed) {
             granted = true
             onGrant(grant)
         }
@@ -91,54 +147,56 @@ internal fun <V : WebView> V.loadVerification(
         return true
     }
 
-    settings.javaScriptEnabled = true
-    settings.domStorageEnabled = true
-    settings.allowFileAccess = false
-    settings.allowContentAccess = false
-    settings.userAgentString = browserUserAgent(settings.userAgentString)
-    // The page's first choice: WebView drops its script-started mornye:// redirect,
-    // so it hands the grant to this bridge instead. Heard only while the broker's own
-    // page is showing, so a page the captcha navigates on to can't post one.
-    addJavascriptInterface(
-        object {
-            @JavascriptInterface
-            fun postMessage(message: String) {
-                main.post {
-                    val host = this@apply.url?.let { Uri.parse(it).host }
-                    if (host.equals(BROKER_HOST, ignoreCase = true)) intercept(message, fromBridge = true)
-                }
-            }
-        },
-        "MornyeGrant",
-    )
-    webViewClient = object : WebViewClient() {
-        override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest) =
-            intercept(request.url.toString(), fromBridge = false)
+    override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest) =
+        intercept(request.url.toString(), fromBridge = false)
 
-        override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
-            if (intercept(url, fromBridge = false)) view.stopLoading()
-        }
+    override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
+        if (intercept(url, fromBridge = false)) view.stopLoading()
+    }
 
-        override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
-            if (request.isForMainFrame && !granted) {
-                onMainFrameError(error.description?.toString())
-            }
-        }
+    override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
+        if (request.isForMainFrame) fail(error.description?.toString())
+    }
 
-        // An expired single-use challenge answers with an HTTP error page, not a load error.
-        override fun onReceivedHttpError(view: WebView, request: WebResourceRequest?, errorResponse: WebResourceResponse?) {
-            if (request?.isForMainFrame == true && !granted && (errorResponse?.statusCode ?: 0) >= 400) {
-                onMainFrameError("HTTP ${errorResponse?.statusCode}")
-            }
-        }
-
-        // Unhandled, a page renderer the system kills takes the app, and the music, down with it.
-        override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
-            if (!granted) onMainFrameError(null)
-            return true
+    // An expired single-use challenge answers with an HTTP error page, not a load error.
+    override fun onReceivedHttpError(view: WebView, request: WebResourceRequest?, errorResponse: WebResourceResponse?) {
+        val status = errorResponse?.statusCode ?: return
+        if (request?.isForMainFrame == true && status >= 400 && !isChallengePage(status, errorResponse.responseHeaders)) {
+            fail("HTTP $status")
         }
     }
-    loadUrl(url)
+
+    // Unhandled, a page renderer the system kills takes the app, and the music, down with it.
+    override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+        fail(null)
+        return true
+    }
+}
+
+/** Cloudflare sends its check as an error status, with a page that has to run for it to pass. */
+private fun isChallengePage(status: Int, headers: Map<String, String>?): Boolean =
+    status == 403 || status == 503 || headers.orEmpty().any { (name, value) ->
+        name.equals("cf-mitigated", ignoreCase = true) && value.equals("challenge", ignoreCase = true)
+    }
+
+/** On a page being taken down: like [VerificationClient], it must outlive a renderer the system kills. */
+private object ClosedPageClient : WebViewClient() {
+    override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail) = true
+}
+
+/**
+ * Takes down a page [loadVerification] opened. Each step stands alone: a WebView whose renderer is gone, or
+ * whose package is mid-update, may throw at any of them and still has to be destroyed.
+ */
+internal fun WebView.closeVerification() {
+    runCatching { (webViewClient as? VerificationClient)?.close() }
+    runCatching { removeJavascriptInterface(GRANT_BRIDGE) }
+    runCatching { stopLoading() }
+    runCatching { onPause() }
+    runCatching { webViewClient = ClosedPageClient }
+    runCatching { webChromeClient = null }
+    runCatching { loadUrl("about:blank") }
+    runCatching { destroy() }
 }
 
 /** The broker's one-time check for [provider], on screen for the captcha. */
@@ -276,7 +334,7 @@ fun LosslessVerifyDialog(
                                         LosslessAutoVerify.exchangeGrant(provider, grant, onComplete = finishDialog)
                                     }
                                 },
-                                onRelease = { it.destroy() },
+                                onRelease = { it.closeVerification() },
                             )
                         }
                     }
