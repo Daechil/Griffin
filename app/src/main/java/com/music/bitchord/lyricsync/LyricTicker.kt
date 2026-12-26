@@ -32,6 +32,7 @@ class LyricTicker {
         launch(start = CoroutineStart.UNDISPATCHED) {
             merge(
                 AppSettings.lyricsOffsetMs.drop(1),
+                LyricsSync.records.drop(1),
                 AppSettings.floatingLyricsOffsetMs.drop(1),
                 AppSettings.floatingLyrics.drop(1),
                 NowPlayingLyrics.current.drop(1),
@@ -46,14 +47,15 @@ class LyricTicker {
     companion object {
         /** The sleep for the service's surfaces, from what each of them is showing. */
         fun serviceWaitMs(positionMs: Long, speed: Float, serviceLines: List<LyricLine>?): Long {
-            val offsetMs = AppSettings.lyricsOffsetMs.value
+            val song = NowPlayingLyrics.current.value?.videoId
+            val lines = ServiceLyrics.linesFor(song, serviceLines)
             // The bar adds its own offset to the player's; see [com.music.bitchord.lockscreen.FloatingLyrics.tick].
             val floatingLines = NowPlayingLyrics.current.value?.lines?.takeIf { AppSettings.floatingLyrics.value }
             return LyricTick.waitMs(
                 positionMs,
                 speed,
-                LyricTick.Track(ServiceLyrics.linesFor(NowPlayingLyrics.current.value?.videoId, serviceLines), offsetMs),
-                LyricTick.Track(floatingLines, offsetMs + AppSettings.floatingLyricsOffsetMs.value),
+                LyricTick.Track(lines, LyricsSync.offsetMs(song, lines)),
+                LyricTick.Track(floatingLines, LyricsSync.offsetMs(song, floatingLines) + AppSettings.floatingLyricsOffsetMs.value),
             )
         }
     }

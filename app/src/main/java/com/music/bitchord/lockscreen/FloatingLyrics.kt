@@ -172,7 +172,7 @@ object FloatingLyrics {
         applyLook(context)
 
         // The player's offset, then the bar's own on top: positive shows the words later, as in the player.
-        val lyricsMs = positionMs - AppSettings.lyricsOffsetMs.value - AppSettings.floatingLyricsOffsetMs.value
+        val lyricsMs = positionMs - com.music.bitchord.lyricsync.LyricsSync.offsetMs(trackId, lines) - AppSettings.floatingLyricsOffsetMs.value
         val index = lines.indexOfLast { it.timeMs <= lyricsMs }
         if (!translationComplete && System.currentTimeMillis() - lastTranslationCheck > TRANSLATION_RECHECK_MS) {
             lookUpTranslation(context.applicationContext)

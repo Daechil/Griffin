@@ -42,6 +42,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.music.bitchord.data.lyrics.LyricLine
+import com.music.bitchord.data.lyrics.sync.lyricsIdOf
 import com.music.bitchord.data.model.Song
 import com.music.bitchord.playback.PlaybackPosition
 import com.music.bitchord.sharedui.resources.close_lyrics
@@ -411,15 +412,14 @@ fun LockScreenLyrics(
     focusTop: Dp,
     modifier: Modifier = Modifier,
 ) {
-    val playhead = rememberLyricPlayhead(position)
-    val offsetMs by PlayerSettings.lyricsOffsetMs.collectAsStateWithLifecycle()
+    val playhead = rememberLyricPlayhead(position, trackKey, remember(lines) { lines?.let(::lyricsIdOf) })
     LyricsPanel(
         lines = lines.orEmpty(),
         trackKey = trackKey,
         playhead = playhead,
         looking = looking,
         isPlaying = isPlaying && position.advancing,
-        onSeekToLine = { onSeek(adjustedLyricsSeekTarget(it, offsetMs)) },
+        onSeekToLine = { onSeek(playhead.seekTarget(it)) },
         controlsOpen = true,
         onRevealControls = {},
         onHideControls = {},

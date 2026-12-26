@@ -10,6 +10,7 @@ import com.music.bitchord.data.listentogether.PartyMember
 import com.music.bitchord.data.lyrics.LyricLine
 import com.music.bitchord.data.lyrics.LyricsSource
 import com.music.bitchord.data.lyrics.LyricsTranslation
+import com.music.bitchord.data.lyrics.sync.AppliedLyricsSync
 import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.settings.AudioQuality
 import com.music.bitchord.data.settings.LastPlayerScreen
@@ -360,7 +361,7 @@ interface PlayerSettingsSource {
     val lastPlayerScreen: StateFlow<LastPlayerScreen>
     val playerTheme: StateFlow<PlayerTheme>
     val lyricsBlur: StateFlow<Boolean>
-    val lyricsOffsetMs: StateFlow<Int>
+    val appliedLyricsSync: StateFlow<AppliedLyricsSync>
     val lyricsSourceOrder: StateFlow<List<LyricsSource>>
     val meteredConnection: StateFlow<Boolean?>
     /** A temporary cap over both ceilings, null when none applies — the watch's, on the phone. */
@@ -424,7 +425,9 @@ interface PlayerSettingsSource {
     val karaokeVocalsOnly: StateFlow<Boolean>
 
     fun setLastPlayerScreen(value: LastPlayerScreen)
-    fun setLyricsOffsetMs(value: Int)
+    fun setGlobalLyricsSync(ms: Int)
+    /** KO: one song's own value, on top of the global one; null takes it away, which 0 does not. */
+    fun setSongLyricsSync(trackKey: String, songMs: Int?)
     fun setKaraokeEnabled(on: Boolean)
     fun setKaraokeLevel(stem: KaraokeStem, value: Float)
     /** Whether the mix popup is up, so the host lays out [smartMixPreview] for it. */

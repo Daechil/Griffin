@@ -10411,6 +10411,7 @@ class PlaybackService : MediaLibraryService() {
 
     private fun loadLyricsForCurrentTrack() {
         val currentSong = player?.currentMediaItem?.toSong() ?: run {
+            com.music.bitchord.lyricsync.LyricsSync.trackChanged(null)
             serviceLyrics = null
             com.music.bitchord.lockscreen.NowPlayingLyrics.publish(null, null)
             stopLyricsTicker()
@@ -10418,6 +10419,7 @@ class PlaybackService : MediaLibraryService() {
         }
         // So a translation stored while this plays can be listed under its name.
         com.music.bitchord.download.TranslationStatus.remember(currentSong.videoId, currentSong.title, currentSong.artist)
+        com.music.bitchord.lyricsync.LyricsSync.trackChanged(currentSong.videoId)
         com.music.bitchord.lockscreen.NowPlayingLyrics.playingNow(currentSong.videoId)
 
         if (!AppSettings.syncedLyrics.value) {
@@ -10506,7 +10508,7 @@ class PlaybackService : MediaLibraryService() {
         // The lock screen and notification read the same session, so they show the artist
         // too while a car is connected, and the lyric line again once it's gone.
         val subtitleText = if (!inCar && lines != null && lines.isNotEmpty() && AppSettings.syncedLyrics.value) {
-            val idx = com.music.bitchord.lyricsync.ServiceLyrics.lineIndexAt(lines, pos) // KO: with the lyrics offset
+            val idx = com.music.bitchord.lyricsync.ServiceLyrics.lineIndexAt(currentSong.videoId, lines, pos) // KO: with the sync value in force
             val currentLine = lines.getOrNull(idx)
             if (currentLine != null && !currentLine.isGap && currentLine.text.isNotBlank()) {
                 "♪ ${currentLine.text}"

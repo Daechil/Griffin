@@ -2,10 +2,13 @@ package com.music.bitchord.lyricsync
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.music.bitchord.data.lyrics.LyricLine
 import com.music.bitchord.data.lyrics.sync.AppliedLyricsSync
 import com.music.bitchord.data.lyrics.sync.SongSyncRecord
 import com.music.bitchord.data.lyrics.sync.SyncNow
+import com.music.bitchord.data.lyrics.sync.lyricsIdOf
 import com.music.bitchord.data.settings.AppSettings
+import com.music.bitchord.lockscreen.NowPlayingLyrics
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -17,6 +20,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import java.io.File
 import java.util.UUID
 
@@ -72,6 +76,7 @@ object LyricsSync {
         val salt = kept.getString(KEY_SALT, null)
             ?: UUID.randomUUID().toString().also { kept.edit().putString(KEY_SALT, it).apply() }
         store.open(folder, salt, disk)
+        scope.launch { NowPlayingLyrics.current.collect { lyricsShown(it?.videoId, it?.lyricsId) } }
     }
 
     fun setAutoEnabled(on: Boolean) {
@@ -102,6 +107,30 @@ object LyricsSync {
                 autoEnabled = _autoEnabled.value,
             ),
         )
+    }
+
+    /**
+     * The value for [lines] of [trackKey] as of this instant, for the surfaces
+     * the service moves by itself. Theirs can be other lyrics than the player's.
+     */
+    fun offsetMs(trackKey: String?, lines: List<LyricLine>?): Int {
+        val now = playing.value
+        val record = store.record(trackKey)
+        val shown = NowPlayingLyrics.current.value
+        return AppliedLyricsSync(
+            trackKey = trackKey,
+            globalMs = AppSettings.lyricsOffsetMs.value,
+            record = record,
+            now = SyncNow(
+                audioKey = now.audioKey.takeIf { now.trackKey == trackKey },
+                lyricsId = when {
+                    record == null || lines == null -> null
+                    shown?.lines === lines -> shown.lyricsId
+                    else -> lyricsIdOf(lines)
+                },
+                autoEnabled = _autoEnabled.value,
+            ),
+        ).appliedMs
     }
 
     /** Puts [trackKey]'s own value at [songMs], whatever the global one is; null takes it away. */

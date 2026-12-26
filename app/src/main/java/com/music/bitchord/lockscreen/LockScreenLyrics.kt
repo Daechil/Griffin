@@ -10,6 +10,7 @@ import android.provider.Settings
 import androidx.core.content.ContextCompat
 import com.music.bitchord.data.DebugLog as Log
 import com.music.bitchord.data.lyrics.LyricLine
+import com.music.bitchord.data.lyrics.sync.lyricsIdOf
 import com.music.bitchord.data.settings.AppSettings
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -26,7 +27,7 @@ import kotlinx.coroutines.flow.asStateFlow
  * that lookup can land on another source, or on one with no timing at all.
  */
 object NowPlayingLyrics {
-    data class Entry(val videoId: String, val lines: List<LyricLine>, val source: com.music.bitchord.data.lyrics.LyricsSource?)
+    data class Entry(val videoId: String, val lines: List<LyricLine>, val source: com.music.bitchord.data.lyrics.LyricsSource?, val lyricsId: String? = lyricsIdOf(lines))
 
     private val _current = MutableStateFlow<Entry?>(null)
     val current: StateFlow<Entry?> = _current.asStateFlow()

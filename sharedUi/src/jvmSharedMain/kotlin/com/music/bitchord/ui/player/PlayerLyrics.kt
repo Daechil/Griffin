@@ -743,6 +743,8 @@ internal class LyricPlayhead(
 
     val sampledAtNanos: Long get() = position.sampledAtNanos
 
+    fun seekTarget(lineTimeMs: Long): Long = adjustedLyricsSeekTarget(lineTimeMs, offsetMs.value) // KO: by the value drawn with
+
     /**
      * Changes whenever the lyrics are meant to jump: the player seeking, or the
      * reader moving the lyrics offset — which shifts every reading at once, and
@@ -763,8 +765,9 @@ internal class LyricPlayhead(
 }
 
 @Composable
-internal fun rememberLyricPlayhead(position: PlaybackPosition): LyricPlayhead {
-    val offset = PlayerSettings.lyricsOffsetMs.collectAsStateWithLifecycle()
+internal fun rememberLyricPlayhead(position: PlaybackPosition, trackKey: String, lyricsId: String? = null): LyricPlayhead {
+    val sync = PlayerSettings.appliedLyricsSync.collectAsStateWithLifecycle()
+    val offset = remember(sync, trackKey, lyricsId) { derivedStateOf { sync.value.offsetMsFor(trackKey, lyricsId) } }
     return remember(position, offset) { LyricPlayhead(position, offset) }
 }
 

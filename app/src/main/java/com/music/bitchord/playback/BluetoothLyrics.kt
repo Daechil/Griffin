@@ -7,6 +7,7 @@ import com.music.bitchord.data.lyrics.LyricsTranslation
 import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.settings.AppSettings
 import com.music.bitchord.lockscreen.FloatingLyrics
+import com.music.bitchord.lyricsync.ServiceLyrics
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -102,9 +103,7 @@ object BluetoothLyrics {
         ) {
             lookUpTranslation(context)
         }
-        // The player's offset: positive shows the words later, as in the player.
-        val lyricsMs = positionMs - AppSettings.lyricsOffsetMs.value
-        val index = songLines.indexOfLast { it.timeMs <= lyricsMs }
+        val index = ServiceLyrics.lineIndexAt(song.videoId, songLines, positionMs)
         val line = songLines.getOrNull(index)?.takeIf { !it.isGap && it.text.isNotBlank() } ?: return null
         val translation = translated?.getOrNull(index)?.takeIf { it.isNotBlank() && it != line.text }
         val text = when (show) {

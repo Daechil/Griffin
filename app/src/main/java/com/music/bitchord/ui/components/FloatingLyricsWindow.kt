@@ -52,7 +52,7 @@ internal fun FloatingLyricsWindow(onDismiss: () -> Unit) {
     val edge by AppSettings.floatingLyricsEdge.collectAsStateWithLifecycle()
     val color by AppSettings.floatingLyricsTranslationColor.collectAsStateWithLifecycle()
     val offset by AppSettings.floatingLyricsOffsetMs.collectAsStateWithLifecycle()
-    val playerOffset by AppSettings.lyricsOffsetMs.collectAsStateWithLifecycle()
+    val playerSync by com.music.bitchord.lyricsync.LyricsSync.applied.collectAsStateWithLifecycle()
     val pinned by AppSettings.floatingLyricsPinned.collectAsStateWithLifecycle()
 
     val sizes = listOf(AppSettings.FLOATING_SMALL, AppSettings.FLOATING_MEDIUM, AppSettings.FLOATING_LARGE)
@@ -92,7 +92,7 @@ internal fun FloatingLyricsWindow(onDismiss: () -> Unit) {
     val colorHeader = stringResource(R.string.floating_color)
     val timingHeader = stringResource(R.string.floating_timing)
     val offsetTitle = stringResource(R.string.floating_offset)
-    val offsetDetail = stringResource(R.string.floating_offset_detail, formatSeconds(playerOffset))
+    val offsetDetail = stringResource(R.string.floating_offset_detail, formatSeconds(playerSync.appliedMs))
     val positionHeader = stringResource(R.string.floating_position)
     val pinTitle = stringResource(R.string.floating_pin)
     val pinDetail = stringResource(R.string.floating_pin_detail)

@@ -3,4 +3,14 @@
 <resources>
     <string name="lyrics_stats">가사: %1$s · 마지막 줄 뒤 %2$s · 싱크 %3$s</string>
     <string name="lyrics_stats_in_file">파일 내장</string>
+    <string name="lyrics_sync_tab_song">이 곡</string>
+    <string name="lyrics_sync_tab_all">전체</string>
+    <string name="lyrics_sync_seconds">%1$s초</string>
+    <string name="lyrics_sync_by_hand">직접 맞춤</string>
+    <string name="lyrics_sync_in_force">지금 적용: %1$s초</string>
+    <string name="lyrics_sync_part_song">이 곡 %1$s초</string>
+    <string name="lyrics_sync_part_all">전체 %1$s초</string>
+    <string name="lyrics_sync_clear">직접 맞춘 값 지우기 · %1$s초로 돌아가요</string>
+    <string name="lyrics_sync_other_lyrics">직접 맞춘 값(%1$s초)은 다른 가사에 맞춘 값이에요</string>
+    <string name="lyrics_sync_other_audio">직접 맞춘 값(%1$s초)은 다른 음원에서 맞춘 값이에요</string>
 </resources>

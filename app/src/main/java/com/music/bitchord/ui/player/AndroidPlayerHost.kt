@@ -25,6 +25,7 @@ import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.settings.AppSettings
 import com.music.bitchord.data.settings.LastPlayerScreen
 import com.music.bitchord.download.TranslateAhead
+import com.music.bitchord.lyricsync.LyricsSync
 import com.music.bitchord.playback.MusicOnlyPlayback
 import com.music.bitchord.playback.AudioOutputStatus
 import com.music.bitchord.playback.AudioRouting
@@ -99,7 +100,7 @@ class AndroidPlayerHost(context: Context) : PlayerHost {
         override val lastPlayerScreen get() = AppSettings.lastPlayerScreen
         override val playerTheme get() = AppSettings.playerTheme
         override val lyricsBlur get() = AppSettings.lyricsBlur
-        override val lyricsOffsetMs get() = AppSettings.lyricsOffsetMs
+        override val appliedLyricsSync = LyricsSync.open(app).applied
         override val lyricsSourceOrder get() = AppSettings.lyricsSourceOrder
         override val meteredConnection get() = AppSettings.meteredConnection
         override val streamCeilingOverride get() = AppSettings.streamCeilingOverride
@@ -149,7 +150,8 @@ class AndroidPlayerHost(context: Context) : PlayerHost {
         override val lyricsSubLineSize get() = AppSettings.lyricsSubLineSize
 
         override fun setLastPlayerScreen(value: LastPlayerScreen) = AppSettings.setLastPlayerScreen(value)
-        override fun setLyricsOffsetMs(value: Int) = AppSettings.setLyricsOffsetMs(value)
+        override fun setGlobalLyricsSync(ms: Int) = AppSettings.setLyricsOffsetMs(ms)
+        override fun setSongLyricsSync(trackKey: String, songMs: Int?) = LyricsSync.setSongMs(trackKey, songMs)
         override val karaokeFeature get() = AppSettings.karaokeFeature
         override val karaokeEnabled get() = AppSettings.karaokeEnabled
         override val karaokeMix get() = AppSettings.karaokeMix

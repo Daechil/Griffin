@@ -2,9 +2,7 @@ package com.music.bitchord.ui.player
 
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.music.bitchord.data.lyrics.LyricLine
 import com.music.bitchord.playback.PlaybackPosition
 
@@ -32,8 +30,7 @@ fun StandaloneLyricsPanel(
     /** Furigana ruby annotations for [lines], index for index; null for none. */
     furiganaLines: List<String?>? = null,
 ) {
-    val offsetMs by PlayerSettings.lyricsOffsetMs.collectAsStateWithLifecycle()
-    val playhead = rememberLyricPlayhead(position)
+    val playhead = rememberLyricPlayhead(position, trackKey)
     LyricsPanel(
         lines = lines,
         subLines = subLines?.takeIf { it.size == lines.size },
@@ -43,7 +40,7 @@ fun StandaloneLyricsPanel(
         playhead = playhead,
         looking = false,
         isPlaying = isPlaying,
-        onSeekToLine = { lineTimeMs -> onSeek(adjustedLyricsSeekTarget(lineTimeMs, offsetMs)) },
+        onSeekToLine = { lineTimeMs -> onSeek(playhead.seekTarget(lineTimeMs)) },
         controlsOpen = true,
         onRevealControls = {},
         onHideControls = {},

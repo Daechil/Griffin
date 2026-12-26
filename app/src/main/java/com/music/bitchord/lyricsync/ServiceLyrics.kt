@@ -4,7 +4,6 @@ import com.music.bitchord.data.lyrics.EmbeddedLyrics
 import com.music.bitchord.data.lyrics.LyricLine
 import com.music.bitchord.data.lyrics.LyricsRepository
 import com.music.bitchord.data.lyrics.LyricsSource
-import com.music.bitchord.data.settings.AppSettings
 import com.music.bitchord.lockscreen.NowPlayingLyrics
 
 /**
@@ -40,10 +39,10 @@ object ServiceLyrics {
 
     /**
      * The line being sung at [positionMs], by its place in [lines]; -1 before
-     * the first. The player's offset counts: positive shows the words later.
+     * the first. [videoId]'s sync value counts: positive shows the words later.
      */
-    fun lineIndexAt(lines: List<LyricLine>, positionMs: Long): Int {
-        val lyricsMs = positionMs - AppSettings.lyricsOffsetMs.value
+    fun lineIndexAt(videoId: String?, lines: List<LyricLine>, positionMs: Long): Int {
+        val lyricsMs = positionMs - LyricsSync.offsetMs(videoId, lines)
         return lines.indexOfLast { it.timeMs <= lyricsMs }
     }
 }

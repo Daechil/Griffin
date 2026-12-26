@@ -26,16 +26,16 @@ import org.jetbrains.compose.resources.stringResource
  */
 @Composable
 internal fun LyricsStatsLine(source: LyricsSource?, lyrics: List<LyricLine>?, durationMs: Long) {
-    val offsetMs by PlayerSettings.lyricsOffsetMs.collectAsStateWithLifecycle()
-    val stats = remember(source, lyrics, durationMs, offsetMs) {
-        LyricsSyncStats.of(source, lyrics, durationMs, offsetMs)
+    val sync by PlayerSettings.appliedLyricsSync.collectAsStateWithLifecycle()
+    val stats = remember(source, lyrics, durationMs, sync) {
+        LyricsSyncStats.of(source, lyrics, durationMs, sync.appliedMs)
     }
     val from = when {
         !stats.hasLyrics -> LyricsSyncStats.NONE
         else -> stats.source?.label ?: stringResource(Res.string.lyrics_stats_in_file)
     }
     Text(
-        text = stringResource(Res.string.lyrics_stats, from, stats.tailText, stats.offsetText),
+        text = stringResource(Res.string.lyrics_stats, from, stats.tailText, stats.offsetText + songLayerSuffix(sync)),
         style = MaterialTheme.typography.labelSmall.copy(
             shadow = Shadow(color = Color.Black.copy(alpha = 0.55f), offset = Offset(0f, 1f), blurRadius = 4f),
         ),
