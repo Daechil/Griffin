@@ -14,14 +14,20 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.ImageComposeScene
+import androidx.compose.ui.InternalComposeUiApi
+import androidx.compose.ui.LocalSystemTheme
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.SystemTheme
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.use
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.music.bitchord.data.lyrics.LyricLine
 import com.music.bitchord.data.lyrics.sync.AppliedLyricsSync
 import com.music.bitchord.data.lyrics.sync.ManualSync
 import com.music.bitchord.data.lyrics.sync.SongSyncRecord
@@ -172,6 +178,29 @@ class LyricsSyncSheetTest {
         var playhead: LyricPlayhead? = null
         compose({ playhead = rememberLyricPlayhead(PlaybackPosition(), songA) }) {
             assertEquals(11_500L, playhead?.seekTarget(10_000L))
+        }
+    }
+
+    @OptIn(InternalComposeUiApi::class)
+    @Test
+    fun `the stats line has the song's value for its own song only, all in one unit`() {
+        sync.value = sync.value.copy(globalMs = 200, record = SongSyncRecord(trackKey = songA, manual = ManualSync(1_300, setAt = 1L)))
+        val lines = listOf(LyricLine(10_000L, "zxqv one"), LyricLine(187_700L, "zxqv two"))
+        var showing by mutableStateOf(songA)
+        var text = ""
+        // What finding the right strings asks for; the real theme would come from Skia's native half.
+        val around = arrayOf(LocalDensity provides Density(1f), LocalSystemTheme provides SystemTheme.Dark)
+        compose({ CompositionLocalProvider(*around) { text = lyricsStatsText(showing, null, lines, 200_000L) } }) { frame ->
+            frame.until { "1" in text }
+            val own = text.replace(',', '.')
+            assertTrue("+12.3" in own && "+1.5" in own && "+1.3" in own, own)
+            // "+1.5초" or "+1.5 s", whichever language runs this: every number the same.
+            assertEquals(1, Regex("""[+-]\d+\.\d(초| s|s)""").findAll(own).map { it.groupValues[1] }.also { assertEquals(3, it.count(), own) }.toSet().size, own)
+            // The player moves on before the service has said so.
+            showing = songB
+            frame.until { "1.5" !in text.replace(',', '.') }
+            val next = text.replace(',', '.')
+            assertTrue("+0.2" in next && "+1.3" !in next && "(" !in next, next)
         }
     }
 

@@ -2,7 +2,6 @@ package com.music.bitchord.data.lyrics.sync
 
 import com.music.bitchord.data.lyrics.LyricLine
 import com.music.bitchord.data.lyrics.LyricsSource
-import java.util.Locale
 
 /**
  * KO: what Stats for nerds says about the lyrics on screen, to tell why they
@@ -16,9 +15,6 @@ data class LyricsSyncStats(
     val tailMs: Long?,
     val offsetMs: Int,
 ) {
-    val tailText: String get() = tailMs?.let(::signedSeconds) ?: NONE
-    val offsetText: String get() = signedSeconds(offsetMs.toLong())
-
     companion object {
         const val NONE = "—"
 
@@ -31,12 +27,6 @@ data class LyricsSyncStats(
                 tailMs = if (lastMs != null && durationMs > 0L) durationMs - lastMs else null,
                 offsetMs = offsetMs,
             )
-        }
-
-        /** "+1.5s", to a tenth; what rounds to nothing is "+0.0s", never "-0.0s". */
-        fun signedSeconds(ms: Long): String {
-            val tenths = Math.round(ms / 100.0)
-            return String.format(Locale.ROOT, "%+.1fs", tenths / 10.0)
         }
     }
 }

@@ -145,6 +145,21 @@ class SyncStoreTest {
     }
 
     @Test
+    fun `a write that fails leaves no half-written file behind`() = runTest {
+        val store = opened()
+        store.setManual(song, 400, now)
+        runCurrent()
+        val file = files().single()
+        // A folder with something in it stands where the file goes: nothing can be moved over that.
+        file.delete()
+        File(file, "in the way").mkdirs()
+        store.setManual(song, 500, now)
+        runCurrent()
+        assertEquals(500, store.songMs(song))
+        assertEquals(listOf(file.name), files().map { it.name })
+    }
+
+    @Test
     fun `the same value again writes nothing`() = runTest {
         val store = opened()
         store.setManual(song, 400, now, setAt = 1L)

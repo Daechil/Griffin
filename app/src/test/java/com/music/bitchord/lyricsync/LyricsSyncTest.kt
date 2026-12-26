@@ -136,26 +136,76 @@ class LyricsSyncTest {
 
     @Test
     fun `the sleep until the next line counts the song's value, and setting one ends it`() = runTest {
+        LyricsSync.trackChanged(songA)
         NowPlayingLyrics.playingNow(songA)
         NowPlayingLyrics.publish(songA, lines)
-        val before = LyricTicker.serviceWaitMs(4_800L, 1f, lines)
+        val before = LyricTicker.serviceWaitMs(songA, 4_800L, 1f, lines)
         LyricsSync.setSongMs(songA, 100)
-        assertEquals(before + 100, LyricTicker.serviceWaitMs(4_800L, 1f, lines))
+        assertEquals(before + 100, LyricTicker.serviceWaitMs(songA, 4_800L, 1f, lines))
+        runUntil { LyricsSync.applied.value == LyricsSync.current() }
         var ticks = 0
         backgroundScope.launch { LyricTicker().run({ 60_000L }) { ticks++ } }
         runCurrent()
         assertEquals(1, ticks)
         LyricsSync.setSongMs(songA, 200)
-        runCurrent()
+        runUntil { ticks == 2 }
         assertEquals(2, ticks)
+    }
+
+    @Test
+    fun `the sleep after a track change is the new song's, before any lyrics are up for it`() {
+        NowPlayingLyrics.playingNow(songA)
+        NowPlayingLyrics.publish(songA, lines)
+        LyricsSync.setSongMs(songB, 100)
+        LyricsSync.trackChanged(songB)
+        NowPlayingLyrics.playingNow(songB)
+        assertNull(NowPlayingLyrics.current.value)
+        // The service's own lookup came first: the song's value counts without the player.
+        assertEquals(300L, LyricTicker.serviceWaitMs(songB, 4_800L, 1f, lines))
+        // Nothing found yet: no line of the last song's to wake for.
+        assertEquals(LyricTicker.serviceWaitMs(songB, 4_800L, 1f, null), LyricTicker.serviceWaitMs(songB, 4_990L, 1f, null))
+    }
+
+    @Test
+    fun `the service hands on its lyrics only with the song they are for`() {
+        val service = File("src/main/java/com/music/bitchord/playback/PlaybackService.kt").readLines()
+        val handedOn = service.filter { "ServiceLyrics.linesFor(" in it || "LyricTicker.serviceWaitMs(" in it }
+        assertEquals(2, handedOn.size)
+        handedOn.forEach { assertTrue(it, "serviceLyrics?.takeIf { serviceLyricsFor == " in it) }
+    }
+
+    @Test
+    fun `with the service gone nothing is playing, and only the global value is in force`() {
+        AppSettings.lyricsOffsetMs.value = 500
+        LyricsSync.setSongMs(songA, 1_000)
+        LyricsSync.trackChanged(songA)
+        NowPlayingLyrics.playingNow(songA)
+        NowPlayingLyrics.publish(songA, lines)
+        // What the service's onDestroy does.
+        NowPlayingLyrics.publish(null, null)
+        NowPlayingLyrics.playingNow(null)
+        LyricsSync.trackChanged(null)
+        assertNull(NowPlayingLyrics.current.value)
+        assertEquals(500, LyricsSync.current().appliedMs)
+        val source = File("src/main/java/com/music/bitchord/playback/PlaybackService.kt").readText().substringAfter("override fun onDestroy()").substringBefore("super.onDestroy()")
+        assertTrue("LyricsSync.trackChanged(null)" in source && "NowPlayingLyrics.playingNow(null)" in source)
+    }
+
+    @Test
+    fun `opening again changes nothing`() {
+        val untouched: SharedPreferences = proxy { name, _ -> error("read again: $name") }
+        LyricsSync.open(untouched, File(folder, "elsewhere"), CoroutineScope(Dispatchers.Unconfined))
+        LyricsSync.setAutoEnabled(true)
+        assertEquals("still the first ones", true, kept["auto_enabled"])
+        assertFalse(File(folder, "elsewhere").exists())
     }
 
     @Test
     fun `whether songs may be moved automatically is off until chosen, and remembered`() {
         assertFalse(LyricsSync.autoEnabled.value)
         LyricsSync.setAutoEnabled(true)
-        LyricsSync.open(prefs, folder, CoroutineScope(Dispatchers.Unconfined))
         assertTrue(LyricsSync.autoEnabled.value)
+        assertEquals("what the next start reads", true, kept["auto_enabled"])
         assertTrue(LyricsSync.current().now.autoEnabled)
     }
 

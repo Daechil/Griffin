@@ -15,14 +15,13 @@ class LyricsSyncStatsTest {
     fun `the tail runs from the last line's start to the song's end`() {
         val stats = LyricsSyncStats.of(LyricsSource.LRCLIB, lines, durationMs = 200_000L, offsetMs = 500)
         assertEquals(LyricsSource.LRCLIB, stats.source)
-        assertEquals("+12.3s", stats.tailText)
-        assertEquals("+0.5s", stats.offsetText)
+        assertEquals(12_300L, stats.tailMs)
+        assertEquals(500, stats.offsetMs)
     }
 
     @Test
     fun `lyrics running past the song's end read negative`() {
-        assertEquals("-7.7s", LyricsSyncStats.of(null, lines, 180_000L, -1_200).tailText)
-        assertEquals("-1.2s", LyricsSyncStats.of(null, lines, 180_000L, -1_200).offsetText)
+        assertEquals(-7_700L, LyricsSyncStats.of(null, lines, 180_000L, -1_200).tailMs)
     }
 
     @Test
@@ -37,18 +36,12 @@ class LyricsSyncStatsTest {
         assertNull(LyricsSyncStats.of(null, listOf(LyricLine(0L, "a"), LyricLine(0L, "b")), 200_000L, 0).tailMs)
         val none = LyricsSyncStats.of(null, null, 200_000L, 0)
         assertFalse(none.hasLyrics)
-        assertEquals("—", none.tailText)
-    }
-
-    @Test
-    fun `an offset that rounds to nothing has no minus sign`() {
-        assertEquals("+0.0s", LyricsSyncStats.signedSeconds(0L))
-        assertEquals("+0.0s", LyricsSyncStats.signedSeconds(-40L))
+        assertNull(none.tailMs)
     }
 
     @Test
     fun `no word of the lyrics is kept or shown`() {
         val stats = LyricsSyncStats.of(LyricsSource.LRCLIB, lines, 200_000L, 0)
-        assertFalse("zxqv" in stats.toString() + stats.tailText + stats.offsetText)
+        assertFalse("zxqv" in stats.toString())
     }
 }

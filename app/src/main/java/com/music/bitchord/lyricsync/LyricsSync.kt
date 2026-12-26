@@ -4,7 +4,6 @@ import android.content.Context
 import android.content.SharedPreferences
 import com.music.bitchord.data.lyrics.LyricLine
 import com.music.bitchord.data.lyrics.sync.AppliedLyricsSync
-import com.music.bitchord.data.lyrics.sync.SongSyncRecord
 import com.music.bitchord.data.lyrics.sync.SyncNow
 import com.music.bitchord.data.lyrics.sync.lyricsIdOf
 import com.music.bitchord.data.settings.AppSettings
@@ -55,9 +54,6 @@ object LyricsSync {
     /** Whether songs may be moved by what the app measured itself. Nothing measures yet. */
     val autoEnabled: StateFlow<Boolean> = _autoEnabled.asStateFlow()
 
-    /** The songs' own values, for whoever has to look again when one changes. */
-    val records: StateFlow<Map<String, SongSyncRecord>> get() = store.records
-
     /** The value in force for the song playing and the lyrics shown for it. */
     val applied: StateFlow<AppliedLyricsSync> =
         combine(playing, store.records, AppSettings.lyricsOffsetMs, _autoEnabled) { _, _, _, _ -> current() }
@@ -70,7 +66,10 @@ object LyricsSync {
         open(kept, File(context.filesDir, FOLDER), CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1)))
     }
 
+    /** Does nothing the second time, so the lyrics on screen are followed once. */
+    @Synchronized
     internal fun open(kept: SharedPreferences, folder: File, disk: CoroutineScope) {
+        if (prefs != null) return
         prefs = kept
         _autoEnabled.value = kept.getBoolean(KEY_AUTO, false)
         val salt = kept.getString(KEY_SALT, null)

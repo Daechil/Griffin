@@ -31,6 +31,9 @@ class SyncStore {
     val records: StateFlow<Map<String, SongSyncRecord>> = _records.asStateFlow()
 
     private var directory: File? = null
+
+    /** Read by [record] without the lock, on whichever thread draws. */
+    @Volatile
     private var salt = ""
     private var scope: CoroutineScope? = null
 
@@ -141,6 +144,7 @@ class SyncStore {
             _records.value[key]
         }
         val file = File(directory, "${sha256Hex(key).take(32)}$SUFFIX")
+        val temporary = File(directory, "${file.name}.tmp")
         runCatching {
             if (record == null) {
                 file.delete()
@@ -148,7 +152,6 @@ class SyncStore {
             }
             directory.mkdirs()
             // Written aside and moved into place, so a kill mid-write leaves the old record whole.
-            val temporary = File(directory, "${file.name}.tmp")
             temporary.writeText(json.encodeToString(SongSyncRecord.serializer(), record))
             try {
                 Files.move(temporary.toPath(), file.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
@@ -156,7 +159,10 @@ class SyncStore {
                 Files.move(temporary.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING)
             }
             // The value still holds until the app closes. Nothing about the song goes in the log.
-        }.onFailure { Log.w(TAG, "lyrics sync: could not save: ${it.javaClass.simpleName}") }
+        }.onFailure {
+            temporary.delete()
+            Log.w(TAG, "lyrics sync: could not save: ${it.javaClass.simpleName}")
+        }
     }
 
     /** A file this version cannot read is left where it is, and its song stays at 0. */

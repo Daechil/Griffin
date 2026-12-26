@@ -13,10 +13,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.music.bitchord.data.lyrics.LyricLine
 import com.music.bitchord.data.lyrics.LyricsSource
+import com.music.bitchord.data.lyrics.sync.AppliedLyricsSync
 import com.music.bitchord.data.lyrics.sync.LyricsSyncStats
 import com.music.bitchord.sharedui.resources.Res
 import com.music.bitchord.sharedui.resources.lyrics_stats
 import com.music.bitchord.sharedui.resources.lyrics_stats_in_file
+import com.music.bitchord.sharedui.resources.lyrics_sync_seconds
 import org.jetbrains.compose.resources.stringResource
 
 /**
@@ -25,17 +27,9 @@ import org.jetbrains.compose.resources.stringResource
  * the Automix line above it.
  */
 @Composable
-internal fun LyricsStatsLine(source: LyricsSource?, lyrics: List<LyricLine>?, durationMs: Long) {
-    val sync by PlayerSettings.appliedLyricsSync.collectAsStateWithLifecycle()
-    val stats = remember(source, lyrics, durationMs, sync) {
-        LyricsSyncStats.of(source, lyrics, durationMs, sync.appliedMs)
-    }
-    val from = when {
-        !stats.hasLyrics -> LyricsSyncStats.NONE
-        else -> stats.source?.label ?: stringResource(Res.string.lyrics_stats_in_file)
-    }
+internal fun LyricsStatsLine(trackKey: String, source: LyricsSource?, lyrics: List<LyricLine>?, durationMs: Long) {
     Text(
-        text = stringResource(Res.string.lyrics_stats, from, stats.tailText, stats.offsetText + songLayerSuffix(sync)),
+        text = lyricsStatsText(trackKey, source, lyrics, durationMs),
         style = MaterialTheme.typography.labelSmall.copy(
             shadow = Shadow(color = Color.Black.copy(alpha = 0.55f), offset = Offset(0f, 1f), blurRadius = 4f),
         ),
@@ -44,4 +38,21 @@ internal fun LyricsStatsLine(source: LyricsSource?, lyrics: List<LyricLine>?, du
         overflow = TextOverflow.Ellipsis,
         textAlign = TextAlign.Center,
     )
+}
+
+/** Every time in it reads in the same unit. Right after a track change the sync is still the last song's: only the global part of it holds for [trackKey]. */
+@Composable
+internal fun lyricsStatsText(trackKey: String, source: LyricsSource?, lyrics: List<LyricLine>?, durationMs: Long): String {
+    val applied by PlayerSettings.appliedLyricsSync.collectAsStateWithLifecycle()
+    val sync = applied.takeIf { it.trackKey == trackKey } ?: AppliedLyricsSync(globalMs = applied.globalMs)
+    val stats = remember(source, lyrics, durationMs, sync.appliedMs) {
+        LyricsSyncStats.of(source, lyrics, durationMs, sync.appliedMs)
+    }
+    val from = when {
+        !stats.hasLyrics -> LyricsSyncStats.NONE
+        else -> stats.source?.label ?: stringResource(Res.string.lyrics_stats_in_file)
+    }
+    val tail = stats.tailMs?.let { stringResource(Res.string.lyrics_sync_seconds, syncSeconds(it.toInt())) } ?: LyricsSyncStats.NONE
+    val offset = stringResource(Res.string.lyrics_sync_seconds, syncSeconds(stats.offsetMs))
+    return stringResource(Res.string.lyrics_stats, from, tail, offset + songLayerSuffix(sync))
 }

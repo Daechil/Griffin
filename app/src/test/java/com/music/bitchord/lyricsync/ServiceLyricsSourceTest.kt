@@ -63,7 +63,7 @@ class ServiceLyricsSourceTest {
     @Test
     fun `the tick follows the same lines as the notification`() {
         screenShows(screen)
-        assertEquals(100L, LyricTicker.serviceWaitMs(1_900L, 1f, service))
+        assertEquals(100L, LyricTicker.serviceWaitMs(song, 1_900L, 1f, service))
     }
 
     @Test

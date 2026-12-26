@@ -10294,6 +10294,8 @@ class PlaybackService : MediaLibraryService() {
         serviceLyricsJob = null
         serviceLyrics = null
         com.music.bitchord.lockscreen.NowPlayingLyrics.publish(null, null)
+        com.music.bitchord.lockscreen.NowPlayingLyrics.playingNow(null)
+        com.music.bitchord.lyricsync.LyricsSync.trackChanged(null)
         cancelPrefetch()
         smartBufferJob?.cancel()
         smartBufferJob = null
@@ -10473,7 +10475,10 @@ class PlaybackService : MediaLibraryService() {
         if (lyricsTickerJob?.isActive == true) return lyricTicker.wake()
         lyricsTickerJob = scope.launch(Dispatchers.Main) {
             lyricTicker.run(
-                { com.music.bitchord.lyricsync.LyricTicker.serviceWaitMs(player?.currentPosition ?: 0L, player?.playbackParameters?.speed ?: 1f, serviceLyrics) },
+                {
+                    val songId = player?.currentMediaItem?.mediaId
+                    com.music.bitchord.lyricsync.LyricTicker.serviceWaitMs(songId, player?.currentPosition ?: 0L, player?.playbackParameters?.speed ?: 1f, serviceLyrics?.takeIf { serviceLyricsFor == songId })
+                },
             ) { updateLyricSubtitle() }
         }
     }

@@ -31,8 +31,7 @@ class LyricTicker {
     suspend fun run(waitMs: () -> Long, tick: () -> Unit): Unit = coroutineScope {
         launch(start = CoroutineStart.UNDISPATCHED) {
             merge(
-                AppSettings.lyricsOffsetMs.drop(1),
-                LyricsSync.records.drop(1),
+                LyricsSync.applied.drop(1),
                 AppSettings.floatingLyricsOffsetMs.drop(1),
                 AppSettings.floatingLyrics.drop(1),
                 NowPlayingLyrics.current.drop(1),
@@ -45,17 +44,20 @@ class LyricTicker {
     }
 
     companion object {
-        /** The sleep for the service's surfaces, from what each of them is showing. */
-        fun serviceWaitMs(positionMs: Long, speed: Float, serviceLines: List<LyricLine>?): Long {
-            val song = NowPlayingLyrics.current.value?.videoId
-            val lines = ServiceLyrics.linesFor(song, serviceLines)
-            // The bar adds its own offset to the player's; see [com.music.bitchord.lockscreen.FloatingLyrics.tick].
-            val floatingLines = NowPlayingLyrics.current.value?.lines?.takeIf { AppSettings.floatingLyrics.value }
+        /**
+         * The sleep for the service's surfaces, from what each of them is showing.
+         * [videoId] is the song playing and [serviceLines] the service's lyrics for
+         * it, never the last song's: right after a track change nothing else says so.
+         */
+        fun serviceWaitMs(videoId: String?, positionMs: Long, speed: Float, serviceLines: List<LyricLine>?): Long {
+            val lines = ServiceLyrics.linesFor(videoId, serviceLines)
+            // The bar follows the player's lyrics, with its own offset on top; see [com.music.bitchord.lockscreen.FloatingLyrics.tick].
+            val floating = NowPlayingLyrics.current.value?.takeIf { AppSettings.floatingLyrics.value }
             return LyricTick.waitMs(
                 positionMs,
                 speed,
-                LyricTick.Track(lines, LyricsSync.offsetMs(song, lines)),
-                LyricTick.Track(floatingLines, LyricsSync.offsetMs(song, floatingLines) + AppSettings.floatingLyricsOffsetMs.value),
+                LyricTick.Track(lines, LyricsSync.offsetMs(videoId, lines)),
+                LyricTick.Track(floating?.lines, LyricsSync.offsetMs(floating?.videoId, floating?.lines) + AppSettings.floatingLyricsOffsetMs.value),
             )
         }
     }
