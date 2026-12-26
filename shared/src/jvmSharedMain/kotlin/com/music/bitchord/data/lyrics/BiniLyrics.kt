@@ -68,7 +68,7 @@ object BiniLyrics {
             .minWithOrNull(
                 compareBy<IndexedValue<Hit>>(
                     { if (SongMatch.sameArtists(artist, it.value.artistName.orEmpty())) 0 else 1 },
-                    { if (durationMs > 0 && it.value.duration != null) kotlin.math.abs(it.value.duration!! - seconds) else 0.0 },
+                    { if (durationMs > 0) com.music.bitchord.data.lyrics.sync.LyricsFit.secondsApart(it.value.duration, seconds) else 0.0 }, // KO: it can come in ms
                     { it.index },
                 ),
             )?.value
@@ -151,7 +151,7 @@ object BiniLyrics {
         val document = hit.lyricsUrl?.takeIf { it.isNotBlank() } ?: return@withContext null
         val ttml = get(document) ?: return@withContext null
         val lines = TtmlLyrics.parse(ttml).takeIf { it.isNotEmpty() } ?: return@withContext null
-        Match(hit.isrc?.takeIf { it.isNotBlank() }, lines)
+        Match(hit.isrc?.takeIf { it.isNotBlank() && hit.duration != null }, lines) // KO: no length, no telling which recording
     }
 
     suspend fun lyrics(

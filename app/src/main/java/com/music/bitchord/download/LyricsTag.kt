@@ -98,7 +98,7 @@ internal object LyricsTag {
         // provider that answered with timing and no words, comes back as. Those
         // convert to a column of bare timestamps, which is not lyrics — and is
         // not blank either, so the length check below would let it through.
-        if (found.lines.none { it.text.isNotBlank() }) return null
+        if (found.timingSuspect || found.lines.none { it.text.isNotBlank() }) return null // KO: written once, doubtful times would stay for good
 
         val lrc = found.lines.toLrc()
         if (lrc.length > MAX_LRC_CHARS) {

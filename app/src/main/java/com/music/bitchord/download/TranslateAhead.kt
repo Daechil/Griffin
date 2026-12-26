@@ -1117,7 +1117,7 @@ object TranslateAhead {
                     sources = AppSettings.lyricsSources.value,
                     order = AppSettings.lyricsSourceOrder.value,
                     prioritizeSyllableSync = AppSettings.prioritizeSyllableSync.value,
-                )?.lines.orEmpty()
+                )?.let(com.music.bitchord.data.lyrics.sync.LyricsFit::forDisplay)?.lines.orEmpty()
             }
             when {
                 lines == null -> LyricsLookup.Failed

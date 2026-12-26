@@ -2282,6 +2282,7 @@ internal fun LyricsPanel(
         return
     }
 
+    LyricsFitNotice(lines) // KO
     LazyColumn(
         state = listState,
         modifier = modifier

@@ -1141,7 +1141,7 @@ private fun rememberLockScreenLyrics(song: Song, durationMs: Long): LockLyrics {
                     )
                 }.getOrNull()
         }
-        val lines = found?.lines?.takeIf { embedded == null || EmbeddedLyrics.isSynced(it) } ?: embedded ?: found?.lines
+        val lines = found?.let(com.music.bitchord.data.lyrics.sync.LyricsFit::forDisplay)?.lines.let { shown -> shown?.takeIf { embedded == null || EmbeddedLyrics.isSynced(it) } ?: embedded ?: shown }
         result = LockLyrics(lines, true)
     }
     return result

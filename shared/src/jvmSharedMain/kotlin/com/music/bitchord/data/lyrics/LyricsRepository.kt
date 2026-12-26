@@ -1,6 +1,7 @@
 package com.music.bitchord.data.lyrics
 
 import com.music.bitchord.data.TrackLog
+import com.music.bitchord.data.lyrics.sync.LyricsFit
 import com.music.bitchord.data.runCatchingCancellable
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -71,7 +72,7 @@ object LyricsRepository {
     /** Lyrics, and which source they turned out to come from. */
     private const val TAG = "BitChord"
 
-    data class Result(val source: LyricsSource, val lines: List<LyricLine>)
+    data class Result(val source: LyricsSource, val lines: List<LyricLine>, val timingSuspect: Boolean = false) // KO: see LyricsFit
 
     /**
      * [sources] is the user's pick from Settings; anything not in it is not
@@ -108,15 +109,16 @@ object LyricsRepository {
         /** Lets callers turn a cancelled race loser back into "not fetched". */
         onSourceCancelled: ((LyricsSource) -> Unit)? = null,
     ): Result? {
+        val doubted = LyricsFit.Doubted(onSourceResult) // KO: settled for only when nothing right turns up
         // A hand-picked provider (one source) is the drawer's business, not
         // an answer another device should be handed for this track.
         if (sources.size <= 1) {
-            return lookup(videoId, title, artist, durationMs, album, sources, order, prioritizeSyllableSync, isrc, onSourceStarted, onSourceResult, onSourceCancelled)
+            return lookup(videoId, title, artist, durationMs, album, sources, order, prioritizeSyllableSync, isrc, onSourceStarted, doubted, onSourceCancelled) ?: doubted.best(order)
         }
         val answer = kotlinx.coroutines.CompletableDeferred<Result?>()
         recent[videoId] = answer
         return try {
-            lookup(videoId, title, artist, durationMs, album, sources, order, prioritizeSyllableSync, isrc, onSourceStarted, onSourceResult, onSourceCancelled)
+            (lookup(videoId, title, artist, durationMs, album, sources, order, prioritizeSyllableSync, isrc, onSourceStarted, doubted, onSourceCancelled) ?: doubted.best(order))
                 .also { answer.complete(it) }
         } catch (error: Throwable) {
             // Cancelled or failed: nothing to share, and a waiting device
@@ -325,10 +327,10 @@ object LyricsRepository {
                         searchArtist,
                         durationMs,
                         album,
-                        recording,
+                        LyricsFit.isrcFor(source, known, hit, durationMs, documents::get) { remember(videoId, it) }, // KO: once its words fit
                         hit,
                         documents::get,
-                    )?.let { result(source, it) }
+                    )?.let { LyricsFit.judged(result(source, it), durationMs) }
                     note(
                         found?.lines?.let { lines ->
                             "${lines.size} lines, " + when {
@@ -380,7 +382,7 @@ object LyricsRepository {
             // If we already found a line-synced or better result, skip Genius completely
             if ((lineSynced ?: plain) != null && source == LyricsSource.GENIUS) continue
 
-            val found = runCatchingCancellable { await() }.getOrNull() ?: continue
+            val found = runCatchingCancellable { await() }.getOrNull()?.takeUnless { it.timingSuspect } ?: continue
             if (found.lines.any { it.isWordSynced }) return found
             if (found.lines.any { it.timeMs > 0 }) {
                 if (!prioritizeSyllableSync) return found
@@ -413,7 +415,7 @@ object LyricsRepository {
             LyricsSource.BINI_LYRICS ->
                 (hit?.let { BiniLyrics.lyricsFor(it, get) }
                     ?: BiniLyrics.lyrics(title, artist, durationMs, album, isrc, get))
-                    ?.also { remember(videoId, it.isrc) }
+                    ?.also { if (LyricsFit.proven(it, durationMs)) remember(videoId, it.isrc) }
                     ?.lines
             LyricsSource.UNISON -> Unison.lyrics(title, artist, durationMs, album)
             LyricsSource.SIMP_MUSIC -> SimpMusicLyrics.lyrics(videoId, durationMs)
@@ -469,7 +471,6 @@ object LyricsRepository {
             runCatchingCancellable { BiniLyrics.identify(title, artist, durationMs, album) }.getOrNull()
         }
         if (hit == null) return null
-        remember(videoId, hit.isrc)
         return hit
     }
 

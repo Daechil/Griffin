@@ -14,4 +14,6 @@
     <string name="lyrics_sync_clear">Clear my value · back to %1$s s</string>
     <string name="lyrics_sync_other_lyrics">Your value (%1$s s) was set for other lyrics</string>
     <string name="lyrics_sync_other_audio">Your value (%1$s s) was set on another source</string>
+    <string name="lyrics_fit_untimed">These lyrics\' times don\'t match, so they\'re shown without them</string>
+    <string name="lyrics_fit_picked">These lyrics don\'t match the song\'s length, so the timing may be off</string>
 </resources>

@@ -131,7 +131,7 @@ object BestParts {
                             album = song.albumName,
                             sources = AppSettings.lyricsSources.value,
                             order = AppSettings.lyricsSourceOrder.value,
-                        )?.lines?.takeIf(EmbeddedLyrics::isSynced)
+                        )?.takeUnless { it.timingSuspect }?.lines?.takeIf(EmbeddedLyrics::isSynced)
                     } else {
                         null
                     }

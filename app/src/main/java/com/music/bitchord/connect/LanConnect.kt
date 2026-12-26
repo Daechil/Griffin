@@ -356,6 +356,7 @@ object LanConnect {
                 source = DESKTOP_SOURCE_IDS[result.source],
                 label = result.source.label,
                 lines = result.lines.map { it.toWire() },
+                timingSuspect = result.timingSuspect,
             )
         }
         sessions[from]?.send(answer)

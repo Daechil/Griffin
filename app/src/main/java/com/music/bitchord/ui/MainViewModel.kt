@@ -501,11 +501,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 },
                 onSourceCancelled = { source -> providerCancelled(generation, source) },
             )
-            val picked = selectedLyricsSource?.let(lyricsProviderResults::get)
+            val picked = selectedLyricsSource?.let(lyricsProviderResults::get)?.let(com.music.bitchord.data.lyrics.sync.LyricsFit::asPicked)
             // The file's own words beat a stranger's untimed copy; only timing,
             // or a provider the listener picked by hand, displaces them.
             val selected = picked
-                ?: found?.takeIf { embeddedPlain == null || EmbeddedLyrics.isSynced(it.lines) }
+                ?: found?.let(com.music.bitchord.data.lyrics.sync.LyricsFit::forDisplay)?.takeIf { embeddedPlain == null || EmbeddedLyrics.isSynced(it.lines) }
             if (selected == null && embeddedPlain != null) {
                 _lyrics.value = embeddedPlain
                 _lyricsSource.value = null
@@ -604,7 +604,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun showLyricsResult(result: LyricsRepository.Result) {
-        _lyrics.value = result.lines
+        _lyrics.value = com.music.bitchord.data.lyrics.sync.LyricsFit.asPicked(result).lines
         _lyricsSource.value = result.source
         _lyricsChecked.value = true
         currentLyricsRequest?.let { shareLyrics(it.videoId, result.source, result.lines) }

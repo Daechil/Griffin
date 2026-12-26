@@ -10461,7 +10461,7 @@ class PlaybackService : MediaLibraryService() {
                         order = AppSettings.lyricsSourceOrder.value,
                         prioritizeSyllableSync = AppSettings.prioritizeSyllableSync.value,
                     )
-                    com.music.bitchord.lyricsync.ServiceLyrics.pick(embedded, found)
+                    com.music.bitchord.lyricsync.ServiceLyrics.pick(embedded, found?.let(com.music.bitchord.data.lyrics.sync.LyricsFit::forDisplay))
                 }
             }
             serviceLyrics = lines

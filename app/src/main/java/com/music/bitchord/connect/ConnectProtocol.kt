@@ -232,6 +232,7 @@ data class LyricsAnswer(
     val source: String? = null,
     val label: String? = null,
     val lines: List<WireLyricLine> = emptyList(),
+    val timingSuspect: Boolean = false, // KO: the lines keep their times; a PC app from before this ignores it
 ) : ConnectMessage
 
 @Serializable

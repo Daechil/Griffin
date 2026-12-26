@@ -13,4 +13,6 @@
     <string name="lyrics_sync_clear">직접 맞춘 값 지우기 · %1$s초로 돌아가요</string>
     <string name="lyrics_sync_other_lyrics">직접 맞춘 값(%1$s초)은 다른 가사에 맞춘 값이에요</string>
     <string name="lyrics_sync_other_audio">직접 맞춘 값(%1$s초)은 다른 음원에서 맞춘 값이에요</string>
+    <string name="lyrics_fit_untimed">이 가사는 시각이 맞지 않아 시각 없이 보여 드려요</string>
+    <string name="lyrics_fit_picked">이 가사는 곡 길이와 달라서 시각이 어긋날 수 있어요</string>
 </resources>

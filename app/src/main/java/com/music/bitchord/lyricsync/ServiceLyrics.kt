@@ -42,6 +42,7 @@ object ServiceLyrics {
      * the first. [videoId]'s sync value counts: positive shows the words later.
      */
     fun lineIndexAt(videoId: String?, lines: List<LyricLine>, positionMs: Long): Int {
+        if ((lines as? com.music.bitchord.data.lyrics.sync.LyricsFit.DoubtedLines)?.timed == false) return -1 // no line is known to be sung now
         val lyricsMs = positionMs - LyricsSync.offsetMs(videoId, lines)
         return lines.indexOfLast { it.timeMs <= lyricsMs }
     }
