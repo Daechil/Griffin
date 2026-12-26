@@ -1291,6 +1291,7 @@ class PlaybackService : MediaLibraryService() {
     /** How long the service's own lyrics lookup waits for the track's length. */
     private val LYRICS_DURATION_WAIT_MS = 5_000L
     private var lyricsTickerJob: Job? = null
+    private val lyricTicker = com.music.bitchord.lyricsync.LyricTicker() // KO: ticks as the next line starts
 
     /**
      * Everything the service books against the player it is currently on.
@@ -1462,6 +1463,7 @@ class PlaybackService : MediaLibraryService() {
                 lastSeekAt = SystemClock.elapsedRealtime()
                 if (exoPlayer.isPlaying) pushDiscordPresence(exoPlayer)
                 updateLyricSubtitle()
+                lyricTicker.wake()
                 // The watch extrapolates its progress ring from the last
                 // position it was given, the same way Discord does.
                 WearBridge.republish(this@PlaybackService, exoPlayer)
@@ -10466,12 +10468,11 @@ class PlaybackService : MediaLibraryService() {
     }
 
     private fun startLyricsTicker() {
-        if (lyricsTickerJob?.isActive == true) return
+        if (lyricsTickerJob?.isActive == true) return lyricTicker.wake()
         lyricsTickerJob = scope.launch(Dispatchers.Main) {
-            while (isActive) {
-                updateLyricSubtitle()
-                delay(500L)
-            }
+            lyricTicker.run(
+                { com.music.bitchord.lyricsync.LyricTicker.serviceWaitMs(player?.currentPosition ?: 0L, player?.playbackParameters?.speed ?: 1f, serviceLyrics) },
+            ) { updateLyricSubtitle() }
         }
     }
 
