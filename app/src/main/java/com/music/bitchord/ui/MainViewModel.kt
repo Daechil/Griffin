@@ -492,7 +492,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 lyricsFor = null
                 return@launch
             }
-            val found = LyricsRepository.lyrics(
+            val found = com.music.bitchord.data.lyrics.sync.VideoPair.lyrics( // KO: on the video's time where one plays
                 videoId, title, artist, durationMs, album, sources,
                 AppSettings.lyricsSourceOrder.value, AppSettings.prioritizeSyllableSync.value,
                 onSourceStarted = { source -> providerStarted(generation, source) },
@@ -548,7 +548,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     ) {
         if (manualLyricsJobs[source]?.isActive == true) return
         manualLyricsJobs[source] = viewModelScope.launch {
-            LyricsRepository.lyrics(
+            com.music.bitchord.data.lyrics.sync.VideoPair.lyrics(
                 videoId = request.videoId,
                 title = request.title,
                 artist = request.artist,

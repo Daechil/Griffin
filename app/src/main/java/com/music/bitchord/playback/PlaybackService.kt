@@ -10422,6 +10422,7 @@ class PlaybackService : MediaLibraryService() {
         // So a translation stored while this plays can be listed under its name.
         com.music.bitchord.download.TranslationStatus.remember(currentSong.videoId, currentSong.title, currentSong.artist)
         com.music.bitchord.lyricsync.LyricsSync.trackChanged(currentSong.videoId)
+        player?.currentMediaItem?.let { item -> com.music.bitchord.data.lyrics.sync.VideoPair.playing(currentSong) { StreamChoice.isSubstitute(currentSong.videoId) || MusicOnlyPlayback.wants(item) } }
         com.music.bitchord.lockscreen.NowPlayingLyrics.playingNow(currentSong.videoId)
 
         if (!AppSettings.syncedLyrics.value) {
@@ -10451,7 +10452,7 @@ class PlaybackService : MediaLibraryService() {
                 // The file's plain words don't end the lookup: a source may have
                 // them synced, which is all a lock-screen line can follow.
                 embedded?.takeIf(EmbeddedLyrics::isSynced)?.let { com.music.bitchord.lyricsync.ServiceLyrics.Found(it, null) } ?: run {
-                    val found = LyricsRepository.lyrics(
+                    val found = com.music.bitchord.data.lyrics.sync.VideoPair.lyrics(
                         videoId = currentSong.videoId,
                         title = currentSong.title,
                         artist = currentSong.artist,
