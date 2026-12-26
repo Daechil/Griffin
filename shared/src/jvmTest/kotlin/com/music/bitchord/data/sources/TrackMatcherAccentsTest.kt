@@ -285,12 +285,15 @@ class TrackMatcherAccentsTest {
         for (label in listOf(
             "(Vocal. 이스마엘)", "(Vocal by 이스마엘)", "(Vocals by 이스마엘)", "(Vo: 이스마엘)", "(보컬: 이스마엘)", "(ボーカル 이스마엘)",
             "(CV.이스마엘)", "(성우 이스마엘)", "(声優：이스마엘)", "(이스마엘 버전)", "(이스마엘 バージョン)", "(이스마엘 Vocal Ver.)",
-            "(Main Vocal. 이스마엘)", "(Vocal. 이스마엘 feat. 단테)", "[Vocal. 이스마엘", "- Vo. 이스마엘", "| 이스마엘 ver.",
+            "(Main Vocal. 이스마엘)", "(Vocals. 이스마엘)", "(Vocals: 이스마엘)", "(Vocal. by 이스마엘)", "(Vocal. 이스마엘 feat. 단테)", "[Vocal. 이스마엘", "- Vo. 이스마엘", "| 이스마엘 ver.",
         )) {
             assertEquals(setOf("이스마엘"), named(label), label)
             assertEquals(emptySet(), TrackMatcher.parseTitle("노래 $label").versions, label)
         }
-        for (label in listOf("(Vocal. A, B)", "(A & B ver.)", "(CV. A/B)", "(Vocal. B×A)", "(Vo. A、B)", "(A + B Version)", "(Vocal. A·B)")) {
+        for (label in listOf("(Vocal. A, B)", "(A & B ver.)", "(CV. A/B)", "(Vocal. B×A)", "(Vo. A、B)", "(A + B Version)", "(Vocal. A·B)",
+            "(A ver. / B ver.)", "(A ver. B ver.)", "(A Vocal Ver. / B Vocal Ver.)", "(CV. A ver. / CV. B ver.)", "(A バージョン、B バージョン)",
+            "(Vo. A / Vo. B)", "(CV. A / CV. B)", "(보컬: A, 보컬: B)", "(성우 A / 성우 B)", "(Vocal by A / Vocal by B)", "(Vocals. A / Vocals. B)",
+        )) {
             assertEquals(setOf("a", "b"), named(label), label)
         }
         for ((label, versions) in listOf(
@@ -303,6 +306,9 @@ class TrackMatcherAccentsTest {
             assertEquals(emptySet(), named(label), label)
             assertEquals(versions, TrackMatcher.parseTitle("노래 $label").versions, label)
         }
+        // A label is only dropped where a name follows it, and part of a name is no label.
+        assertEquals(setOf("성우"), named("(성우 ver.)"))
+        assertEquals(setOf("vohatram", "byron"), named("(Vocal. Vo Ha Tram, Byron)"))
         assertEquals("", TrackMatcher.parseTitle("(이스마엘 ver.)").core)
     }
 

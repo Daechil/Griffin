@@ -632,16 +632,20 @@ object TrackMatcher {
      * names another take ("Live ver.") or nobody ("Vocal", "Album Ver.").
      */
     private fun voicesIn(segment: String): List<String> {
-        val text = segment.replace(FEATURING, " ").replace("vocals by", "vocal by")
+        val text = segment.replace(FEATURING, " ").replace(VOCAL_SPELLINGS, "vocal")
         if (!VOICE_WORDS.containsAll(takeMarkers(text))) return emptyList()
-        return listOf(VOICE_AFTER, VOICE_BEFORE).firstNotNullOfOrNull { label ->
-            label.find(text)?.groupValues?.get(1).orEmpty().split(VOICE_SEPARATORS).map { name ->
-                name.split(WORD_SPLIT).map { it.replace(NON_ALNUM, "") }
-                    .filter { word -> word !in NOISE_WORDS && word !in NOT_VOICES && !word.all(Char::isDigit) }
-                    .joinToString(" ")
-            }.filter { it.isNotEmpty() }.ifEmpty { null }
-        }.orEmpty()
+        val after = VOICE_AFTER.findAll(text).map { it.groupValues[1] }.toList()
+        val before = VOICE_BEFORE.findAll(text).map { it.groupValues[1] }.toList()
+        // "ver." more than once is printed after each name: "이스마엘 Vocal ver. / 히스클리프 Vocal ver."
+        val places = if (before.size > 1) listOf(before, after) else listOf(after, before)
+        return places.map { place -> place.flatMap(::voiceNames) }.firstOrNull { it.isNotEmpty() }.orEmpty()
     }
+
+    private fun voiceNames(text: String): List<String> = text.split(VOICE_SEPARATORS).map { name ->
+        name.replace(VOICE_LABEL_AGAIN, "").split(WORD_SPLIT).map { it.replace(NON_ALNUM, "") }
+            .filter { word -> word !in NOISE_WORDS && word !in NOT_VOICES && !word.all(Char::isDigit) }
+            .joinToString(" ")
+    }.filter { it.isNotEmpty() }
 
     /**
      * Whether a bracketed aside is the same title in another script rather
@@ -1137,10 +1141,15 @@ object TrackMatcher {
         """\bpart\.\s+(?!(?:\d|[ivx]+\b))[^)\]]*[)\]]?|\bpart\s+(?:esp\.?|especial)\b[^)\]]*[)\]]?""",
         RegexOption.IGNORE_CASE,
     )
-    /** What is printed ahead of a singer's name. "Vo" needs its dot or colon to be the label. */
-    private val VOICE_AFTER = Regex(
-        """(?<![\p{L}\p{N}])(?:(?:vocal\s+by|vocal|보컬|ボーカル|cv|성우|声優)(?![\p{L}\p{N}])|vo\s*[.:])(.*)""",
-    )
+    /** "Vocals" and "Vo", which need their dot or colon to be the label: "Vocals Only" names nobody. */
+    private val VOCAL_SPELLINGS =
+        Regex("""(?<![\p{L}\p{N}])(?:vocals(?=\s*[.:]|\s+by(?![\p{L}\p{N}]))|vo(?=\s*[.:]))""")
+    /** What is printed ahead of a singer's name. */
+    private const val VOICE_LABEL =
+        """(?<![\p{L}\p{N}])(?:vocal|보컬|ボーカル|cv|성우|声優)(?:[\s.:]+by)?(?![\p{L}\p{N}])"""
+    private val VOICE_AFTER = Regex("""$VOICE_LABEL(.*)""")
+    /** The label printed again ahead of the next name: "Vo. 이스마엘 / Vo. 히스클리프". */
+    private val VOICE_LABEL_AGAIN = Regex("""^[^\p{L}\p{N}]*$VOICE_LABEL(?=.*[\p{L}\p{N}])""")
     /** What is printed after it. */
     private val VOICE_BEFORE = Regex("""(.*?)(?<![\p{L}\p{N}])(?:ver|version|버전|バージョン)(?![\p{L}\p{N}])""")
     private val VOICE_SEPARATORS = Regex("""[,/·、×+]|\band\b""")
