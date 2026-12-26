@@ -169,6 +169,8 @@ class LosslessAutoVerifyTest {
 
     @Test
     fun `a failed renew only requests verification when the session is no longer verified`() {
+        val configsBefore = SourceRegistry.configs.value
+        SourceRegistry.configs.value = listOf(SourceConfig(kind = SourceKind.TIDAL, enabled = true))
         LosslessAutoVerify.setEnabled(true)
         try {
             store["zarz_session_tidal-web"] =
@@ -189,6 +191,7 @@ class LosslessAutoVerifyTest {
             assertFalse(LosslessRenewLink.requestVerifyOnRenewFailure(LosslessProvider.Tidal))
             assertEquals(emptyList<LosslessProvider>(), LosslessAutoVerify.pending.value)
         } finally {
+            SourceRegistry.configs.value = configsBefore
             LosslessProvider.Tidal.session.forget()
         }
     }

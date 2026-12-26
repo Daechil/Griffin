@@ -6,10 +6,15 @@ import com.music.bitchord.data.sources.BackgroundVerifyOutcome
 import com.music.bitchord.data.sources.InFlightKind
 import com.music.bitchord.data.sources.LosslessAutoVerify
 import com.music.bitchord.data.sources.LosslessReminderAlarms
+import com.music.bitchord.data.sources.LosslessRenewLink
+import com.music.bitchord.data.sources.LosslessSource
 import com.music.bitchord.data.sources.LosslessVerifyProgress
 import com.music.bitchord.data.sources.LosslessVerifyStage
 import com.music.bitchord.data.sources.RenewTapFeedback
 import com.music.bitchord.data.sources.ResultNotices
+import com.music.bitchord.data.sources.SourceConfig
+import com.music.bitchord.data.sources.SourceKind
+import com.music.bitchord.data.sources.SourceRegistry
 import com.music.bitchord.data.sources.VerifyNotificationKind
 import com.music.bitchord.data.sources.lossless.LosslessProvider
 import com.music.bitchord.data.sources.lossless.LosslessReminders
@@ -56,6 +61,7 @@ class LosslessBackgroundNotificationTest {
     /** What each source's result ID holds, kept the way the app keeps it. */
     private val notices = ResultNotices()
     private val results = mutableMapOf<LosslessProvider, String>()
+    private val configsBefore = SourceRegistry.configs.value
 
     @Before
     fun wire() {
@@ -69,6 +75,7 @@ class LosslessBackgroundNotificationTest {
     fun reset() {
         LosslessAutoVerify.setEnabled(false)
         LosslessAutoVerify.resetForTest()
+        SourceRegistry.configs.value = configsBefore
         clean()
         LosslessStore.read = { null }
         LosslessStore.write = { _, _ -> }
@@ -436,6 +443,62 @@ class LosslessBackgroundNotificationTest {
             ZarzSession.TestReply(200, """{"challenge_url":"https://example.invalid/check"}""")
         }
         assertEquals(RenewTapFeedback.NOTIFY_EXPIRED, tapFeedbackBehindTheApp())
+    }
+
+    private fun switchTidal(on: Boolean) {
+        SourceRegistry.configs.value = listOf(SourceConfig(kind = SourceKind.TIDAL, enabled = on))
+    }
+
+    /** What a tap runs up to its message; true when auto verify leaves nothing more to say. */
+    private suspend fun failedTapIsHandled(): Boolean {
+        assertEquals(LosslessReminders.Outcome.Failed, LosslessReminders.renew(tidal))
+        return LosslessRenewLink.requestVerifyOnRenewFailure(tidal)
+    }
+
+    @Test
+    fun `with auto verify on, a source switched off during a tapped renewal is not queued and says nothing`() = runTest {
+        LosslessAutoVerify.setEnabled(true)
+        switchTidal(on = true)
+        session(tidal, now.plus(Duration.ofMinutes(40)))
+        LosslessAutoVerify.setForegroundForTest(true)
+        installObservers()
+        val reply = holdReply(tidal)
+        val handled = backgroundScope.async { failedTapIsHandled() }
+        waitFor("the request") { tidal.session.renewing.value }
+
+        // As the Sources screen's switch does it.
+        switchTidal(on = false)
+        LosslessSource.toggled(on = false, provider = tidal)
+        reply.complete(ZarzSession.TestReply(503, "{}"))
+        waitFor("the end") { handled.isCompleted }
+
+        assertEquals(emptyList<LosslessProvider>(), LosslessAutoVerify.pending.value)
+        assertTrue("no failure message for a source switched off", handled.await())
+        assertTrue(posted.isEmpty() && results.isEmpty() && outcomes.isEmpty())
+    }
+
+    @Test
+    fun `with auto verify on, a tapped renewal that loses the session queues its check`() = runTest {
+        LosslessAutoVerify.setEnabled(true)
+        switchTidal(on = true)
+        session(tidal, now.minus(Duration.ofMinutes(5)))
+        tidal.session.transportReplyForTest = { _, _, _, _ ->
+            ZarzSession.TestReply(200, """{"challenge_url":"https://example.invalid/check"}""")
+        }
+        assertTrue(failedTapIsHandled())
+        assertTrue(tidal.session.expired.value)
+        assertEquals(listOf(tidal), LosslessAutoVerify.pending.value)
+    }
+
+    @Test
+    fun `with auto verify on, a tapped renewal that fails for now keeps the session and queues nothing`() = runTest {
+        LosslessAutoVerify.setEnabled(true)
+        switchTidal(on = true)
+        session(tidal, now.plus(Duration.ofMinutes(40)))
+        tidal.session.transportReplyForTest = { _, _, _, _ -> ZarzSession.TestReply(503, "{}") }
+        assertFalse("the failure is still reported", failedTapIsHandled())
+        assertTrue(tidal.session.verified.value)
+        assertEquals(emptyList<LosslessProvider>(), LosslessAutoVerify.pending.value)
     }
 
     private suspend fun loseSession() {

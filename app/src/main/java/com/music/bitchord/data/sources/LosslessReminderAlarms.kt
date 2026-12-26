@@ -764,9 +764,14 @@ object LosslessRenewLink {
         }
     }
 
+    /**
+     * True when auto verify leaves nothing more to say about the failure: a lost session's check is queued, or the
+     * source was switched off by hand during the renewal, which must not queue one.
+     */
     internal fun requestVerifyOnRenewFailure(provider: LosslessProvider): Boolean {
         if (!LosslessAutoVerify.enabled.value || provider.session.verified.value) return false
-        LosslessAutoVerify.request(provider)
+        val switchedOn = SourceRegistry.configs.value.any { it.kind == LosslessSource.kindOf(provider) && it.enabled }
+        if (switchedOn) LosslessAutoVerify.request(provider)
         return true
     }
 }
