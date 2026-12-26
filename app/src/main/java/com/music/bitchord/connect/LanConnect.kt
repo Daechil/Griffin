@@ -336,7 +336,7 @@ object LanConnect {
         if (!isPortable(request.id)) return
         val result = runCatching {
             LyricsRepository.recent(request.id)?.let { pending -> runCatching { pending.await() }.getOrNull() }
-                ?: LyricsRepository.lyrics(
+                ?: com.music.bitchord.data.lyrics.sync.VideoPair.lyrics( // KO: on the video's time where one plays
                     videoId = request.id,
                     title = request.title,
                     artist = request.artist,

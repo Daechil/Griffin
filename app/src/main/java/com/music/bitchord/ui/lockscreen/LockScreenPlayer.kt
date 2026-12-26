@@ -1129,7 +1129,7 @@ private fun rememberLockScreenLyrics(song: Song, durationMs: Long): LockLyrics {
         val found = withContext(Dispatchers.IO) {
             LyricsRepository.recent(song.videoId)?.let { pending -> runCatching { pending.await() }.getOrNull() }
                 ?: runCatching {
-                    LyricsRepository.lyrics(
+                    com.music.bitchord.data.lyrics.sync.VideoPair.lyrics( // KO: on the video's time where one plays
                         videoId = song.videoId,
                         title = song.title,
                         artist = song.artist,

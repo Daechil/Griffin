@@ -2282,7 +2282,6 @@ internal fun LyricsPanel(
         return
     }
 
-    LyricsFitNotice(lines) // KO
     LazyColumn(
         state = listState,
         modifier = modifier
@@ -2313,6 +2312,7 @@ internal fun LyricsPanel(
         verticalArrangement = Arrangement.spacedBy(0.dp),
     ) {
         itemsIndexed(lines, key = { index, line -> "${line.timeMs}:$index" }) { index, line ->
+            if (index == 0) LyricsFitNotice(lines, Modifier.padding(horizontal = GLOW_ROOM)) // KO
             if (!isSynced && isGeniusSectionHeader(line.text)) {
                 val sectionTitle = line.text.removePrefix("[").removeSuffix("]").trim()
                 Column(

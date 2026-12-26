@@ -39,10 +39,11 @@ object ServiceLyrics {
 
     /**
      * The line being sung at [positionMs], by its place in [lines]; -1 before
-     * the first. [videoId]'s sync value counts: positive shows the words later.
+     * the first, and in plain or doubtful lyrics, where no line is known to be
+     * sung now. [videoId]'s sync value counts: positive shows the words later.
      */
     fun lineIndexAt(videoId: String?, lines: List<LyricLine>, positionMs: Long): Int {
-        if ((lines as? com.music.bitchord.data.lyrics.sync.LyricsFit.DoubtedLines)?.timed == false) return -1 // no line is known to be sung now
+        if (!EmbeddedLyrics.isSynced(lines)) return -1
         val lyricsMs = positionMs - LyricsSync.offsetMs(videoId, lines)
         return lines.indexOfLast { it.timeMs <= lyricsMs }
     }

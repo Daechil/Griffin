@@ -34,6 +34,7 @@ object VideoPair : VideoPairLookup(
         LyricsRepository.lyrics(
             ask.videoId, ask.title, ask.artist, ask.durationMs, ask.album, ask.sources, ask.order, ask.prioritizeSyllableSync,
             onSourceStarted = ask.onSourceStarted, onSourceResult = ask.onSourceResult, onSourceCancelled = ask.onSourceCancelled,
+            share = false, // the whole of it is, by the video's id
         )
     },
 )
@@ -43,6 +44,7 @@ open class VideoPairLookup internal constructor(
     private val signedIn: () -> Boolean,
     private val next: suspend (String) -> JsonElement,
     private val lookup: suspend (Ask) -> Result?,
+    private val pairTimeoutMs: Long = PAIR_TIMEOUT_MS,
 ) {
     /** One lookup, as [LyricsRepository.lyrics] is asked it. */
     internal data class Ask(
@@ -71,7 +73,15 @@ open class VideoPairLookup internal constructor(
         playing.value = Playing(song, songAudio)
     }
 
-    /** [LyricsRepository.lyrics], on the video's own time where a music video plays. */
+    /** Nothing is playing any more: the last track is let go of. */
+    fun stopped() {
+        playing.value = null
+    }
+
+    /**
+     * [LyricsRepository.lyrics], on the video's own time where a music video plays, and
+     * handed to the other surfaces by [LyricsRepository.recent] as that one's answers are.
+     */
     suspend fun lyrics(
         videoId: String,
         title: String,
@@ -86,10 +96,68 @@ open class VideoPairLookup internal constructor(
         onSourceCancelled: ((LyricsSource) -> Unit)? = null,
     ): Result? {
         val ask = Ask(videoId, title, artist, durationMs, album, sources, order, prioritizeSyllableSync, onSourceStarted, onSourceResult, onSourceCancelled)
-        return runCatchingCancellable { throughSong(ask) }.getOrNull() ?: lookup(ask)
+        return if (sources.size > 1) LyricsRepository.sharing(videoId) { find(ask) } else find(ask)
     }
 
-    private suspend fun throughSong(ask: Ask): Result? {
+    private suspend fun find(ask: Ask): Result? {
+        val told = Told(ask)
+        runCatchingCancellable { throughSong(ask, told) }.getOrNull()?.let { return it }
+        return lookup(told.instead()).also { told.settle() }
+    }
+
+    /**
+     * What the provider list is told of the song's lookup. Which sources are being asked
+     * it hears at once; what became of them waits until the song's words are used, and is
+     * dropped when they are not: the video's own lookup then reports its own.
+     */
+    private class Told(private val ask: Ask) {
+        private val held = mutableListOf<() -> Unit>()
+        private val unsettled = mutableSetOf<LyricsSource>()
+        private var used = false
+        private var dropped = false
+
+        /** [ask]'s reports, for the song's lookup. */
+        val started: (LyricsSource) -> Unit = { source ->
+            synchronized(this) {
+                if (!dropped) {
+                    unsettled += source
+                    ask.onSourceStarted?.invoke(source)
+                }
+            }
+        }
+        val result: (LyricsSource, Result?) -> Unit = { source, result -> hold { ask.onSourceResult?.invoke(source, result) } }
+        val cancelled: (LyricsSource) -> Unit = { source -> hold { ask.onSourceCancelled?.invoke(source) } }
+
+        @Synchronized
+        private fun hold(report: () -> Unit) {
+            if (used) report() else if (!dropped) held += report
+        }
+
+        /** The song's words are used. */
+        @Synchronized
+        fun use() {
+            used = true
+            held.forEach { it() }
+            held.clear()
+        }
+
+        /** They are not: [ask] itself, noting which sources it asks again. */
+        @Synchronized
+        fun instead(): Ask {
+            dropped = true
+            held.clear()
+            if (unsettled.isEmpty()) return ask
+            return ask.copy(onSourceStarted = { source ->
+                synchronized(this) { unsettled -= source }
+                ask.onSourceStarted?.invoke(source)
+            })
+        }
+
+        /** Sources only the song's lookup asked are back to not having been asked. */
+        fun settle() = synchronized(this) { unsettled.toList() }.forEach { ask.onSourceCancelled?.invoke(it) }
+    }
+
+    private suspend fun throughSong(ask: Ask, told: Told): Result? {
         // Words asked for by the playing video's id are on its time already.
         val byName = ask.sources - BY_VIDEO
         if (byName.isEmpty() || !signedIn()) return null
@@ -107,13 +175,16 @@ open class VideoPairLookup internal constructor(
         val found = lookup(
             ask.copy(
                 videoId = pair.song.videoId, title = pair.song.title, artist = pair.song.artist, durationMs = songMs, album = pair.song.albumName, sources = byName,
+                onSourceStarted = told.started,
                 // The provider list keeps what a tap would show, so those go on the video's time too.
-                onSourceResult = ask.onSourceResult?.let { report -> { source, result -> report(source, result?.let { listed(it, songToVideo, ask.durationMs) }) } },
+                onSourceResult = { source, result -> told.result(source, result?.let { listed(it, songToVideo, ask.durationMs) }) },
+                onSourceCancelled = told.cancelled,
             ),
         )
         val moved = found?.let { onVideoTime(it, songToVideo, ask.durationMs) } ?: return null
         // The sound can settle on another source's copy while the words were being found.
         if (row.songAudio()) return null
+        told.use()
         return aheadOf(moved, ask) ?: moved
     }
 
@@ -147,12 +218,21 @@ open class VideoPairLookup internal constructor(
 
     private suspend fun pairOf(videoId: String): VersionPair? {
         val asked = synchronized(pairs) {
-            pairs.getOrPut(videoId) { scope.async { InnertubeParser.parseVersionPair(next(videoId), videoId, wantAudio = true) } }
+            pairs.getOrPut(videoId) {
+                scope.async { InnertubeParser.parseVersionPair(next(videoId), videoId, wantAudio = true) }.also { request ->
+                    // A request that failed is no answer, even once nobody waits for it: the next lookup asks again.
+                    request.invokeOnCompletion { failure -> if (failure != null) forget(videoId, request) }
+                }
+            }
         }
-        return runCatchingCancellable { withTimeoutOrNull(PAIR_TIMEOUT_MS) { asked.await() } }
-            // A request that failed is no answer: the next lookup asks again.
-            .onFailure { synchronized(pairs) { pairs.remove(videoId, asked) } }
+        return runCatchingCancellable { withTimeoutOrNull(pairTimeoutMs) { asked.await() } }
+            // The waiter can hear of the failure first.
+            .onFailure { forget(videoId, asked) }
             .getOrNull()
+    }
+
+    private fun forget(videoId: String, request: Deferred<VersionPair?>) {
+        synchronized(pairs) { pairs.remove(videoId, request) }
     }
 
     internal companion object {

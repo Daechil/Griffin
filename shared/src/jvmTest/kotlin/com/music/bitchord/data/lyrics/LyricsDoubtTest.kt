@@ -184,6 +184,26 @@ class LyricsDoubtTest {
     fun `nor is one whose own length nobody stated`() =
         assertFalse(remembers(hit("USAAA0000006", null), ttml(10, 190), 200_000L))
 
+    @Test
+    fun `a stated length of 0 is no length either`() {
+        assertFalse(remembers(hit("USAAA0000017", 0), ttml(10, 190), 200_000L))
+        web?.close()
+        assertFalse(lrcRedAskedFor("USAAA0000018", 0, ttml(10, 190)))
+    }
+
+    // ---- Handing the answer on --------------------------------------------------------
+
+    @Test
+    fun `a lookup that is only part of another is not the track's answer`() = runBlocking {
+        serve { null }
+        val id = newId()
+        assertNull(LyricsRepository.lyrics(id, "Song", "Singer", 200_000L, sources = lineSources, share = false))
+        assertNull(LyricsRepository.recent(id))
+        lookup(id, lineSources)
+        assertNotNull(LyricsRepository.recent(id))
+        Unit
+    }
+
     private fun lrcRedAskedFor(isrc: String, duration: Int?, document: String, durationMs: Long = 200_000L): Boolean = runBlocking {
         val web = serve { url ->
             when (url.host) {

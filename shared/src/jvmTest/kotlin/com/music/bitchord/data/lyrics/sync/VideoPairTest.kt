@@ -2,9 +2,11 @@ package com.music.bitchord.data.lyrics.sync
 
 import com.music.bitchord.data.lyrics.LyricLine
 import com.music.bitchord.data.lyrics.LyricWord
+import com.music.bitchord.data.lyrics.LyricsRepository
 import com.music.bitchord.data.lyrics.LyricsRepository.Result
 import com.music.bitchord.data.lyrics.LyricsSource
 import com.music.bitchord.data.model.Song
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.delay
@@ -268,5 +270,92 @@ class VideoPairTest {
         assertEquals(ofVideo, pair.find())
         assertEquals(listOf(22_000L, 192_000L), starts(pair.find()))
         assertEquals(2, requests.size)
+    }
+
+    @Test
+    fun `nor does a request that failed after the wait for it was over stand in the next one's way`() = runBlocking {
+        val failed = CompletableDeferred<Unit>()
+        val pair = VideoPairLookup(
+            { true },
+            { requests += it; if (requests.size == 1) try { delay(100); throw IOException("offline") } finally { failed.complete(Unit) } else talkFirst },
+            { if (it.videoId == "atv") ofSong else ofVideo },
+            pairTimeoutMs = 20L,
+        )
+        pair.playing(video()) { false }
+        assertEquals(ofVideo, pair.find())
+        failed.await()
+        delay(100)
+        assertEquals(listOf(22_000L, 192_000L), starts(pair.find()))
+        assertEquals(2, requests.size)
+    }
+
+    // ---- The provider list, when the song's words are not used --------------------------------------------
+
+    @Test
+    fun `the provider list hears nothing of a first lookup that came to nothing`() = runBlocking {
+        val late = Result(LyricsSource.KUGOU, listOf(LyricLine(10_000L, "one"), LyricLine(300_000L, "last")), timingSuspect = true)
+        val pair = pairing(lookup = {
+            if (it.videoId == "atv") {
+                for (source in listOf(LyricsSource.KUGOU, LyricsSource.LRCLIB)) it.onSourceStarted?.invoke(source)
+                it.onSourceResult?.invoke(LyricsSource.KUGOU, late)
+                it.onSourceCancelled?.invoke(LyricsSource.LRCLIB)
+                late
+            } else {
+                it.onSourceStarted?.invoke(LyricsSource.LRCLIB)
+                it.onSourceResult?.invoke(LyricsSource.LRCLIB, ofVideo)
+                ofVideo
+            }
+        }).apply { playing(video()) { false } }
+        val told = mutableListOf<String>()
+        val found = pair.lyrics(
+            "mv", "Song (Official Video)", "Singer", 220_000L, null, LyricsSource.entries.toSet(), LyricsSource.entries, false,
+            onSourceStarted = { told += "started $it" }, onSourceResult = { source, _ -> told += "result $source" }, onSourceCancelled = { told += "cancelled $it" },
+        )
+        assertEquals(ofVideo, found)
+        // KuGou was only asked the first time, so its row goes back to "not fetched" and does not keep an answer nobody uses.
+        assertEquals(listOf("started KUGOU", "started LRCLIB", "started LRCLIB", "result LRCLIB", "cancelled KUGOU"), told)
+    }
+
+    // ---- The other surfaces -------------------------------------------------------------------------------
+
+    /** [talkFirst] for a video of another id: what is shared is shared by id, with every other test here. */
+    private fun talkFirstIn(id: String) = Json.parseToJsonElement(talkFirst.toString().replace("\"mv\"", "\"$id\""))
+
+    @Test
+    fun `the lock screen and a paired computer are handed the moved words by the video's id`() = runBlocking {
+        val id = "mv-shared-${System.nanoTime()}"
+        val answer = CompletableDeferred<Unit>()
+        val pair = pairing(next = talkFirstIn(id), lookup = { answer.await(); if (it.videoId == "atv") ofSong else ofVideo }).apply { playing(video(id)) { false } }
+        val finding = async { pair.find(id) }
+        delay(50)
+        // Joined while the lookup is still running, as well as after.
+        val joined = LyricsRepository.recent(id)
+        answer.complete(Unit)
+        assertEquals(listOf(22_000L, 192_000L), starts(finding.await()))
+        assertEquals(finding.await(), joined?.await())
+        assertEquals(finding.await(), LyricsRepository.recent(id)?.await())
+    }
+
+    @Test
+    fun `a source picked by hand is not handed to them, and a lookup that was given up leaves nothing`() = runBlocking {
+        val id = "mv-picked-${System.nanoTime()}"
+        val pair = pairing(next = talkFirstIn(id)).apply { playing(video(id)) { false } }
+        pair.find(id, sources = setOf(LyricsSource.LRC_RED))
+        assertNull(LyricsRepository.recent(id))
+        val stuck = pairing(next = talkFirstIn(id), lookup = { delay(60_000L); null }).apply { playing(video(id)) { false } }
+        val finding = async { stuck.find(id) }
+        delay(50)
+        val joined = LyricsRepository.recent(id)
+        finding.cancel()
+        finding.join()
+        assertTrue(joined!!.isCancelled)
+        assertNull(LyricsRepository.recent(id))
+    }
+
+    @Test
+    fun `once the service has nothing playing, no video is taken for the one that was`() {
+        val pair = pairing().apply { playing(video()) { false } }
+        pair.stopped()
+        asBefore(pair, requested = 0)
     }
 }

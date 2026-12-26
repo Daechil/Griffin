@@ -151,7 +151,7 @@ object BiniLyrics {
         val document = hit.lyricsUrl?.takeIf { it.isNotBlank() } ?: return@withContext null
         val ttml = get(document) ?: return@withContext null
         val lines = TtmlLyrics.parse(ttml).takeIf { it.isNotEmpty() } ?: return@withContext null
-        Match(hit.isrc?.takeIf { it.isNotBlank() && hit.duration != null }, lines) // KO: no length, no telling which recording
+        Match(hit.isrc?.takeIf { it.isNotBlank() && (hit.duration ?: 0) > 0 }, lines) // KO: no length, no telling which recording
     }
 
     suspend fun lyrics(

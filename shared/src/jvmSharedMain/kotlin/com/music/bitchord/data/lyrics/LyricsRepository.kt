@@ -108,18 +108,22 @@ object LyricsRepository {
         onSourceResult: ((LyricsSource, Result?) -> Unit)? = null,
         /** Lets callers turn a cancelled race loser back into "not fetched". */
         onSourceCancelled: ((LyricsSource) -> Unit)? = null,
+        /** KO: false for one step of a longer lookup, whose own answer is the one to share; see [sharing]. */
+        share: Boolean = true,
     ): Result? {
         val doubted = LyricsFit.Doubted(onSourceResult) // KO: settled for only when nothing right turns up
+        suspend fun find() = lookup(videoId, title, artist, durationMs, album, sources, order, prioritizeSyllableSync, isrc, onSourceStarted, doubted, onSourceCancelled) ?: doubted.best(order)
         // A hand-picked provider (one source) is the drawer's business, not
         // an answer another device should be handed for this track.
-        if (sources.size <= 1) {
-            return lookup(videoId, title, artist, durationMs, album, sources, order, prioritizeSyllableSync, isrc, onSourceStarted, doubted, onSourceCancelled) ?: doubted.best(order)
-        }
+        return if (sources.size <= 1 || !share) find() else sharing(videoId, ::find)
+    }
+
+    /** Runs [find] as [videoId]'s automatic lookup, the one [recent] hands out. */
+    internal suspend fun sharing(videoId: String, find: suspend () -> Result?): Result? {
         val answer = kotlinx.coroutines.CompletableDeferred<Result?>()
         recent[videoId] = answer
         return try {
-            (lookup(videoId, title, artist, durationMs, album, sources, order, prioritizeSyllableSync, isrc, onSourceStarted, doubted, onSourceCancelled) ?: doubted.best(order))
-                .also { answer.complete(it) }
+            find().also { answer.complete(it) }
         } catch (error: Throwable) {
             // Cancelled or failed: nothing to share, and a waiting device
             // should look elsewhere rather than be told "no lyrics".

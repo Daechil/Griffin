@@ -10296,6 +10296,7 @@ class PlaybackService : MediaLibraryService() {
         com.music.bitchord.lockscreen.NowPlayingLyrics.publish(null, null)
         com.music.bitchord.lockscreen.NowPlayingLyrics.playingNow(null)
         com.music.bitchord.lyricsync.LyricsSync.trackChanged(null)
+        com.music.bitchord.data.lyrics.sync.VideoPair.stopped()
         cancelPrefetch()
         smartBufferJob?.cancel()
         smartBufferJob = null
@@ -10414,6 +10415,7 @@ class PlaybackService : MediaLibraryService() {
     private fun loadLyricsForCurrentTrack() {
         val currentSong = player?.currentMediaItem?.toSong() ?: run {
             com.music.bitchord.lyricsync.LyricsSync.trackChanged(null)
+            com.music.bitchord.data.lyrics.sync.VideoPair.stopped()
             serviceLyrics = null
             com.music.bitchord.lockscreen.NowPlayingLyrics.publish(null, null)
             stopLyricsTicker()

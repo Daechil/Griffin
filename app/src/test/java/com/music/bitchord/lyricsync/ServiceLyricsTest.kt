@@ -31,6 +31,14 @@ class ServiceLyricsTest {
     }
 
     @Test
+    fun `plain lyrics have no line being sung, not their last one`() {
+        val plain = listOf(LyricLine(0L, "a"), LyricLine(0L, "b"))
+        for (position in listOf(0L, 5_000L, 400_000L)) assertEquals(-1, ServiceLyrics.lineIndexAt("song", plain, position))
+        // One line at the very start does not make a synced sheet plain.
+        assertEquals(0, ServiceLyrics.lineIndexAt("song", listOf(LyricLine(0L, "a"), LyricLine(5_000L, "b")), 1_000L))
+    }
+
+    @Test
     fun `without an offset the line turns at its own time, as before`() {
         for (position in 0L..10_000L step 250L) {
             assertEquals(lines.indexOfLast { it.timeMs <= position }, ServiceLyrics.lineIndexAt("song", lines, position))

@@ -607,7 +607,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         _lyrics.value = com.music.bitchord.data.lyrics.sync.LyricsFit.asPicked(result).lines
         _lyricsSource.value = result.source
         _lyricsChecked.value = true
-        currentLyricsRequest?.let { shareLyrics(it.videoId, result.source, result.lines) }
+        currentLyricsRequest?.let { shareLyrics(it.videoId, result.source, _lyrics.value) } // KO: as shown, with the notice
     }
 
     /**

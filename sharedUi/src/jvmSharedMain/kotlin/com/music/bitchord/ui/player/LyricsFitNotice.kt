@@ -9,7 +9,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.zIndex
 import com.music.bitchord.data.lyrics.LyricLine
 import com.music.bitchord.data.lyrics.sync.LyricsFit
 import com.music.bitchord.sharedui.resources.Res
@@ -22,14 +21,17 @@ import org.jetbrains.compose.resources.stringResource
 internal fun fitNoticeOf(lines: List<LyricLine>): StringResource? =
     (lines as? LyricsFit.DoubtedLines)?.let { if (it.timed) Res.string.lyrics_fit_picked else Res.string.lyrics_fit_untimed }
 
-/** KO: that notice, over the space the lyric sheet leaves above its first line. The list's own rows stay as many as its lines. */
+/**
+ * KO: that notice, inside the lyric sheet's first row and above its words: it keeps to the
+ * sheet's margins and scrolls away with them, and the list's rows stay as many as its lines.
+ */
 @Composable
-internal fun LyricsFitNotice(lines: List<LyricLine>) {
+internal fun LyricsFitNotice(lines: List<LyricLine>, modifier: Modifier = Modifier) {
     val notice = fitNoticeOf(lines) ?: return
     Text(
         text = stringResource(notice),
         style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.sp, lineHeight = 18.sp),
         color = Color.White.copy(alpha = 0.65f),
-        modifier = Modifier.zIndex(1f).fillMaxWidth().padding(top = 8.dp),
+        modifier = modifier.fillMaxWidth().padding(vertical = 8.dp),
     )
 }
