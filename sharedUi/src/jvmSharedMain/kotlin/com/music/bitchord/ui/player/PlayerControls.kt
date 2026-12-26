@@ -451,6 +451,7 @@ internal fun SleeveNerdStats(
     modifier: Modifier = Modifier,
     /** Compact landscape sleeves omit the verbose lossless miss line (still shown in Audio Pipeline). */
     compact: Boolean = false,
+    lyricsStats: @Composable () -> Unit = {}, // KO: see [LyricsStatsLine]
     /** The button under the stats; nothing where the player offers none. */
     bestPart: @Composable () -> Unit = {},
 ) {
@@ -460,6 +461,7 @@ internal fun SleeveNerdStats(
         modifier = modifier,
     ) {
         if (showNerdStats) NerdStatsLines(song, showUpgradeMiss = !compact)
+        if (showNerdStats) lyricsStats()
         bestPart()
     }
 }

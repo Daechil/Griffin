@@ -16,6 +16,7 @@ class KoreanToneTest {
         "src/main/res/values-ko/strings.xml",
         "src/main/res/values-ko/strings_ko.xml",
         "../sharedUi/src/commonMain/composeResources/values-ko/strings.xml",
+        "../sharedUi/src/commonMain/composeResources/values-ko/strings_lyrics_sync.xml",
     )
 
     /** A sentence ending in the formal style: "합니다", "있습니까?", "하십시오". */

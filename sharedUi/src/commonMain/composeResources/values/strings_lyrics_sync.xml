@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- KO: strings for the lyrics sync work, apart from upstream's strings.xml so merges don't collide. -->
+<resources>
+    <!-- 1: the source's name. 2: time from the last line to the song's end. 3: the sync offset. -->
+    <string name="lyrics_stats">Lyrics: %1$s · after last line %2$s · sync %3$s</string>
+    <string name="lyrics_stats_in_file">in file</string>
+</resources>

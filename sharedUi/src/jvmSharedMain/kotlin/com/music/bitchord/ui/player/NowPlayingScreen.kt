@@ -2903,6 +2903,7 @@ fun NowPlayingScreen(
                             // they leave it along with the rest of the player.
                             SleeveNerdStats(
                                 song = song,
+                                lyricsStats = { LyricsStatsLine(lyricsSource, lyrics, durationMs) },
                                 compact = compact,
                                 modifier = Modifier
                                     .align(Alignment.BottomCenter)
@@ -4453,6 +4454,7 @@ fun NowPlayingScreen(
                             WhileShown({ !collapsePastHalf }) {
                                 SleeveNerdStats(
                                     song = song,
+                                    lyricsStats = { LyricsStatsLine(lyricsSource, lyrics, durationMs) },
                                     modifier = Modifier
                                         .align(Alignment.BottomCenter)
                                         .padding(horizontal = 10.dp, vertical = 8.dp)

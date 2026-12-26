@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- KO: strings for the lyrics sync work, apart from upstream's strings.xml so merges don't collide. -->
+<resources>
+    <string name="lyrics_stats">가사: %1$s · 마지막 줄 뒤 %2$s · 싱크 %3$s</string>
+    <string name="lyrics_stats_in_file">파일 내장</string>
+</resources>
