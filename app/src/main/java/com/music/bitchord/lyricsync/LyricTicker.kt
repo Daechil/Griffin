@@ -52,7 +52,7 @@ class LyricTicker {
             return LyricTick.waitMs(
                 positionMs,
                 speed,
-                LyricTick.Track(serviceLines, offsetMs),
+                LyricTick.Track(ServiceLyrics.linesFor(NowPlayingLyrics.current.value?.videoId, serviceLines), offsetMs),
                 LyricTick.Track(floatingLines, offsetMs + AppSettings.floatingLyricsOffsetMs.value),
             )
         }

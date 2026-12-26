@@ -26,7 +26,7 @@ import kotlinx.coroutines.flow.asStateFlow
  * that lookup can land on another source, or on one with no timing at all.
  */
 object NowPlayingLyrics {
-    data class Entry(val videoId: String, val lines: List<LyricLine>)
+    data class Entry(val videoId: String, val lines: List<LyricLine>, val source: com.music.bitchord.data.lyrics.LyricsSource?)
 
     private val _current = MutableStateFlow<Entry?>(null)
     val current: StateFlow<Entry?> = _current.asStateFlow()
@@ -49,16 +49,15 @@ object NowPlayingLyrics {
 
     /** The service's own lookup: used unless the player has shown this track's lyrics. */
     @Synchronized
-    fun publish(videoId: String?, lines: List<LyricLine>?) {
+    fun publish(videoId: String?, lines: List<LyricLine>?, source: com.music.bitchord.data.lyrics.LyricsSource? = null) {
         if (videoId != null && fromPlayer?.videoId == videoId) return
-        _current.value = if (videoId == null || lines.isNullOrEmpty()) null else Entry(videoId, lines)
+        _current.value = if (videoId == null || lines.isNullOrEmpty()) null else Entry(videoId, lines, source)
     }
 
     /** The lyrics the player is showing for [videoId]. */
     @Synchronized
-    fun publishFromPlayer(videoId: String, lines: List<LyricLine>) {
+    fun publishFromPlayer(entry: Entry): Unit = with(entry) {
         if (lines.isEmpty()) return
-        val entry = Entry(videoId, lines)
         fromPlayer = entry
         if (playing == null || playing == videoId) _current.value = entry
     }

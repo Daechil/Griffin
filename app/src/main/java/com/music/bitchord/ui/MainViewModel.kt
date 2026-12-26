@@ -617,7 +617,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      */
     private fun shareLyrics(videoId: String, source: LyricsSource?, lines: List<com.music.bitchord.data.lyrics.LyricLine>?) {
         if (lines.isNullOrEmpty()) return
-        com.music.bitchord.lockscreen.NowPlayingLyrics.publishFromPlayer(videoId, lines)
+        com.music.bitchord.lockscreen.NowPlayingLyrics.publishFromPlayer(com.music.bitchord.lockscreen.NowPlayingLyrics.Entry(videoId, lines, source))
         com.music.bitchord.download.PlayedLyrics.remember(videoId, source?.name, lines)
     }
 

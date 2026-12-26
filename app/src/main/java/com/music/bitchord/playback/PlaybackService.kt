@@ -10442,11 +10442,11 @@ class PlaybackService : MediaLibraryService() {
                 waited += 250L
                 trackDurationMs = (player?.duration ?: 0L).takeIf { it > 0 } ?: 0L
             }
-            val lines = withContext(Dispatchers.IO) {
+            val (lines, source) = withContext(Dispatchers.IO) {
                 val embedded = localUri?.let { EmbeddedLyrics.forUri(this@PlaybackService, it) }
                 // The file's plain words don't end the lookup: a source may have
                 // them synced, which is all a lock-screen line can follow.
-                embedded?.takeIf(EmbeddedLyrics::isSynced) ?: run {
+                embedded?.takeIf(EmbeddedLyrics::isSynced)?.let { com.music.bitchord.lyricsync.ServiceLyrics.Found(it, null) } ?: run {
                     val found = LyricsRepository.lyrics(
                         videoId = currentSong.videoId,
                         title = currentSong.title,
@@ -10457,12 +10457,12 @@ class PlaybackService : MediaLibraryService() {
                         order = AppSettings.lyricsSourceOrder.value,
                         prioritizeSyllableSync = AppSettings.prioritizeSyllableSync.value,
                     )
-                    found?.lines?.takeIf(EmbeddedLyrics::isSynced) ?: embedded ?: found?.lines
+                    com.music.bitchord.lyricsync.ServiceLyrics.pick(embedded, found)
                 }
             }
             serviceLyrics = lines
             serviceLyricsFor = currentSong.videoId
-            com.music.bitchord.lockscreen.NowPlayingLyrics.publish(currentSong.videoId, lines)
+            com.music.bitchord.lockscreen.NowPlayingLyrics.publish(currentSong.videoId, lines, source)
             updateLyricSubtitle()
         }
     }
@@ -10491,7 +10491,7 @@ class PlaybackService : MediaLibraryService() {
             exoPlayer.currentPosition,
         )
         val currentSong = exoPlayer.currentMediaItem?.toSong() ?: return
-        val lines = serviceLyrics?.takeIf { serviceLyricsFor == currentSong.videoId }
+        val lines = com.music.bitchord.lyricsync.ServiceLyrics.linesFor(currentSong.videoId, serviceLyrics?.takeIf { serviceLyricsFor == currentSong.videoId })
         val pos = exoPlayer.currentPosition
         // KO: over Bluetooth, the line in the title's place; told to the session only when it changes.
         val bluetooth = if (inCar) null else BluetoothLyrics.shownFor(currentSong, lines, pos, exoPlayer.isPlaying, speakers.active)
