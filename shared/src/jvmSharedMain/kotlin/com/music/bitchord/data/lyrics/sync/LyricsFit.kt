@@ -122,9 +122,10 @@ object LyricsFit {
 
     // ---- The recording ---------------------------------------------------------
 
-    /** Whether [match] says which recording plays: the song's length is known, its own is right by it, and its words fit in it. */
+    /** Whether [match] says which recording plays: the song's length is known, its own is right by it, and its words fit in it and go on past its start. */
     fun proven(match: BiniLyrics.Match, durationMs: Long, title: String, artist: String): Boolean =
-        durationMs > 0 && fitOf(cutOf(match.lines), durationMs, title, artist) == Fit.RIGHT && !runsPast(match.lines, durationMs)
+        durationMs > 0 && fitOf(cutOf(match.lines), durationMs, title, artist) == Fit.RIGHT &&
+            !runsPast(match.lines, durationMs) && !breaksOff(match.lines, durationMs)
 
     /**
      * The ISRC [source] may ask by: what was [known] before the lookup, else that of

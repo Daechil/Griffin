@@ -155,7 +155,7 @@ class StatedLengthTest {
         assertNull(lrcLibCut("""{"syncedLyrics":"$lrc"}""", null))
     }
 
-    private fun kuGouCut(duration: String): Cut? = runBlocking {
+    private fun kuGouCut(duration: String, songMs: Long = song): Cut? = runBlocking {
         val words = Base64.getEncoder().encodeToString("[00:10.00]a\n[03:10.00]b".toByteArray())
         serve { url ->
             when (url.encodedPath) {
@@ -164,7 +164,7 @@ class StatedLengthTest {
                 else -> null
             }
         }
-        LyricsFit.cutOf(KuGou.lyrics("Song", "Singer", song)!!)
+        LyricsFit.cutOf(KuGou.lyrics("Song", "Singer", songMs)!!)
     }
 
     @Test
@@ -172,6 +172,15 @@ class StatedLengthTest {
         assertEquals(Cut(207.0, "Song", "Singer"), kuGouCut("207000"))
         assertNull(kuGouCut("null"))
         assertNull(kuGouCut("0"))
+    }
+
+    @Test
+    fun `KuGou's length is in milliseconds however short the song`() {
+        for (ms in listOf(8_000L, 10_000L)) {
+            val cut = kuGouCut("$ms", songMs = ms)
+            assertEquals(Cut(ms / 1_000.0, "Song", "Singer"), cut)
+            assertEquals(Fit.RIGHT, LyricsFit.lengthFit(ms, cut?.seconds))
+        }
     }
 
     // ---- Whole lookups ----------------------------------------------------------------
@@ -223,8 +232,8 @@ class StatedLengthTest {
     }
 
     /** Whether a second lookup of the track names the recording the first one found. */
-    private fun remembers(duration: String, title: String = "Song", body: String = ""): Boolean {
-        val web = serve { url -> if (url.host == "docs.test") document(body) else if (url.host == "lyrics-api.binimum.org") biniHit(duration, "USAAA0000105", title) else null }
+    private fun remembers(duration: String, title: String = "Song", words: String = document()): Boolean {
+        val web = serve { url -> if (url.host == "docs.test") words else if (url.host == "lyrics-api.binimum.org") biniHit(duration, "USAAA0000105", title) else null }
         val id = "stated-${System.nanoTime()}-${made++}"
         assertNotNull(lookup(setOf(LyricsSource.BINI_LYRICS), id = id))
         web.asked.clear()
@@ -241,5 +250,14 @@ class StatedLengthTest {
         val web = serve { url -> if (url.host == "docs.test") document() else if (url.host == "lyrics-api.binimum.org") biniHit("208", "USAAA0000106") else null }
         lookup(setOf(LyricsSource.BINI_LYRICS, LyricsSource.LRC_RED))
         assertTrue(web.asked.none { it.host == "lrc.red" && "USAAA0000106" in it.encodedPath })
+    }
+
+    @Test
+    fun `a recording whose words break off as it starts is not remembered nor handed on`() {
+        val broken = """<tt xmlns="http://www.w3.org/ns/ttml"><body><div><p begin="0.000s" end="0.280s">a</p><p begin="0.280s" end="0.371s">b</p></div></body></tt>"""
+        assertFalse(remembers("201", words = broken))
+        val web = serve { url -> if (url.host == "docs.test") broken else if (url.host == "lyrics-api.binimum.org") biniHit("201", "USAAA0000107") else null }
+        lookup(setOf(LyricsSource.BINI_LYRICS, LyricsSource.LRC_RED))
+        assertTrue(web.asked.none { it.host == "lrc.red" && "USAAA0000107" in it.encodedPath })
     }
 }

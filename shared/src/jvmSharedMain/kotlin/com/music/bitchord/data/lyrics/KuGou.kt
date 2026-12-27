@@ -41,7 +41,7 @@ object KuGou {
 
         val lrc = download(candidate.id, candidate.accesskey) ?: return@withContext null
         LrcLib.parseLrc(lrc).takeIf { it.isNotEmpty() }
-            ?.let { LyricsFit.stated(it, candidate.duration, candidate.song?.stripTags(), candidate.singer?.stripTags()) } // KO: its length
+            ?.let { LyricsFit.stated(it, candidate.duration?.div(1000.0), candidate.song?.stripTags(), candidate.singer?.stripTags()) } // KO: its length
     }
 
     /**

@@ -19,6 +19,7 @@ import com.music.bitchord.playback.StreamChoice
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -26,6 +27,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -58,12 +60,17 @@ object LyricsSync {
         /** The lyrics last put up, and their song: they can arrive on either side of the song itself. */
         val shownFor: String? = null,
         val lyricsId: String? = null,
+        /** Set while the cache is asked whose sound an item just put in holds. */
+        val asked: Asked? = null,
     ) {
         val audioKey: String? get() = sounds.of(trackKey)
     }
 
     /** Not a data class: each is told from the next by being itself. */
     private class Hold(val audioKey: String)
+
+    /** Told apart the same way. */
+    private class Asked(val trackKey: String)
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val store = SyncStore()
@@ -106,7 +113,7 @@ object LyricsSync {
 
     /** The service moved to [trackKey]. Its sound is what [soundChanged] said as it was opened, if it was. */
     fun trackChanged(trackKey: String?) = playing.update {
-        if (it.trackKey == trackKey) it else it.copy(trackKey = trackKey, sounds = it.sounds.without(it.trackKey), hold = null, measured = emptySet())
+        if (it.trackKey == trackKey) it else it.copy(trackKey = trackKey, sounds = it.sounds.without(it.trackKey), hold = null, measured = emptySet(), asked = null)
     }
 
     /** [uri] of [trackKey] was opened and [stream] came, or YouTube's own without one. Said by the loader, for the next song too. */
@@ -117,15 +124,45 @@ object LyricsSync {
     fun renditionChanged(item: MediaItem) {
         val uri = item.localConfiguration?.uri ?: return
         val trackKey = item.mediaId
+        var askCache = false
         val audioKey = TrackSounds.keyOfRendition(
             trackKey, uri.toString(), QualityUpgrade.forcedStream(uri), StreamChoice.of(trackKey), StreamChoice.isSubstitute(trackKey),
-        ) { AudioCache.heldByYouTube(AudioCache.cacheKeyOf(uri)) }
+        ) {
+            askCache = true
+            false
+        }
         soundChanged(trackKey, uri.toString(), audioKey, installed = true)
+        if (askCache) askWhose(trackKey, uri.toString()) { AudioCache.heldByYouTube(AudioCache.cacheKeyOf(uri)) }
+    }
+
+    /**
+     * The sound at [uri] is YouTube's if [heldByYouTube] says so. That waits for the
+     * cache's lock, so it is asked off the main thread; whatever is said of the track
+     * meanwhile, by the open itself or by another swap, counts instead.
+     */
+    internal fun askWhose(trackKey: String, uri: String, heldByYouTube: () -> Boolean): Job {
+        val asked = Asked(trackKey)
+        playing.update { it.copy(asked = asked) }
+        return scope.launch(Dispatchers.IO) {
+            val held = runCatching(heldByYouTube).getOrDefault(false)
+            playing.update {
+                when {
+                    it.asked !== asked -> it
+                    held -> it.copy(sounds = it.sounds.installed(trackKey, uri, TrackSounds.audioKeyOf(trackKey, null)), asked = null)
+                    else -> it.copy(asked = null)
+                }
+            }
+        }
     }
 
     internal fun soundChanged(trackKey: String, uri: String, audioKey: String?, installed: Boolean = false) = playing.update {
         val sounds = if (installed) it.sounds.installed(trackKey, uri, audioKey) else it.sounds.served(trackKey, uri, audioKey)
-        it.copy(sounds = sounds, hold = it.hold?.takeIf { hold -> sounds.of(it.trackKey) == hold.audioKey })
+        it.copy(sounds = sounds, hold = it.hold?.takeIf { hold -> sounds.of(it.trackKey) == hold.audioKey }, asked = it.asked?.takeIf { asked -> asked.trackKey != trackKey })
+    }
+
+    /** Returns once [trackKey] is not the song playing. */
+    internal suspend fun untilLeft(trackKey: String) {
+        playing.first { it.trackKey != trackKey }
     }
 
     internal fun isPlaying(trackKey: String, audioKey: String): Boolean = playing.value.let { it.trackKey == trackKey && it.audioKey == audioKey }

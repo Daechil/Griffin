@@ -16,6 +16,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import java.util.concurrent.CountDownLatch
 
 /** What the lyrics do as the sound under them changes. The player's position is no part of it. */
 class SoundChangeSyncTest {
@@ -166,6 +167,31 @@ class SoundChangeSyncTest {
         LyricsSync.trackChanged(song)
         assertNull("nothing opened it again: from disk, by who knows whom", audioKey())
         assertFalse(LyricsSync.measurementBegins(song, flac, sameLength = true))
+    }
+
+    @Test
+    fun `whose the bytes on disk are is asked apart, and what is said meanwhile counts instead`() = runBlocking {
+        fun back() = LyricsSync.soundChanged(song, plain, null, installed = true)
+        fun asked(held: Boolean, meanwhile: () -> Unit = {}) = runBlocking {
+            swapped()
+            back()
+            val caller = Thread.currentThread()
+            val answer = CountDownLatch(1)
+            var askedHere = true
+            val asking = LyricsSync.askWhose(song, plain) { answer.await(); askedHere = Thread.currentThread() === caller; held }
+            assertNull("not waited for", audioKey())
+            meanwhile()
+            answer.countDown()
+            withTimeout(5_000) { asking.join() }
+            assertFalse(askedHere)
+            audioKey()
+        }
+        assertEquals(yt, asked(held = true))
+        assertNull(asked(held = false))
+        assertNull("the open said it is not known", asked(held = true) { LyricsSync.soundChanged(song, plain, null) })
+        assertEquals("another swap", flac, asked(held = true) { swapped() })
+        assertEquals("the next song's open is not this one's", yt, asked(held = true) { LyricsSync.soundChanged(other, "bitchord://watch?v=$other", null) })
+        assertNull("left and come back", asked(held = true) { LyricsSync.trackChanged(other); LyricsSync.trackChanged(song) })
     }
 
     private companion object {

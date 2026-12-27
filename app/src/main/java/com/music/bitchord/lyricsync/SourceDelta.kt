@@ -5,6 +5,7 @@ import android.net.Uri
 import com.music.bitchord.data.TrackLog
 import com.music.bitchord.data.listentogether.ListenTogether
 import com.music.bitchord.data.lyrics.sync.AudioDelta
+import com.music.bitchord.data.runCatchingCancellable
 import com.music.bitchord.data.settings.AppSettings
 import com.music.bitchord.data.sources.SourceStream
 import com.music.bitchord.data.sources.StreamFormat
@@ -14,8 +15,14 @@ import com.music.bitchord.playback.smart.AudioDecoder
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlin.coroutines.coroutineContext
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.max
@@ -39,6 +46,9 @@ object SourceDelta {
     private const val HEAD_EXTRA_BYTES = 3 * MB / 2
     private const val MIN_HEAD_BYTES = 4 * MB
     private const val MAX_HEAD_BYTES = 12 * MB
+
+    /** A fetch under way is not cut short, so this much is the most that is still fetched for a song already left. */
+    private const val PIECE_BYTES = MB
     private const val SAME_LENGTH_MS = 1_000L
 
     /** How far from where it was asked to begin a sound may: a codec's own run-in, and no more. */
@@ -46,39 +56,93 @@ object SourceDelta {
 
     /** One at a time: a head unpacked is several megabytes. */
     @OptIn(ExperimentalCoroutinesApi::class)
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default.limitedParallelism(1))
+    private val unpacking = Dispatchers.Default.limitedParallelism(1)
+
+    /** Not the swap's own: a second swap waits for the first one's job to end, and must not wait for this. */
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    /** What the last swap set going. */
+    private var running: Job? = null
 
     /** The beginning of one sound: its loudness curve, and where the decoder really began. */
     internal class Head(val curve: DoubleArray, val startSec: Double)
 
     /**
      * [stream] took over [trackKey] at [uri], after a sound that is [playedMs] long.
-     * Fetches its beginning in [swap], [leastBytes] of it as ever, and more where it
-     * is about to be measured.
+     * Fetches its beginning, [leastBytes] of it as ever, and more where it is about to
+     * be measured; [swap] does not wait for that, and only a cancelled one stops it here. Called on the main thread, so the cache is only asked
+     * later: its lock is shared with whoever is writing to it.
      */
     fun afterSwap(swap: CoroutineScope, trackKey: String, uri: Uri, stream: SourceStream, playedMs: Long, leastBytes: Long) {
+        if (!swap.isActive) return
         val audioKey = TrackSounds.audioKeyOf(trackKey, stream)
-        // Always YouTube's own, also after a swap from another source; never fetched for this.
-        val youtube = if (audioKey != null && mayMeasure(trackKey, stream, StreamContainer.isManifest(stream.url), ListenTogether.state.value.inParty)) {
-            AudioCache.renditionsOf(uri).filter { AudioCache.heldByYouTube(it.key) }.maxByOrNull { it.cachedPrefix }
-        } else {
-            null
+        // Said before the cache is asked, so that an automatic value holds from the swap on.
+        val measured = audioKey?.takeIf {
+            mayMeasure(trackKey, stream, StreamContainer.isManifest(stream.url), ListenTogether.state.value.inParty) &&
+                LyricsSync.measurementBegins(trackKey, it, sameLength(playedMs, (stream.durationSec ?: 0) * 1_000L))
         }
-        val measures = audioKey != null && youtube != null &&
-            LyricsSync.measurementBegins(trackKey, audioKey, sameLength(playedMs, (stream.durationSec ?: 0) * 1_000L))
-        // Not knowing the connection is no leave to spend on it.
-        val bytes = if (measures) max(leastBytes, headBytes(stream.format, AppSettings.meteredConnection.value != false)) else leastBytes
-        val fetched = swap.launch(Dispatchers.IO) { AudioCache.warmRange(uri, 0, bytes) }
-        if (!measures) return
-        scope.launch {
-            fetched.join()
-            val found = if (fetched.isCancelled) null else runCatching { measure(trackKey, audioKey, uri, youtube, playedMs) }.getOrNull()
-            LyricsSync.measurementEnds(trackKey, audioKey, found)
+        alongside(
+            trackKey,
+            measured,
+            // Always YouTube's own, also after a swap from another source; never fetched for this.
+            original = { AudioCache.renditionsOf(uri).filter { AudioCache.heldByYouTube(it.key) }.maxByOrNull { it.cachedPrefix } },
+            fetch = { youtube ->
+                // Not knowing the connection is no leave to spend on it.
+                val bytes = if (youtube != null) max(leastBytes, headBytes(stream.format, AppSettings.meteredConnection.value != false)) else leastBytes
+                inPieces(bytes, { AudioCache.contentLengthOf(uri) }, { AudioCache.cachedPrefixBytes(uri) }) { at, length -> AudioCache.warmRange(uri, at, length) }
+            },
+            measure = { youtube, left -> measure(trackKey, audioKey!!, uri, youtube, playedMs, left) },
+        )
+    }
+
+    /**
+     * Fetches, then measures [audioKey] if there is one and an [original] to compare
+     * with. Ends as soon as [trackKey] is no longer the song playing, which it is not
+     * either once the service stops, and gives way to the next swap's.
+     */
+    @Synchronized
+    internal fun <T : Any> alongside(
+        trackKey: String,
+        audioKey: String?,
+        original: () -> T?,
+        fetch: suspend (T?) -> Unit,
+        measure: (T, () -> Boolean) -> AudioDelta?,
+    ): Job {
+        running?.cancel()
+        return scope.launch(TrackLog.about(trackKey)) {
+            val work = this
+            val leaving = launch {
+                LyricsSync.untilLeft(trackKey)
+                work.cancel()
+            }
+            val youtube = audioKey?.let { runCatching(original).getOrNull() }
+            if (audioKey != null && youtube == null) LyricsSync.measurementEnds(trackKey, audioKey, null)
+            runCatchingCancellable { fetch(youtube) }
+            if (audioKey != null && youtube != null) {
+                val found = withContext(unpacking) { runCatching { measure(youtube) { !work.isActive } }.getOrNull() }
+                LyricsSync.measurementEnds(trackKey, audioKey, found)
+            }
+            leaving.cancel()
+        }.also { running = it }
+    }
+
+    /**
+     * The first [bytes], a piece at a time: cancelling is only heeded between two.
+     * Stops at the end of the file, and where a piece did not land.
+     */
+    internal suspend fun inPieces(bytes: Long, size: () -> Long, cached: () -> Long, fetch: suspend (Long, Long) -> Unit) {
+        var at = 0L
+        while (at < bytes) {
+            coroutineContext.ensureActive()
+            val length = min(PIECE_BYTES, bytes - at)
+            fetch(at, length)
+            at += length
+            if (cached() < at || size() in 1..at) return
         }
     }
 
-    private fun measure(trackKey: String, audioKey: String, uri: Uri, original: AudioCache.Rendition, playedMs: Long): AudioDelta? {
-        val abort = { ListenTogether.state.value.inParty || !LyricsSync.isPlaying(trackKey, audioKey) }
+    private fun measure(trackKey: String, audioKey: String, uri: Uri, original: AudioCache.Rendition, playedMs: Long, left: () -> Boolean): AudioDelta? {
+        val abort = { left() || ListenTogether.state.value.inParty || !LyricsSync.isPlaying(trackKey, audioKey) }
         val key = AudioCache.cacheKeyOf(uri)
         val copy = AudioCache.renditionsOf(uri).firstOrNull { it.key == key } ?: return null
         val lengthMs = AudioCache.renditionDataSource(uri, copy).use { source ->
