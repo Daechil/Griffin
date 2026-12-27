@@ -44,6 +44,50 @@ class LyricsFitTest {
         assertFalse(LyricsFit.judged(Result(LyricsSource.LRCLIB, listOf(LyricLine(1_000L, "a"), LyricLine(300_000L, ""))), song).timingSuspect)
     }
 
+    // ---- Words that break off as the song starts ----------------------------------
+
+    private fun sung(startMs: Long, endMs: Long) = LyricLine(startMs, "word", listOf(LyricWord(startMs, endMs, "word")))
+
+    private fun spread(count: Int, untilMs: Long) = List(count) { sung(it * untilMs / count, (it + 1) * untilMs / count) }
+
+    private val broken = listOf(sung(0L, 280L), sung(280L, 371L))
+
+    private fun doubted(lines: List<LyricLine>, durationMs: Long, source: LyricsSource = LyricsSource.BETTER_LYRICS_PORTATO) =
+        LyricsFit.judged(Result(source, lines), durationMs).timingSuspect
+
+    @Test
+    fun `two lines over after 0,37 s of a 214 s song are doubted`() {
+        assertTrue(doubted(broken, 214_000L))
+        assertTrue(doubted(listOf(LyricLine(0L, "one"), LyricLine(280L, "two")), 214_000L)) // timed by the line
+        assertTrue(doubted(broken + LyricLine(371L, ""), 214_000L)) // a break is no line
+    }
+
+    @Test
+    fun `they are told apart by exactly 3 s, 3 lines and a 90 s song`() {
+        assertTrue(doubted(listOf(sung(0L, 1_000L), sung(1_000L, 3_000L)), 90_000L))
+        assertFalse(doubted(listOf(sung(0L, 1_000L), sung(1_000L, 3_001L)), 90_000L))
+        assertFalse(doubted(listOf(sung(0L, 1_000L), sung(1_000L, 3_000L)), 89_999L))
+        assertTrue(doubted(spread(3, 3_000L), 90_000L))
+        assertFalse(doubted(spread(4, 3_000L), 90_000L))
+    }
+
+    @Test
+    fun `a short interlude, a long ending and one word called out are not doubted`() {
+        assertFalse(doubted(spread(4, 30_000L), 35_000L))
+        assertFalse(doubted(listOf(sung(0L, 900L), sung(1_000L, 2_000L)), 35_000L))
+        assertFalse(doubted(spread(15, 60_000L), 240_000L))
+        assertFalse(doubted(spread(2, 12_000L), 240_000L))
+        assertFalse(doubted(listOf(sung(200L, 800L)), 214_000L))
+        assertFalse(doubted(emptyList(), 214_000L))
+    }
+
+    @Test
+    fun `broken words are not judged without a length, nor when the playing video gave them`() {
+        assertFalse(doubted(broken, 0L))
+        assertFalse(doubted(broken, 214_000L, LyricsSource.YOUTUBE_TRANSCRIPT))
+        assertFalse(doubted(broken, 214_000L, LyricsSource.YOUTUBE_MUSIC))
+    }
+
     @Test
     fun `the mark is all a judgement changes`() {
         val found = result(300_000L)

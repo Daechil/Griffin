@@ -90,6 +90,22 @@ class ProviderLyricsTest {
         assertEquals(2, line.words.size)
     }
 
+    // KO: QQ leaves the quotes of a credit like `Ann "Bee" Cole` as they are inside its attribute.
+    @Test
+    fun `a QQ document is read to its end past quotes in its words`() {
+        val rows = listOf(
+            """[0,280]By(0,100) (100,10)Ann(110,60) (170,10)"(180,10)Bee(190,60)"(250,30)""",
+            "[14108,900]one(14108,400) (14508,10)two(14518,490)",
+            "[201745,4192]last(201745,4192)",
+        ).joinToString("\n")
+        listOf("\"/>", "\" />", "\">").forEach { end ->
+            val document = "<?xml version=\"1.0\"?>\n<Lyric_1 LyricType=\"1\" LyricContent=\"[ti:Song]\n$rows\n$end\n</Lyric_1>"
+            val lines = ProviderLyrics.parse(document)!!.filterNot { it.isGap }
+            assertEquals(listOf(0L, 14_108L, 201_745L), lines.map { it.timeMs })
+            assertEquals("By Ann \"Bee\"", lines.first().text)
+        }
+    }
+
     @Test
     fun `YouTube nested text objects are traversed without crashing`() {
         val response = Json.parseToJsonElement(

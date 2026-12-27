@@ -17,6 +17,11 @@ object LyricsFit {
     /** A last line that starts this long after the song ended was timed to a longer cut. */
     private const val PAST_END_MS = 2_000L
 
+    /** A song this long, with no more lines than these, all sung by then, came with a document that broke off. */
+    private const val LONG_SONG_MS = 90_000L
+    private const val FEW_LINES = 3
+    private const val BARELY_BEGUN_MS = 3_000L
+
     /** Asked by the id of the video that plays: whatever they answer is timed to it. */
     private val BY_VIDEO = setOf(LyricsSource.YOUTUBE_TRANSCRIPT, LyricsSource.YOUTUBE_MUSIC)
 
@@ -27,9 +32,16 @@ object LyricsFit {
     fun runsPast(lines: List<LyricLine>, durationMs: Long): Boolean =
         durationMs > 0 && lines.any { it.text.isNotBlank() && it.timeMs > durationMs + PAST_END_MS }
 
+    /** Whether timed words stop as the song starts. A single line may be a word called out over an instrumental, so it is left alone. */
+    private fun breaksOff(lines: List<LyricLine>, durationMs: Long): Boolean {
+        if (durationMs < LONG_SONG_MS || !Retime.isTimed(lines)) return false
+        val sung = lines.filter { it.text.isNotBlank() }
+        return sung.size in 2..FEW_LINES && sung.all { it.endMs <= BARELY_BEGUN_MS }
+    }
+
     /** [result], marked where its times cannot be this song's. Nothing else about it changes. */
     fun judged(result: Result, durationMs: Long): Result =
-        if (result.source !in BY_VIDEO && runsPast(result.lines, durationMs)) result.copy(timingSuspect = true) else result
+        if (result.source !in BY_VIDEO && (runsPast(result.lines, durationMs) || breaksOff(result.lines, durationMs))) result.copy(timingSuspect = true) else result
 
     // ---- The recording ---------------------------------------------------------
 

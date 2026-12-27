@@ -79,6 +79,28 @@ class LyricsDoubtTest {
     }
 
     @Test
+    fun `two lines that end as the song starts are passed over, and marked when they are all there is`() = runBlocking {
+        fun serving(unison: String?) = serve { url ->
+            when (url.host) {
+                "lyrics-api.binimum.org" -> bini(hit("USAAA0000019", 214))
+                "docs.test" -> """<tt xmlns="http://www.w3.org/ns/ttml"><body><div><p begin="0.000" end="0.280">one</p><p begin="0.280" end="0.371">two</p></div></body></tt>"""
+                "unison.boidu.dev" -> unison
+                else -> null
+            }
+        }
+        val sources = setOf(LyricsSource.BINI_LYRICS, LyricsSource.UNISON)
+        serving(lrc("[00:14.00] one\\n[03:10.00] two"))
+        val right = lookup(newId(), sources, 214_000L)
+        assertEquals(LyricsSource.UNISON, right?.source)
+        assertEquals(false, right?.timingSuspect)
+        web?.close()
+        serving(null)
+        val alone = lookup(newId(), sources, 214_000L)
+        assertEquals(LyricsSource.BINI_LYRICS, alone?.source)
+        assertEquals(true, alone?.timingSuspect)
+    }
+
+    @Test
     fun `pick takes no doubtful answer`() = runBlocking {
         val doubtful = LyricsRepository.Result(LyricsSource.LRC_RED, listOf(LyricLine(1_000L, "a")), timingSuspect = true)
         val plain = LyricsRepository.Result(LyricsSource.GENIUS, listOf(LyricLine(0L, "a")))
