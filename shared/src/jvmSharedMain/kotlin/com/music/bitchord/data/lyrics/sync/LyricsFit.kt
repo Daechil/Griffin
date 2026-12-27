@@ -4,8 +4,13 @@ import com.music.bitchord.data.lyrics.BiniLyrics
 import com.music.bitchord.data.lyrics.LyricLine
 import com.music.bitchord.data.lyrics.LyricsRepository.Result
 import com.music.bitchord.data.lyrics.LyricsSource
+import com.music.bitchord.data.lyrics.SongMatch
+import com.music.bitchord.data.lyrics.TtmlLyrics
 import com.music.bitchord.data.runCatchingCancellable
+import java.text.Normalizer
+import java.util.Locale
 import kotlin.math.abs
+import kotlin.math.roundToLong
 
 /**
  * KO: whether found lyrics are timed to the recording that is playing. Doubtful
@@ -21,6 +26,11 @@ object LyricsFit {
     private const val LONG_SONG_MS = 90_000L
     private const val FEW_LINES = 3
     private const val BARELY_BEGUN_MS = 3_000L
+
+    /** How far apart a stated length and the song's may be; see [lengthFit]. */
+    private const val RIGHT_MS = 3_000L
+    private const val RIGHT_FOR_SAME_NAMES_MS = 6_000L
+    private const val SUSPECT_MS = 10_000L
 
     /** Asked by the id of the video that plays: whatever they answer is timed to it. */
     private val BY_VIDEO = setOf(LyricsSource.YOUTUBE_TRANSCRIPT, LyricsSource.YOUTUBE_MUSIC)
@@ -43,10 +53,78 @@ object LyricsFit {
     fun judged(result: Result, durationMs: Long): Result =
         if (result.source !in BY_VIDEO && (runsPast(result.lines, durationMs) || breaksOff(result.lines, durationMs))) result.copy(timingSuspect = true) else result
 
+    // ---- The length a provider states -------------------------------------------
+
+    /** What a provider said about the cut its words are timed to: its length, and the names it is filed under. */
+    data class Cut(val seconds: Double, val title: String? = null, val artist: String? = null, val byRecording: Boolean = false)
+
+    enum class Fit { RIGHT, SUSPECT, WRONG }
+
+    /**
+     * A stated length held against the song's, by the same steps as the desktop. Past
+     * [SUSPECT_MS] a search by name found another recording, while a document asked for
+     * by its recording is only doubted. A length nobody knows says nothing.
+     */
+    fun lengthFit(durationMs: Long, seconds: Double?, exactly: Boolean = false, byRecording: Boolean = false): Fit {
+        if (durationMs <= 0 || seconds == null || seconds <= 0) return Fit.RIGHT
+        val gap = abs(durationMs - seconds * 1_000).roundToLong()
+        return when {
+            gap <= if (exactly) RIGHT_FOR_SAME_NAMES_MS else RIGHT_MS -> Fit.RIGHT
+            gap <= SUSPECT_MS || byRecording -> Fit.SUSPECT
+            else -> Fit.WRONG
+        }
+    }
+
+    private fun fitOf(cut: Cut?, durationMs: Long, title: String, artist: String): Fit =
+        if (cut == null) Fit.RIGHT else lengthFit(durationMs, cut.seconds, sameNames(title, artist, cut), cut.byRecording)
+
+    /** [judged] by the lines themselves and by the [cut] they were timed to; null when that is another recording. */
+    fun held(result: Result, durationMs: Long, title: String, artist: String, cut: Cut?): Result? {
+        if (cut == null || result.source in BY_VIDEO) return judged(result, durationMs)
+        val fit = fitOf(cut, durationMs, title, artist)
+        if (fit == Fit.WRONG) return null
+        val judged = judged(result, durationMs)
+        val suspect = judged.timingSuspect || (fit == Fit.SUSPECT && Retime.isTimed(result.lines))
+        return judged.copy(lines = StatedLines(result.lines, cut), timingSuspect = suspect)
+    }
+
+    /** The names agree letter for letter, whatever their case, accents and punctuation. */
+    private fun sameNames(title: String, artist: String, cut: Cut): Boolean =
+        artist.isNotBlank() && letters(title).let { it.isNotEmpty() && it == letters(cut.title.orEmpty()) } && SongMatch.sameArtists(artist, cut.artist.orEmpty())
+
+    private fun letters(value: String): String =
+        Normalizer.normalize(value, Normalizer.Form.NFKD).replace(ACCENTS, "").lowercase(Locale.ROOT).filter { it.isLetterOrDigit() }
+
+    private val ACCENTS = Regex("""\p{Mn}+""")
+
+    /** A provider's lines, with what it says about their cut. They travel as the plain list every caller already takes. */
+    private class StatedLines(private val lines: List<LyricLine>, val cut: Cut) : AbstractList<LyricLine>() {
+        override val size: Int get() = lines.size
+        override fun get(index: Int): LyricLine = lines[index]
+    }
+
+    /** [lines] of a cut [length] long, in seconds or in milliseconds; as they are where nobody says how long. */
+    fun stated(lines: List<LyricLine>, length: Number?, title: String? = null, artist: String? = null, byRecording: Boolean = false): List<LyricLine> {
+        val seconds = length?.toDouble()?.let { if (it > 10_000) it / 1_000 else it }?.takeIf { it > 0 } ?: return lines
+        return StatedLines(lines, Cut(seconds, title, artist, byRecording))
+    }
+
+    fun cutOf(lines: List<LyricLine>?): Cut? = (lines as? StatedLines)?.cut
+
+    /** How long the provider said the cut is, of lines a screen may already have had their times taken off. */
+    fun statedSeconds(lines: List<LyricLine>?): Double? = cutOf(lines)?.seconds ?: (lines as? DoubtedLines)?.statedSeconds
+
+    /** The length a TTML document gives itself, in seconds; null where it says nothing usable. */
+    fun bodySeconds(ttml: String): Double? =
+        BODY_LENGTH.find(ttml)?.groupValues?.get(1)?.let(TtmlLyrics::time)?.takeIf { it > 0 }?.div(1_000.0)
+
+    private val BODY_LENGTH = Regex("""<body\b[^>]*\sdur\s*=\s*["']([^"']+)["']""")
+
     // ---- The recording ---------------------------------------------------------
 
-    /** Whether [match] says which recording plays: the song's length is known, and its words fit in it. */
-    fun proven(match: BiniLyrics.Match, durationMs: Long): Boolean = durationMs > 0 && !runsPast(match.lines, durationMs)
+    /** Whether [match] says which recording plays: the song's length is known, its own is right by it, and its words fit in it. */
+    fun proven(match: BiniLyrics.Match, durationMs: Long, title: String, artist: String): Boolean =
+        durationMs > 0 && fitOf(cutOf(match.lines), durationMs, title, artist) == Fit.RIGHT && !runsPast(match.lines, durationMs)
 
     /**
      * The ISRC [source] may ask by: what was [known] before the lookup, else that of
@@ -58,12 +136,14 @@ object LyricsFit {
         known: String?,
         hit: BiniLyrics.Hit?,
         durationMs: Long,
+        title: String,
+        artist: String,
         get: suspend (String) -> String?,
         remember: (String) -> Unit,
     ): String? {
         if (known != null || hit == null || durationMs <= 0 || source !in BY_RECORDING) return known
         val match = runCatchingCancellable { BiniLyrics.lyricsFor(hit, get) }.getOrNull() ?: return null
-        return match.isrc?.takeIf { proven(match, durationMs) }?.also(remember)
+        return match.isrc?.takeIf { proven(match, durationMs, title, artist) }?.also(remember)
     }
 
     /** How far apart a catalogue's length, in seconds or in milliseconds, and the song's are; 0 where it states none. */
@@ -108,11 +188,11 @@ object LyricsFit {
      * [result] itself otherwise. The original is left as it was found.
      */
     fun forDisplay(result: Result): Result =
-        if (result.timingSuspect) result.copy(lines = DoubtedLines(result.lines.mapNotNull(::untimed), timed = false)) else result
+        if (result.timingSuspect) result.copy(lines = DoubtedLines(result.lines.mapNotNull(::untimed), timed = false, statedSeconds(result.lines))) else result
 
     /** For a source picked by hand: the times stay, since that was a choice, and only the notice comes with them. */
     fun asPicked(result: Result): Result =
-        if (result.timingSuspect) result.copy(lines = DoubtedLines(result.lines, timed = true)) else result
+        if (result.timingSuspect) result.copy(lines = DoubtedLines(result.lines, timed = true, statedSeconds(result.lines))) else result
 
     private fun untimed(line: LyricLine): LyricLine? = line.takeUnless { it.text.isBlank() }?.copy(
         timeMs = 0L,
@@ -125,7 +205,7 @@ object LyricsFit {
      * Doubtful lyrics on their way to a screen. They travel as the plain list every
      * screen already takes, so the notice cannot arrive without its lines or outstay them.
      */
-    class DoubtedLines(private val lines: List<LyricLine>, val timed: Boolean) : AbstractList<LyricLine>() {
+    class DoubtedLines(private val lines: List<LyricLine>, val timed: Boolean, val statedSeconds: Double? = null) : AbstractList<LyricLine>() {
         override val size: Int get() = lines.size
         override fun get(index: Int): LyricLine = lines[index]
     }

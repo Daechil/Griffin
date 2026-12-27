@@ -3,6 +3,7 @@
 <resources>
     <string name="lyrics_stats">가사: %1$s · 마지막 줄 뒤 %2$s · 싱크 %3$s</string>
     <string name="lyrics_stats_in_file">파일 내장</string>
+    <string name="lyrics_stats_stated">곡 길이 %1$s초</string>
     <string name="lyrics_sync_tab_song">이 곡</string>
     <string name="lyrics_sync_tab_all">전체</string>
     <string name="lyrics_sync_seconds">%1$s초</string>

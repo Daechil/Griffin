@@ -18,11 +18,13 @@ import com.music.bitchord.data.lyrics.sync.LyricsSyncStats
 import com.music.bitchord.sharedui.resources.Res
 import com.music.bitchord.sharedui.resources.lyrics_stats
 import com.music.bitchord.sharedui.resources.lyrics_stats_in_file
+import com.music.bitchord.sharedui.resources.lyrics_stats_stated
 import com.music.bitchord.sharedui.resources.lyrics_sync_seconds
 import org.jetbrains.compose.resources.stringResource
+import java.util.Locale
 
 /**
- * KO: the lyrics' line in Stats for nerds: where they came from, how long the
+ * KO: the lyrics' line in Stats for nerds: where they came from and how long a cut they were timed to, how long the
  * song goes on after the last line, and the listener's own offset. Styled as
  * the Automix line above it.
  */
@@ -51,7 +53,7 @@ internal fun lyricsStatsText(trackKey: String, source: LyricsSource?, lyrics: Li
     val from = when {
         !stats.hasLyrics -> LyricsSyncStats.NONE
         else -> stats.source?.label ?: stringResource(Res.string.lyrics_stats_in_file)
-    }
+    } + stats.statedSeconds?.let { " (" + stringResource(Res.string.lyrics_stats_stated, String.format(Locale.getDefault(), "%.1f", it)) + ")" }.orEmpty()
     val tail = stats.tailMs?.let { stringResource(Res.string.lyrics_sync_seconds, syncSeconds(it.toInt())) } ?: LyricsSyncStats.NONE
     val offset = stringResource(Res.string.lyrics_sync_seconds, syncSeconds(stats.offsetMs))
     return stringResource(Res.string.lyrics_stats, from, tail, offset + songLayerSuffix(sync))

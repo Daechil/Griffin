@@ -331,10 +331,10 @@ object LyricsRepository {
                         searchArtist,
                         durationMs,
                         album,
-                        LyricsFit.isrcFor(source, known, hit, durationMs, documents::get) { remember(videoId, it) }, // KO: once its words fit
+                        LyricsFit.isrcFor(source, known, hit, durationMs, searchTitle, searchArtist, documents::get) { remember(videoId, it) }, // KO: once its words fit
                         hit,
                         documents::get,
-                    )?.let { LyricsFit.judged(result(source, it), durationMs) }
+                    )?.let { LyricsFit.held(result(source, it), durationMs, searchTitle, searchArtist, LyricsFit.cutOf(it)) } // KO: null for another recording's
                     note(
                         found?.lines?.let { lines ->
                             "${lines.size} lines, " + when {
@@ -419,7 +419,7 @@ object LyricsRepository {
             LyricsSource.BINI_LYRICS ->
                 (hit?.let { BiniLyrics.lyricsFor(it, get) }
                     ?: BiniLyrics.lyrics(title, artist, durationMs, album, isrc, get))
-                    ?.also { if (LyricsFit.proven(it, durationMs)) remember(videoId, it.isrc) }
+                    ?.also { if (LyricsFit.proven(it, durationMs, title, artist)) remember(videoId, it.isrc) }
                     ?.lines
             LyricsSource.UNISON -> Unison.lyrics(title, artist, durationMs, album)
             LyricsSource.SIMP_MUSIC -> SimpMusicLyrics.lyrics(videoId, durationMs)

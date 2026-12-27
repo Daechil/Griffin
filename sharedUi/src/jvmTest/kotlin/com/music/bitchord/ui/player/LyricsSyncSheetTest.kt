@@ -29,6 +29,7 @@ import androidx.lifecycle.LifecycleRegistry
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.music.bitchord.data.lyrics.LyricLine
 import com.music.bitchord.data.lyrics.sync.AppliedLyricsSync
+import com.music.bitchord.data.lyrics.sync.LyricsFit
 import com.music.bitchord.data.lyrics.sync.ManualSync
 import com.music.bitchord.data.lyrics.sync.SongSyncRecord
 import com.music.bitchord.data.lyrics.sync.SyncNow
@@ -201,6 +202,21 @@ class LyricsSyncSheetTest {
             frame.until { "1.5" !in text.replace(',', '.') }
             val next = text.replace(',', '.')
             assertTrue("+0.2" in next && "+1.3" !in next && "(" !in next, next)
+        }
+    }
+
+    @OptIn(InternalComposeUiApi::class)
+    @Test
+    fun `the stats line says how long a cut the source timed its lyrics to, where it said`() {
+        val lines = listOf(LyricLine(10_000L, "zxqv one"), LyricLine(187_700L, "zxqv two"))
+        var shown by mutableStateOf(LyricsFit.stated(lines, 201.4))
+        var text = ""
+        val around = arrayOf(LocalDensity provides Density(1f), LocalSystemTheme provides SystemTheme.Dark)
+        compose({ CompositionLocalProvider(*around) { text = lyricsStatsText(songA, null, shown, 200_000L) } }) { frame ->
+            frame.until { "201.4" in text.replace(',', '.') }
+            shown = lines.toMutableList().apply { removeAt(0) }
+            frame.until { "201" !in text }
+            assertTrue("zxqv" !in text, text)
         }
     }
 

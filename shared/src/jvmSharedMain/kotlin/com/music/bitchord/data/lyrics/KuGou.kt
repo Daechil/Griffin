@@ -1,5 +1,6 @@
 package com.music.bitchord.data.lyrics
 
+import com.music.bitchord.data.lyrics.sync.LyricsFit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
@@ -40,6 +41,7 @@ object KuGou {
 
         val lrc = download(candidate.id, candidate.accesskey) ?: return@withContext null
         LrcLib.parseLrc(lrc).takeIf { it.isNotEmpty() }
+            ?.let { LyricsFit.stated(it, candidate.duration, candidate.song?.stripTags(), candidate.singer?.stripTags()) } // KO: its length
     }
 
     /**

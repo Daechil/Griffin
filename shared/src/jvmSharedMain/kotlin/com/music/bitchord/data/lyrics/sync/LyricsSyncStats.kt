@@ -14,6 +14,8 @@ data class LyricsSyncStats(
     /** How long the song goes on after its last line starts; negative when the lyrics run past its end. */
     val tailMs: Long?,
     val offsetMs: Int,
+    /** How long the source says the cut it timed them to is, in seconds. */
+    val statedSeconds: Double? = null,
 ) {
     companion object {
         const val NONE = "—"
@@ -26,6 +28,7 @@ data class LyricsSyncStats(
                 hasLyrics = !lines.isNullOrEmpty(),
                 tailMs = if (lastMs != null && durationMs > 0L) durationMs - lastMs else null,
                 offsetMs = offsetMs,
+                statedSeconds = LyricsFit.statedSeconds(lines),
             )
         }
     }

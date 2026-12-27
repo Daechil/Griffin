@@ -1,5 +1,6 @@
 package com.music.bitchord.data.lyrics
 
+import com.music.bitchord.data.lyrics.sync.LyricsFit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
@@ -73,11 +74,15 @@ object LrcRed {
         // often catalogued under a sibling release's code.
         val hit = search(title, artist, durationMs) ?: return@withContext null
         val found = hit.isrc?.let(::documentUrl)?.takeIf { it != known } ?: return@withContext null
-        document(found, get)
+        document(found, get, hit)
     }
 
-    private suspend fun document(url: String, get: suspend (String) -> String?): List<LyricLine>? =
-        get(url)?.let(TtmlLyrics::parse)?.takeIf { it.isNotEmpty() }
+    /** KO: with the length of the [hit] that led here, or the document's own when its recording did. */
+    private suspend fun document(url: String, get: suspend (String) -> String?, hit: Hit? = null): List<LyricLine>? {
+        val ttml = get(url) ?: return null
+        val lines = TtmlLyrics.parse(ttml).takeIf { it.isNotEmpty() } ?: return null
+        return LyricsFit.stated(lines, hit?.duration?.takeIf { it > 0 } ?: LyricsFit.bodySeconds(ttml), hit?.title, hit?.artist, byRecording = hit == null)
+    }
 
     internal fun search(title: String, artist: String, durationMs: Long): Hit? {
         // The search reads nothing for a word with an apostrophe in it; see

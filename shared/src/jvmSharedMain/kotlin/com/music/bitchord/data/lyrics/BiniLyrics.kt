@@ -1,5 +1,6 @@
 package com.music.bitchord.data.lyrics
 
+import com.music.bitchord.data.lyrics.sync.LyricsFit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
@@ -68,7 +69,7 @@ object BiniLyrics {
             .minWithOrNull(
                 compareBy<IndexedValue<Hit>>(
                     { if (SongMatch.sameArtists(artist, it.value.artistName.orEmpty())) 0 else 1 },
-                    { if (durationMs > 0) com.music.bitchord.data.lyrics.sync.LyricsFit.secondsApart(it.value.duration, seconds) else 0.0 }, // KO: it can come in ms
+                    { if (durationMs > 0) LyricsFit.secondsApart(it.value.duration, seconds) else 0.0 }, // KO: it can come in ms
                     { it.index },
                 ),
             )?.value
@@ -147,11 +148,13 @@ object BiniLyrics {
     suspend fun lyricsFor(
         hit: Hit,
         get: suspend (String) -> String? = { lyricsGet(it) },
+        byRecording: Boolean = false, // KO: found by its ISRC, not by name
     ): Match? = withContext(Dispatchers.IO) {
         val document = hit.lyricsUrl?.takeIf { it.isNotBlank() } ?: return@withContext null
         val ttml = get(document) ?: return@withContext null
         val lines = TtmlLyrics.parse(ttml).takeIf { it.isNotEmpty() } ?: return@withContext null
-        Match(hit.isrc?.takeIf { it.isNotBlank() && (hit.duration ?: 0) > 0 }, lines) // KO: no length, no telling which recording
+        val stated = LyricsFit.stated(lines, hit.duration?.takeIf { it > 0 } ?: LyricsFit.bodySeconds(ttml), hit.trackName, hit.artistName, byRecording)
+        Match(hit.isrc?.takeIf { it.isNotBlank() && (hit.duration ?: 0) > 0 }, stated) // KO: no length, no telling which recording
     }
 
     suspend fun lyrics(
@@ -161,7 +164,7 @@ object BiniLyrics {
         album: String? = null,
         isrc: String? = null,
         get: suspend (String) -> String? = { lyricsGet(it) },
-    ): Match? = identify(title, artist, durationMs, album, isrc)?.let { lyricsFor(it, get) }
+    ): Match? = identify(title, artist, durationMs, album, isrc)?.let { lyricsFor(it, get, !isrc.isNullOrBlank()) }
 
     @Serializable
     data class Response(

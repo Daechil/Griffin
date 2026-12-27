@@ -4,6 +4,8 @@
     <!-- 1: the source's name. 2: time from the last line to the song's end. 3: the sync offset. -->
     <string name="lyrics_stats">Lyrics: %1$s · after last line %2$s · sync %3$s</string>
     <string name="lyrics_stats_in_file">in file</string>
+    <!-- How long the recording is that the source timed its lyrics to. -->
+    <string name="lyrics_stats_stated">for %1$s s</string>
     <string name="lyrics_sync_tab_song">This song</string>
     <string name="lyrics_sync_tab_all">All songs</string>
     <string name="lyrics_sync_seconds">%1$s s</string>

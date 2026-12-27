@@ -1,6 +1,7 @@
 package com.music.bitchord.data.lyrics
 
 import com.music.bitchord.data.Http
+import com.music.bitchord.data.lyrics.sync.LyricsFit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -30,19 +31,23 @@ object LrcLib {
     private val json = Json { ignoreUnknownKeys = true }
 
     /** Synced lyrics for a track, or null when nothing usable is published. */
-    suspend fun lyrics(title: String, artist: String, durationMs: Long): List<LyricLine>? =
+    suspend fun lyrics(title: String, artist: String, durationMs: Long, get: (String) -> String? = ::get): List<LyricLine>? =
         withContext(Dispatchers.IO) {
             val cleanTitle = title.clean()
             val cleanArtist = artist.clean()
             val seconds = (durationMs / 1000).toInt()
 
-            val exact = runCatching { exactMatch(cleanTitle, cleanArtist, seconds) }.getOrNull()
-            val synced = exact ?: runCatching { bestSearchHit(cleanTitle, cleanArtist, seconds) }
+            val exact = runCatching { exactMatch(cleanTitle, cleanArtist, seconds, get) }.getOrNull()
+            val entry = exact ?: runCatching { bestSearchHit(cleanTitle, cleanArtist, seconds, get) }
                 .getOrNull()
-            synced?.let(::parseLrc)?.takeIf { it.isNotEmpty() }
+            entry?.text("syncedLyrics")?.let(::parseLrc)?.takeIf { it.isNotEmpty() }
+                ?.let { LyricsFit.stated(it, entry["duration"]?.jsonPrimitive?.doubleOrNull, entry.text("trackName"), entry.text("artistName")) }
         }
 
-    private fun exactMatch(title: String, artist: String, seconds: Int): String? {
+    private fun JsonObject.text(name: String): String? = get(name)?.jsonPrimitive?.contentOrNull
+
+    /** The whole entry, for the length it states; null without synced words. */
+    private fun exactMatch(title: String, artist: String, seconds: Int, get: (String) -> String?): JsonObject? {
         val url = "$BASE/get".toHttpUrl().newBuilder()
             .addQueryParameter("track_name", title)
             .addQueryParameter("artist_name", artist)
@@ -50,14 +55,14 @@ object LrcLib {
             .build()
         val body = get(url.toString()) ?: return null
         return (json.parseToJsonElement(body) as? JsonObject)
-            ?.get("syncedLyrics")?.jsonPrimitive?.contentOrNull
+            ?.takeIf { it.text("syncedLyrics") != null }
     }
 
     /**
      * Fuzzy fallback. Prefers whichever hit is closest in length to what we're
      * actually playing — same song, different edit, would drift otherwise.
      */
-    private fun bestSearchHit(title: String, artist: String, seconds: Int): String? {
+    private fun bestSearchHit(title: String, artist: String, seconds: Int, get: (String) -> String?): JsonObject? {
         val url = "$BASE/search".toHttpUrl().newBuilder()
             .addQueryParameter("track_name", title)
             .addQueryParameter("artist_name", artist)
@@ -83,7 +88,6 @@ object LrcLib {
                 val d = it["duration"]?.jsonPrimitive?.doubleOrNull ?: 0.0
                 abs(d - seconds)
             }
-            ?.get("syncedLyrics")?.jsonPrimitive?.contentOrNull
     }
 
     private fun get(url: String): String? {
