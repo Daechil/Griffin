@@ -1,6 +1,7 @@
 package com.music.bitchord.lyricsync
 
 import com.music.bitchord.data.DebugLog as Log
+import com.music.bitchord.data.lyrics.sync.AudioDelta
 import com.music.bitchord.data.lyrics.sync.SongSyncRecord
 import com.music.bitchord.data.lyrics.sync.SyncNow
 import com.music.bitchord.data.lyrics.sync.SyncOffsets
@@ -15,6 +16,7 @@ import java.io.File
 import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
+import kotlin.math.abs
 
 /**
  * KO: the per-song sync records: on disk as one small JSON file a song, and
@@ -76,9 +78,29 @@ class SyncStore {
 
     /** Takes the manual value away, which leaves the song to its automatic value, or to none. */
     fun clearManual(trackKey: String) = update(trackKey) { _, record ->
-        record?.copy(manual = null)?.takeIf {
-            it.auto != null || it.autoOff || it.rejects.isNotEmpty() || it.deltas.isNotEmpty()
+        record?.copy(manual = null)?.orNothing()
+    }
+
+    private fun SongSyncRecord.orNothing(): SongSyncRecord? =
+        takeIf { it.manual != null || it.auto != null || it.autoOff || it.rejects.isNotEmpty() || it.deltas.isNotEmpty() }
+
+    /**
+     * Keeps what was [measured] between YouTube's sound and another. Every call is
+     * another play's: a second one that agrees proves the first. One that does not
+     * takes its place, and two of those in a row leave the difference unknown.
+     */
+    fun setDelta(trackKey: String, measured: AudioDelta) = update(trackKey) { key, record ->
+        val kept = record?.deltas.orEmpty()
+        val before = kept.find { SyncOffsets.sameAudioKey(it.toAudio, measured.toAudio) }
+        val others = kept - setOfNotNull(before)
+        val same = before?.takeIf { it.algo == measured.algo }
+        val now = when {
+            same == null -> measured
+            abs(same.ms - measured.ms) <= SAME_DELTA_MS -> same.copy(at = measured.at, verified = true, misses = 0)
+            same.misses > 0 -> null
+            else -> measured.copy(misses = 1)
         }
+        (record ?: SongSyncRecord(trackKey = key)).copy(deltas = (others + listOfNotNull(now)).sortedBy { it.at }.takeLast(MAX_DELTAS)).orNothing()
     }
 
     /**
@@ -178,6 +200,8 @@ class SyncStore {
 
     companion object {
         const val MAX_SONGS = 2_000
+        private const val MAX_DELTAS = 3
+        private const val SAME_DELTA_MS = 20
         private const val TAG = "BitChord"
         private const val SUFFIX = ".json"
         private val YOUTUBE_ID = Regex("[A-Za-z0-9_-]{11}")

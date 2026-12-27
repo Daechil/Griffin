@@ -1,5 +1,6 @@
 package com.music.bitchord.lyricsync
 
+import com.music.bitchord.data.lyrics.sync.AudioDelta
 import com.music.bitchord.data.lyrics.sync.AutoSync
 import com.music.bitchord.data.lyrics.sync.ManualSync
 import com.music.bitchord.data.lyrics.sync.SongOffset
@@ -177,6 +178,57 @@ class SyncStoreTest {
         val kept = files().single()
         assertFalse((kept.name + kept.readText()).contains(Regex("content:|Music|Someone|Something")))
         assertEquals("another install names it otherwise", 0, opened(salt = "other").songMs(address))
+    }
+
+    private fun delta(ms: Int, to: String = "addon:one:42", at: Long = 1L) = AudioDelta(to, ms, confidence = 0.95, algo = 1, at = at, verified = false)
+
+    private fun SyncStore.kept() = record(song)?.deltas.orEmpty().map { Triple(it.toAudio, it.ms, it.verified) }
+
+    @Test
+    fun `a difference is trusted once a second play finds it again`() = runTest {
+        val store = opened()
+        store.setDelta(song, delta(250))
+        assertEquals(listOf(Triple("addon:one:42", 250, false)), store.kept())
+        store.setDelta(song, delta(270))
+        assertEquals("within 0.02 s", listOf(Triple("addon:one:42", 250, true)), store.kept())
+        runCurrent()
+        assertEquals("after a restart", listOf(Triple("addon:one:42", 250, true)), opened().kept())
+    }
+
+    @Test
+    fun `another answer takes its place unproven, and a second one in a row takes it away`() = runTest {
+        val store = opened()
+        store.setDelta(song, delta(250))
+        store.setDelta(song, delta(280))
+        assertEquals(listOf(Triple("addon:one:42", 280, false)), store.kept())
+        runCurrent()
+        val again = opened()
+        again.setDelta(song, delta(500))
+        assertNull("also when the app was closed in between", again.record(song))
+        again.setDelta(song, delta(500))
+        assertEquals("it starts over", listOf(Triple("addon:one:42", 500, false)), again.kept())
+    }
+
+    @Test
+    fun `only two in a row count as wrong`() = runTest {
+        val store = opened()
+        for (ms in listOf(250, 400, 410, 700)) store.setDelta(song, delta(ms))
+        assertEquals(listOf(Triple("addon:one:42", 700, false)), store.kept())
+    }
+
+    @Test
+    fun `differences leave the song's own value alone, one a sound and three a song`() = runTest {
+        val store = opened()
+        store.setManual(song, 1_300, now, setAt = 5L)
+        listOf("a", "b", "c", "d").forEachIndexed { i, id -> store.setDelta(song, delta(i * 100, "addon:one:$id", at = i.toLong())) }
+        assertEquals(listOf("addon:one:b", "addon:one:c", "addon:one:d"), store.kept().map { it.first })
+        assertEquals(1_300, store.record(song)?.manual?.ms)
+        store.setDelta(song, delta(900, "addon:one:d", at = 9L))
+        store.setDelta(song, delta(100, "addon:one:d", at = 10L))
+        assertEquals("the value by hand outlives them", listOf("addon:one:b", "addon:one:c"), store.kept().map { it.first })
+        // Another method's answer proves nothing about this one's.
+        store.setDelta(song, delta(0, "addon:one:b", at = 11L).copy(algo = 2, ms = 100))
+        assertFalse(store.record(song)!!.deltas.single { it.toAudio == "addon:one:b" }.verified)
     }
 
     @Test

@@ -286,7 +286,7 @@ class ModuleSource(
                 return@withContext null
             }
             ProxyRouter.rememberStreamHost(config.id, url)
-            SourceStream(url = url, format = format)
+            SourceStream(url = url, format = format, sourceTrackId = trackId) // KO: sourceTrackId
         }
 
     /**

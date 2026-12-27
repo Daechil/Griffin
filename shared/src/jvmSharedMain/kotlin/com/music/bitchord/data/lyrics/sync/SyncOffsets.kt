@@ -76,6 +76,8 @@ data class AudioDelta(
     val algo: Int,
     val at: Long,
     val verified: Boolean,
+    /** How many measurements in a row disagreed with the one before. */
+    val misses: Int = 0,
 )
 
 /** All that is kept of a song: numbers and ids, never sound or words. */

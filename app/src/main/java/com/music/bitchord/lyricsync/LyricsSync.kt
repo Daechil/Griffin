@@ -2,16 +2,25 @@ package com.music.bitchord.lyricsync
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.net.Uri
+import androidx.media3.common.MediaItem
 import com.music.bitchord.data.lyrics.LyricLine
 import com.music.bitchord.data.lyrics.sync.AppliedLyricsSync
+import com.music.bitchord.data.lyrics.sync.AudioDelta
 import com.music.bitchord.data.lyrics.sync.SyncNow
+import com.music.bitchord.data.lyrics.sync.SyncOffsets
 import com.music.bitchord.data.lyrics.sync.lyricsIdOf
 import com.music.bitchord.data.settings.AppSettings
+import com.music.bitchord.data.sources.SourceStream
 import com.music.bitchord.lockscreen.NowPlayingLyrics
+import com.music.bitchord.playback.AudioCache
+import com.music.bitchord.playback.QualityUpgrade
+import com.music.bitchord.playback.StreamChoice
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -36,13 +45,25 @@ object LyricsSync {
     private const val KEY_AUTO = "auto_enabled"
     private const val KEY_SALT = "salt"
 
+    /** The longest an automatic value stays on a sound nobody has compared yet. */
+    internal const val MAX_HOLD_MS = 20_000L
+
     private data class Playing(
         val trackKey: String? = null,
-        val audioKey: String? = null,
+        val sounds: TrackSounds = TrackSounds(),
+        /** Set while the sound's difference is being measured and the last automatic value may stay. */
+        val hold: Hold? = null,
+        /** The sounds this play has measured already. */
+        val measured: Set<String> = emptySet(),
         /** The lyrics last put up, and their song: they can arrive on either side of the song itself. */
         val shownFor: String? = null,
         val lyricsId: String? = null,
-    )
+    ) {
+        val audioKey: String? get() = sounds.of(trackKey)
+    }
+
+    /** Not a data class: each is told from the next by being itself. */
+    private class Hold(val audioKey: String)
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val store = SyncStore()
@@ -83,13 +104,71 @@ object LyricsSync {
         prefs?.edit()?.putBoolean(KEY_AUTO, on)?.apply()
     }
 
-    /** The service moved to [trackKey]. Its sound is not known until [soundChanged] says. */
+    /** The service moved to [trackKey]. Its sound is what [soundChanged] said as it was opened, if it was. */
     fun trackChanged(trackKey: String?) = playing.update {
-        if (it.trackKey == trackKey) it else it.copy(trackKey = trackKey, audioKey = null)
+        if (it.trackKey == trackKey) it else it.copy(trackKey = trackKey, sounds = it.sounds.without(it.trackKey), hold = null, measured = emptySet())
     }
 
-    /** The song playing now comes from another sound. Nothing tells sounds apart yet, so nothing calls this. */
-    fun soundChanged(audioKey: String?) = playing.update { it.copy(audioKey = audioKey) }
+    /** [uri] of [trackKey] was opened and [stream] came, or YouTube's own without one. Said by the loader, for the next song too. */
+    fun soundChanged(trackKey: String, uri: Uri, stream: SourceStream?) =
+        soundChanged(trackKey, uri.toString(), TrackSounds.audioKeyOf(trackKey, stream))
+
+    /** [item] took the place of the one playing: a swap, a way back, or a recovery whose sound may not be settled yet. */
+    fun renditionChanged(item: MediaItem) {
+        val uri = item.localConfiguration?.uri ?: return
+        val trackKey = item.mediaId
+        val audioKey = TrackSounds.keyOfRendition(
+            trackKey, uri.toString(), QualityUpgrade.forcedStream(uri), StreamChoice.of(trackKey), StreamChoice.isSubstitute(trackKey),
+        ) { AudioCache.heldByYouTube(AudioCache.cacheKeyOf(uri)) }
+        soundChanged(trackKey, uri.toString(), audioKey, installed = true)
+    }
+
+    internal fun soundChanged(trackKey: String, uri: String, audioKey: String?, installed: Boolean = false) = playing.update {
+        val sounds = if (installed) it.sounds.installed(trackKey, uri, audioKey) else it.sounds.served(trackKey, uri, audioKey)
+        it.copy(sounds = sounds, hold = it.hold?.takeIf { hold -> sounds.of(it.trackKey) == hold.audioKey })
+    }
+
+    internal fun isPlaying(trackKey: String, audioKey: String): Boolean = playing.value.let { it.trackKey == trackKey && it.audioKey == audioKey }
+
+    /**
+     * [audioKey]'s difference to YouTube's sound is about to be measured; false when
+     * there is nothing to find out, or not in this play. Until it ends, and for
+     * [holdMs] at most, an automatic value stays as it was if the two are of the
+     * [sameLength]: the words would otherwise jump twice at every swap.
+     */
+    internal fun measurementBegins(trackKey: String, audioKey: String, sameLength: Boolean, holdMs: Long = MAX_HOLD_MS): Boolean {
+        val known = store.record(trackKey)?.deltas.orEmpty().find { SyncOffsets.sameAudioKey(it.toAudio, audioKey) }
+        if (!isPlaying(trackKey, audioKey) || audioKey in playing.value.measured || (known?.verified == true && known.algo == SourceDelta.ALGO)) return false
+        if (sameLength) {
+            val hold = Hold(audioKey)
+            playing.update { if (it.trackKey == trackKey && it.audioKey == audioKey) it.copy(hold = hold) else it }
+            scope.launch {
+                delay(holdMs)
+                playing.update { if (it.hold === hold) it.copy(hold = null) else it }
+            }
+        }
+        return true
+    }
+
+    /** The sounds turned out not to be equally long. */
+    internal fun holdNoLonger(trackKey: String, audioKey: String) =
+        playing.update { if (it.trackKey == trackKey && it.hold?.audioKey == audioKey) it.copy(hold = null) else it }
+
+    /** The measurement [found] a difference, or none. Measured again in the same play, the same bytes prove nothing. */
+    internal fun measurementEnds(trackKey: String, audioKey: String, found: AudioDelta?) {
+        val again = playing.value.let { it.trackKey == trackKey && audioKey in it.measured }
+        // Before the hold ends, so that there is no moment with neither.
+        if (found != null && !again) store.setDelta(trackKey, found)
+        playing.update {
+            when {
+                it.trackKey != trackKey -> it
+                else -> it.copy(
+                    measured = if (found != null) it.measured + audioKey else it.measured,
+                    hold = it.hold?.takeIf { hold -> hold.audioKey != audioKey },
+                )
+            }
+        }
+    }
 
     /** The lyrics [lyricsId] went up for [trackKey]. */
     fun lyricsShown(trackKey: String?, lyricsId: String?) = playing.update { it.copy(shownFor = trackKey, lyricsId = lyricsId) }
@@ -104,6 +183,7 @@ object LyricsSync {
                 audioKey = it.audioKey,
                 lyricsId = it.lyricsId.takeIf { _ -> it.shownFor == it.trackKey },
                 autoEnabled = _autoEnabled.value,
+                measuring = it.hold != null,
             ),
         )
     }
@@ -128,6 +208,7 @@ object LyricsSync {
                     else -> lyricsIdOf(lines)
                 },
                 autoEnabled = _autoEnabled.value,
+                measuring = now.hold != null && now.trackKey == trackKey,
             ),
         ).appliedMs
     }

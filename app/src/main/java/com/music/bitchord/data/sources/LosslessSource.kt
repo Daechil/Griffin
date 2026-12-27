@@ -90,7 +90,7 @@ class LosslessSource(
         // addon that names its transport does.
         stream.transport?.let { StreamContainer.declare(stream.url, it) }
         TrackLog.d(TAG, "  ✓ ${provider.label} ${stream.format.summary} ${stream.url.take(96)}")
-        return SourceStream(url = stream.url, format = stream.format)
+        return SourceStream(url = stream.url, format = stream.format, sourceTrackId = trackId) // KO: sourceTrackId
     }
 
     companion object {

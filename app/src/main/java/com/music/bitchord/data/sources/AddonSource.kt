@@ -522,6 +522,7 @@ class AddonSource(
             url = url,
             format = format,
             durationSec = rows[trackId]?.durationSec,
+            sourceTrackId = trackId, // KO
             // Served from the addon's own host, the stream is gated the same way
             // its API is — so with a User-Agent of its own it is asked for with
             // that one. Keyed addon CDNs also receive the addon's User-Agent,

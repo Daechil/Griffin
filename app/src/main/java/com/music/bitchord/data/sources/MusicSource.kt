@@ -52,6 +52,7 @@ data class SourceStream(
      * reproduces the stream already playing.
      */
     val sourceConfigId: String? = null,
+    val sourceTrackId: String? = null, // KO: the source's own number for the recording, by which lyricsync tells sounds apart
 )
 
 /**

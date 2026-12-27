@@ -2058,15 +2058,11 @@ class PlaybackService : MediaLibraryService() {
                 val trackParam = dataSpec.uri.getQueryParameter("t")
                 val fullMediaId = mediaIdIn(dataSpec.uri)
                 if (!directYouTube) {
-                    (stream.sourceConfigId ?: configId)?.let { id ->
-                        (fullMediaId ?: trackParam)?.let { lastServedSource[it] = id }
-                    }
                     if (stream.format.isLossless == true) {
                         NerdStats.clearUpgradeMiss(fullMediaId ?: trackParam)
                     }
-                } else {
-                    (fullMediaId ?: trackParam)?.let { lastServedSource.remove(it) }
                 }
+                (fullMediaId ?: trackParam)?.let { servedBy(it, dataSpec.uri, if (directYouTube) null else stream.copy(sourceConfigId = stream.sourceConfigId ?: configId)) }
                 NerdStats.onSourceStream(fullMediaId ?: trackParam, stream.format, sourceName)
                 if (fullMediaId != null) {
                     NerdStats.recordSource(fullMediaId, sourceName)
@@ -2103,7 +2099,7 @@ class PlaybackService : MediaLibraryService() {
             if (dataSpec.uri.getQueryParameter(DIRECT_YOUTUBE_PARAMETER) == "1") {
                 QualityUpgrade.forget(videoId)
                 StreamChoice.forget(videoId)
-                lastServedSource.remove(videoId)
+                servedBy(videoId, dataSpec.uri, null)
                 NerdStats.clearDeclared(videoId)
                 NerdStats.recordSource(videoId, "YouTube")
                 val streamUrl = runBlockingIo(
@@ -2153,7 +2149,7 @@ class PlaybackService : MediaLibraryService() {
                 val sourceName = upgraded.sourceConfigId?.let { SourceRegistry.config(it)?.displayName }
                     ?: "Upgrade"
                 if (!proving) {
-                    upgraded.sourceConfigId?.let { lastServedSource[videoId] = it }
+                    servedBy(videoId, dataSpec.uri, upgraded)
                     NerdStats.onSourceStream(videoId, upgraded.format, sourceName)
                     NerdStats.recordSource(videoId, sourceName)
                     if (upgraded.format.isLossless == true) NerdStats.clearUpgradeMiss(videoId)
@@ -2210,11 +2206,9 @@ class PlaybackService : MediaLibraryService() {
                 if (serving.format != StreamFormat()) {
                     NerdStats.onSourceStream(videoId, serving.format, sourceName)
                 }
+                servedBy(videoId, dataSpec.uri, serving.takeIf { StreamChoice.isSubstitute(videoId) })
                 if (StreamChoice.isSubstitute(videoId)) {
-                    serving.sourceConfigId?.let { lastServedSource[videoId] = it }
                     if (serving.format.isLossless == true) NerdStats.clearUpgradeMiss(videoId)
-                } else {
-                    lastServedSource.remove(videoId)
                 }
                 NerdStats.recordSource(videoId, sourceName)
                 // Read-ahead can pin a quick higher-quality answer before
@@ -2273,6 +2267,7 @@ class PlaybackService : MediaLibraryService() {
                 // above under a half-filled cache entry, and the entry would
                 // then be finished by a different file.
                 NerdStats.recordSource(videoId, "YouTube")
+                servedBy(videoId, dataSpec.uri, null)
                 StreamChoice.remember(videoId, SourceStream(streamUrl, headers = headers), substituted = false)
                 return@Resolver dataSpec.buildUpon()
                     .setUri(Uri.parse(streamUrl))
@@ -2300,6 +2295,7 @@ class PlaybackService : MediaLibraryService() {
                 }
                 val headers = StreamResolver.mediaHeadersFor(streamUrl)
                 NerdStats.recordSource(videoId, "YouTube")
+                servedBy(videoId, dataSpec.uri, null)
                 StreamChoice.remember(videoId, SourceStream(streamUrl, headers = headers), substituted = false)
                 if (QualityUpgrade.couldStillUpgrade(videoId, dataSpec.uri)) {
                     val pending = QualityUpgrade.settledForLess(
@@ -2324,11 +2320,11 @@ class PlaybackService : MediaLibraryService() {
                     target = SourceResolver.targetIn(dataSpec.uri),
                 )
             }
+            servedBy(videoId, dataSpec.uri, (won as? Resolved.Module)?.stream)
             when (won) {
                 is Resolved.Module -> {
                     val sourceName = won.stream.sourceConfigId?.let { SourceRegistry.config(it)?.displayName }
                         ?: "Module"
-                    won.stream.sourceConfigId?.let { lastServedSource[videoId] = it }
                     NerdStats.onSourceStream(videoId, won.stream.format, sourceName)
                     NerdStats.recordSource(videoId, sourceName)
                     if (won.stream.format.isLossless == true) NerdStats.clearUpgradeMiss(videoId)
@@ -2347,7 +2343,6 @@ class PlaybackService : MediaLibraryService() {
                 // no such deadline, so what was nearly in hand is asked for
                 // again while the fallback plays.
                 is Resolved.YouTube -> {
-                    lastServedSource.remove(videoId)
                     NerdStats.recordSource(videoId, "YouTube")
                     val headers = StreamResolver.mediaHeadersFor(won.url)
                     StreamChoice.remember(videoId, SourceStream(won.url, headers = headers), substituted = false)
@@ -5723,6 +5718,7 @@ class PlaybackService : MediaLibraryService() {
             override fun removeEldestEntry(eldest: Map.Entry<String, String>) = size > 64
         },
     )
+    private fun servedBy(mediaId: String, uri: Uri, stream: SourceStream?) { if (stream == null) lastServedSource.remove(mediaId) else stream.sourceConfigId?.let { lastServedSource[mediaId] = it }; com.music.bitchord.lyricsync.LyricsSync.soundChanged(mediaId, uri, stream) } // KO: no stream is YouTube's own
 
     private fun failedSourceConfigId(mediaId: String, uri: Uri): String? =
         QualityUpgrade.forcedStream(uri)?.sourceConfigId
@@ -6490,6 +6486,7 @@ class PlaybackService : MediaLibraryService() {
             replacingRendition = false
         }
         if (changed) {
+            com.music.bitchord.lyricsync.LyricsSync.renditionChanged(replacement) // KO
             playbackListener.onTimelineChanged(player.currentTimeline, Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED)
             if (prepare) player.prepareHere(speakers.active)
         }
@@ -7049,9 +7046,7 @@ class PlaybackService : MediaLibraryService() {
             // megabyte pulled for an analysis that will not run is a megabyte
             // taken off the connection the party is syncing over.
             if (!ListenTogether.state.value.inParty && !StreamContainer.isManifest(stream.url)) {
-                launch(Dispatchers.IO) {
-                    AudioCache.warmRange(Uri.parse(upgradedUri), 0, ANALYSIS_HEAD_BYTES)
-                }
+                com.music.bitchord.lyricsync.SourceDelta.afterSwap(this, mediaId, Uri.parse(upgradedUri), stream, now.duration, ANALYSIS_HEAD_BYTES) // KO: fetches it, and has the lyrics follow
             }
         }
     }
