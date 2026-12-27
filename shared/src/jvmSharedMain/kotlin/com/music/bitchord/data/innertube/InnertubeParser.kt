@@ -1535,6 +1535,13 @@ object InnertubeParser {
         RegexOption.IGNORE_CASE,
     )
 
+    /** KO: "417M views" as YouTube Music writes it in the app's languages; a play count, "재생 1.2억회", is a song's. */
+    private val VIEW_COUNT = Regex(
+        """\d.*(views|回視聴|次观看|visualiz|de vues|aufrufe|просмотр|व्यू|ditonton|wyświetle|צפיות|lượt xem|görüntüleme|visningar|بازدید)""" +
+            """|(조회수|觀看次數|收看次數|การดู)\D*\d""",
+        RegexOption.IGNORE_CASE,
+    )
+
     /** One row of a watch queue as a [Song], or null for a row with no id or title. */
     private fun panelSong(renderer: JsonObject): Song? {
         val videoId = renderer.s("videoId") ?: return null
@@ -1560,7 +1567,8 @@ object InnertubeParser {
             albumName = credits.albumName,
             // A catalogue track is credited "Artist • Album • Year"; the
             // matching music video is "Artist • 417M views • 2.4M likes".
-            isVideo = byline.any { it.contains("views", ignoreCase = true) },
+            // KO: the type says so in every language; the count is for a row without one.
+            isVideo = renderer.musicVideoType().asVideoOrNull() ?: byline.any(VIEW_COUNT::containsMatchIn),
             isPodcast = renderer.musicVideoType() == MUSIC_VIDEO_TYPE_PODCAST_EPISODE,
             isExplicit = renderer.hasExplicitBadge(),
         )
