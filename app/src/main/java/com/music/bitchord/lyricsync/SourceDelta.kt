@@ -19,6 +19,12 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -94,10 +100,15 @@ object SourceDelta {
                 fetchOf(
                     stream.url,
                     compared = youtube != null,
-                    file = { inPieces(bytes, { AudioCache.contentLengthOf(uri) }, { AudioCache.cachedPrefixBytes(uri) }) { at, length -> AudioCache.warmRange(uri, at, length) } },
+                    file = {
+                        inPieces(bytes, { AudioCache.contentLengthOf(uri) }, { AudioCache.cachedPrefixBytes(uri) }) { at, length ->
+                            // In a party nothing is measured, and what is only for that is not fetched.
+                            if (at < leastBytes || !ListenTogether.state.value.inParty) AudioCache.warmRange(uri, at, length)
+                        }
+                    },
                     segments = {
                         val wanted = { !ListenTogether.state.value.inParty && LyricsSync.isPlaying(trackKey, audioKey!!) }
-                        segments = DashHead.fetch(stream.url, stream.headers, bytes, wanted)
+                        segments = outsideParty(ListenTogether.state.map { it.inParty }) { DashHead.fetch(stream.url, stream.headers, bytes, wanted) }
                     },
                 )
             },
@@ -153,6 +164,10 @@ object SourceDelta {
             if (cached() < at || size() in 1..at) return
         }
     }
+
+    /** What [fetch] comes back with, or null as soon as a [party] begins, which breaks it off. */
+    internal suspend fun <T : Any> outsideParty(party: Flow<Boolean>, fetch: suspend () -> T?): T? =
+        merge<T?>(flow { emit(fetch()) }, party.filter { it }.map { null }).first()
 
     /**
      * How the beginning of [url] is had: a [file]'s whether or not it is [compared],

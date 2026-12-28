@@ -92,7 +92,7 @@ object LyricsFit {
     private fun sameNames(title: String, artist: String, cut: Cut): Boolean =
         artist.isNotBlank() && letters(title).let { it.isNotEmpty() && it == letters(cut.title.orEmpty()) } && SongMatch.sameArtists(artist, cut.artist.orEmpty())
 
-    internal fun letters(value: String): String =
+    private fun letters(value: String): String =
         Normalizer.normalize(value, Normalizer.Form.NFKD).replace(ACCENTS, "").lowercase(Locale.ROOT).filter { it.isLetterOrDigit() }
 
     private val ACCENTS = Regex("""\p{Mn}+""")

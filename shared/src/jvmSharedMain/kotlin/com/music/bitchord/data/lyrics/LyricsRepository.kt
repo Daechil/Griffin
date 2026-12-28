@@ -104,7 +104,8 @@ object LyricsRepository {
         onSourceStarted: ((LyricsSource) -> Unit)? = null,
         /**
          * Reports a completed provider attempt. A null result is a genuine miss;
-         * a cancelled race loser is deliberately not reported as one.
+         * a cancelled race loser is deliberately not reported as one. KO: told again,
+         * marked, when the others' times speak against it; see [LyricsCrossCheck].
          */
         onSourceResult: ((LyricsSource, Result?) -> Unit)? = null,
         /** Lets callers turn a cancelled race loser back into "not fetched". */
@@ -249,10 +250,13 @@ object LyricsRepository {
         if (byName.isEmpty()) return null
         return try {
             val name = OriginalNames.fromYouTubeMusicInEnglish(videoId, title, artist) ?: return null
-            lyricsOnce(
+            val better = lyricsOnce(
                 videoId, name.title, name.artist, durationMs, album, byName, order, true, isrc,
                 onSourceStarted, onSourceResult, onSourceCancelled,
-            )?.takeIf { better -> better.lines.any { it.isWordSynced } && !LyricsCrossCheck.isOff(better, listOf(found), durationMs) } // KO: nor one just passed over
+            )?.takeIf { better -> better.lines.any { it.isWordSynced } } ?: return null
+            if (!LyricsCrossCheck.isOff(better, listOf(found), durationMs)) return better
+            onSourceResult?.invoke(better.source, better.copy(timingSuspect = true)) // KO: nor one just passed over
+            null
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             throw cancelled
         } catch (_: Exception) {
@@ -360,7 +364,8 @@ object LyricsRepository {
         }
 
         try {
-            pick(LyricsCrossCheck.among(racing, durationMs), prioritizeSyllableSync) // KO: passes over another recording's
+            // KO: passes over another recording's, and has the provider list say so
+            pick(LyricsCrossCheck.among(racing, durationMs) { onSourceResult?.invoke(it.source, it) }, prioritizeSyllableSync)
         } finally {
             // Whoever lost the race is no longer worth waiting on, and
             // coroutineScope will not return while they are still running.

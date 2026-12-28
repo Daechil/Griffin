@@ -6,17 +6,28 @@ import com.music.bitchord.data.sources.lossless.LosslessStore
 import com.music.bitchord.playback.StreamContainer
 import com.music.bitchord.playback.smart.AudioDecoder
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import okhttp3.Dns
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.ResponseBody
+import okhttp3.ResponseBody.Companion.toResponseBody
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.RecordedRequest
 import okhttp3.mockwebserver.SocketPolicy
 import okio.Buffer
+import okio.ForwardingSource
+import okio.buffer
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -26,11 +37,13 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import java.net.InetAddress
 import java.nio.file.Files
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 class DashHeadTest {
 
@@ -67,8 +80,17 @@ class DashHeadTest {
         return server.url("/m/song.mpd").toString()
     }
 
-    private fun fetched(url: String, most: Long = 1_000_000, headers: Map<String, String> = emptyMap(), wanted: () -> Boolean = { true }): DashHead.Sound? =
-        runBlocking { withTimeout(10_000) { DashHead.fetch(url, headers, most, wanted, client) } }
+    /** The server is on this machine and speaks no TLS, neither of which the app has any business with. */
+    private val here = DashHead.Reach(schemes = setOf("http", "https"), nearby = true)
+
+    private fun fetched(
+        url: String,
+        most: Long = 1_000_000,
+        headers: Map<String, String> = emptyMap(),
+        client: OkHttpClient = this.client,
+        reach: DashHead.Reach = here,
+        wanted: () -> Boolean = { true },
+    ): DashHead.Sound? = runBlocking { withTimeout(10_000) { DashHead.fetch(url, headers, most, wanted, client, reach) } }
 
     private fun MediaDataSource.all(piece: Int = 700): ByteArray {
         val out = Buffer()
@@ -144,6 +166,58 @@ class DashHeadTest {
         assertEquals(init.size + 8L * one, fetched(manifest)!!.source.size)
         files["/a/3.mp4"] = sound(3, 500_000)
         assertEquals(init.size + 2L * one, fetched(manifest, most = 10_000)!!.source.size)
+    }
+
+    /** [client], adding what it reads of the answers to [read]. */
+    private fun counting(read: AtomicLong): OkHttpClient = client.newBuilder().addInterceptor { chain ->
+        val answer = chain.proceed(chain.request())
+        val body = answer.body
+        answer.newBuilder().body(object : ResponseBody() {
+            override fun contentType() = body.contentType()
+            override fun contentLength() = body.contentLength()
+            private val counted = object : ForwardingSource(body.source()) {
+                override fun read(sink: Buffer, byteCount: Long): Long = super.read(sink, byteCount).also { if (it > 0) read.addAndGet(it) }
+            }.buffer()
+            override fun source() = counted
+        }).build()
+    }.build()
+
+    /** Added to what came before it, such a size is less than nothing, and leaves room for anything. */
+    @Test
+    fun `a segment said to be longer than can be counted lets no others past the bytes allowed`() {
+        val manifest = served(song(20))
+        for (n in 3..20) files["/a/$n.mp4"] = sound(n, 500_000)
+        for (stated in listOf(Long.MAX_VALUE, Long.MAX_VALUE - 1_000, Long.MAX_VALUE / 2)) {
+            instead = { if (it.requestUrl!!.encodedPath == "/a/2.mp4") MockResponse().setBody("x").setHeader("Content-Length", stated) else null }
+            val read = AtomicLong()
+            val head = fetched(manifest, most = 10_000, client = counting(read))!!
+            assertEquals(init.size.toLong() + sound(1).size, head.source.size)
+            assertTrue("$stated: $read", read.get() < 30_000)
+        }
+    }
+
+    @Test
+    fun `whatever a segment is said to be long, no more is taken than allowed, and nothing of a length below nothing`() {
+        val manifest = served(song(20, size = 9_000))
+        fun answering(answer: (ByteArray) -> MockResponse) {
+            instead = { request -> request.requestUrl!!.encodedPath.takeIf { it.startsWith("/a/") && it != "/a/0.mp4" }?.let { answer(files[it]!!) } }
+        }
+        answering { MockResponse().setChunkedBody(Buffer().write(it), 1_000).setHeader("Content-Length", 10) }
+        assertEquals("one of them", init.size.toLong() + sound(1, 9_000).size, fetched(manifest, most = 10_000)!!.source.size)
+        for (length in listOf(-1L, -5L, Long.MIN_VALUE)) {
+            answering { MockResponse().setBody(Buffer().write(it)).setHeader("Content-Length", length).setSocketPolicy(SocketPolicy.DISCONNECT_AT_END) }
+            val read = AtomicLong()
+            val head = fetched(manifest, most = 10_000, client = counting(read))
+            if (length != -1L) assertNull("$length", head) else assertTrue("the same as saying nothing", head!!.source.size <= 10_000)
+            assertTrue("$length: $read", read.get() < 60_000)
+        }
+    }
+
+    @Test
+    fun `what fits to the byte is let through`() {
+        val all = init.size + 8L * sound(1).size
+        assertEquals(all, fetched(served(song(20)), most = all)!!.source.size)
+        assertEquals(all - sound(1).size, fetched(served(song(20)), most = all - 1)!!.source.size)
     }
 
     @Test
@@ -286,6 +360,171 @@ class DashHeadTest {
         assertEquals(emptyList<String>(), segmentsAsked())
     }
 
+    /** Each would go round past the largest number and come out as some other time. */
+    @Test
+    fun `times too large to be counted are unknown, and nothing of the sound is fetched`() {
+        song(3)
+        fun listed(attributes: String) = mpd("""<Representation id="a" codecs="flac"><SegmentList $attributes><Initialization sourceURL="0.mp4"/><SegmentURL media="1.mp4"/><SegmentURL media="2.mp4"/><SegmentURL media="3.mp4"/></SegmentList></Representation>""")
+        fun timed(timeline: String) = mpd("""<Representation id="a" codecs="flac"><SegmentTemplate initialization="0.mp4" media="$number.mp4"><SegmentTimeline>$timeline</SegmentTimeline></SegmentTemplate></Representation>""")
+        assertNotNull(fetched(served(listed("duration=\"4\""))))
+        assertNotNull(fetched(served(timed("<S t=\"5\" d=\"4\" r=\"2\"/>"))))
+        asked.clear()
+        val max = Long.MAX_VALUE
+        val refused = listOf(
+            // 30 times this is 14 once it has gone round.
+            listed("timescale=\"614891469123651721\" duration=\"10\""),
+            listed("timescale=\"$max\" duration=\"10\""),
+            listed("timescale=\"-1\" duration=\"4\""),
+            listed("duration=\"$max\""),
+            timed("<S t=\"${max - 5}\" d=\"10\"/>"),
+            timed("<S t=\"0\" d=\"${max / 2}\" r=\"2\"/>"),
+            timed("<S t=\"-9\" d=\"4\"/>"),
+        )
+        refused.forEachIndexed { at, manifest -> assertNull("$at", fetched(served(manifest))) }
+        assertEquals(emptyList<String>(), segmentsAsked())
+    }
+
+    /** Behind the look at the text, which is all there is on a parser that has no such switches. */
+    @Test
+    fun `the parser itself takes no document type`() {
+        fun parsed(text: String) = runCatching { DashHead.parser().parse(org.xml.sax.InputSource(java.io.StringReader(text))) }
+        assertTrue(parsed("<MPD/>").isSuccess)
+        assertTrue(parsed("<!DOCTYPE MPD [<!ENTITY a \"b\">]><MPD>&a;</MPD>").isFailure)
+        assertTrue(parsed("<!DOCTYPE MPD SYSTEM \"file:///nowhere\"><MPD/>").isFailure)
+    }
+
+    // ---- Who is asked, and told what -------------------------------------------------
+
+    /** The web as [answer] has it, without a network. What was asked, and whether with the source's own header, is in [told]. */
+    private fun web(told: MutableList<Pair<String, Boolean>>, answer: (String) -> Any?): OkHttpClient = OkHttpClient.Builder().addInterceptor { chain ->
+        val request: Request = chain.request()
+        told += request.url.toString() to (request.header("X-Own") != null)
+        val found = answer(request.url.toString())
+        Response.Builder().request(request).protocol(Protocol.HTTP_1_1).message("made up")
+            .code(when (found) { null -> 404; is String -> 302; else -> 200 })
+            .apply { if (found is String) header("Location", found) }
+            .body((found as? ByteArray ?: ByteArray(0)).toResponseBody()).build()
+    }.build()
+
+    private val own = mapOf("X-Own" to "1")
+
+    private fun named(initialization: String, media: String) =
+        """<MPD type="static" mediaPresentationDuration="PT8S"><Period><AdaptationSet mimeType="audio/mp4"><Representation id="a" codecs="flac">""" +
+            """<SegmentTemplate duration="4" initialization="$initialization" media="$media"/></Representation></AdaptationSet></Period></MPD>"""
+
+    @Test
+    fun `the app asks only over https, and nobody on this phone or its own network`() {
+        val app = DashHead.Reach()
+        for (url in listOf("https://cdn.example/a", "https://cdn.example:8443/a", "https://8.8.8.8/a", "https://100.128.0.1/", "https://172.32.0.1/", "https://[2606:4700::1111]/")) {
+            assertTrue(url, app.allows(url.toHttpUrl()))
+        }
+        val refused = listOf(
+            "http://cdn.example/a", "https://localhost/a", "https://localhost./", "https://a.localhost/", "https://printer.local/", "https://127.0.0.1/", "https://127.8.9.1:9/",
+            "https://0.0.0.0/", "https://10.1.2.3/", "https://172.16.0.1/", "https://192.168.0.1/", "https://169.254.169.254/", "https://100.64.0.1/", "https://100.127.255.1/",
+            "https://224.0.0.1/", "https://[::1]/", "https://[::]/", "https://[fe80::1]/", "https://[fd00::1]/", "https://[::ffff:127.0.0.1]/", "https://[64:ff9b::7f00:1]/",
+        )
+        for (url in refused) assertFalse(url, app.allows(url.toHttpUrl()))
+    }
+
+    @Test
+    fun `a manifest over http, or one naming such an address, is unknown, and none of its sound is fetched`() {
+        val told = CopyOnWriteArrayList<Pair<String, Boolean>>()
+        fun fetching(manifest: String, address: String = "https://music.example/a.mpd") =
+            fetched(address, client = web(told) { url -> if (url == address) manifest.toByteArray() else if ("0.mp4" in url) init else sound(1) }, reach = DashHead.Reach())
+        assertNotNull(fetching(named("0.mp4", "$number.mp4")))
+        told.clear()
+        assertNull(fetching(named("0.mp4", "$number.mp4"), "http://music.example/a.mpd"))
+        assertEquals("not even the manifest", 0, told.size)
+        for (address in listOf("http://cdn.example/", "https://127.0.0.1:8080/", "https://192.168.0.1/", "https://localhost/", "//10.0.0.1/")) {
+            assertNull(address, fetching(named("0.mp4", "$address$number.mp4")))
+            assertNull(address, fetching(named("${address}0.mp4", "$number.mp4")))
+        }
+        assertEquals(setOf("https://music.example/a.mpd"), told.map { it.first }.toSet())
+    }
+
+    @Test
+    fun `the source's own headers go to where its manifest is, and to nobody else`() {
+        val told = CopyOnWriteArrayList<Pair<String, Boolean>>()
+        val manifest = named("/0.mp4", "https://cdn.example/$number.mp4")
+        assertNotNull(fetched("https://music.example/a.mpd", headers = own, reach = DashHead.Reach(), client = web(told) { url ->
+            when (url) {
+                "https://music.example/a.mpd" -> manifest.toByteArray()
+                "https://music.example/0.mp4" -> init
+                else -> sound(1)
+            }
+        }))
+        val expected = mapOf("https://music.example/a.mpd" to true, "https://music.example/0.mp4" to true, "https://cdn.example/1.mp4" to false, "https://cdn.example/2.mp4" to false)
+        assertEquals(expected, told.toMap())
+        // Another port, or another scheme, is another place.
+        told.clear()
+        val port = named("https://music.example:8443/0.mp4", "$number.mp4")
+        assertNotNull(fetched("https://music.example/a.mpd", headers = own, reach = DashHead.Reach(), client = web(told) { if (it.endsWith("mpd")) port.toByteArray() else if ("/0" in it) init else sound(1) }))
+        assertEquals(false, told.toMap()["https://music.example:8443/0.mp4"])
+        assertEquals(true, told.toMap()["https://music.example/1.mp4"])
+    }
+
+    @Test
+    fun `sent on elsewhere, a request leaves the headers behind, and is held to the same addresses`() {
+        val told = CopyOnWriteArrayList<Pair<String, Boolean>>()
+        fun fetching(moved: String) = fetched("https://music.example/a.mpd", headers = own, reach = DashHead.Reach(), client = web(told) { url ->
+            when (url) {
+                "https://music.example/a.mpd" -> named("0.mp4", "$number.mp4").toByteArray()
+                "https://music.example/0.mp4" -> init
+                "https://music.example/1.mp4" -> moved
+                "https://music.example/round" -> "/round"
+                else -> sound(1)
+            }
+        })
+        assertNotNull(fetching("https://cdn.example/one"))
+        assertEquals(true, told.toMap()["https://music.example/1.mp4"])
+        assertEquals(false, told.toMap()["https://cdn.example/one"])
+        assertNotNull("within the place itself", fetching("/one"))
+        assertEquals(true, told.toMap()["https://music.example/one"])
+        for (to in listOf("http://music.example/one", "https://127.0.0.1/one", "https://192.168.0.1/one", "file:///one")) {
+            told.clear()
+            assertNull(to, fetching(to))
+            assertFalse(to, to in told.toMap())
+        }
+        assertNull("without end", fetching("/round"))
+    }
+
+    /** [use]s the address of [manifest] as the app would have saved it. */
+    private fun <T> saved(manifest: String, use: (String) -> T): T {
+        val cache = Files.createTempDirectory("dash-head").toFile()
+        try {
+            LosslessManifests.install(cache)
+            val file = java.io.File(cache, "lossless-manifests").apply { mkdirs() }.resolve("tidal-1.mpd").apply { writeText(manifest) }
+            return use(file.toURI().toString())
+        } finally {
+            LosslessStore.manifestFile = { _, _ -> null }
+            cache.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `a manifest the app saved has no place of its own, so the headers go nowhere`() {
+        val told = CopyOnWriteArrayList<Pair<String, Boolean>>()
+        val web = web(told) { if ("/0" in it) init else sound(1) }
+        assertNotNull(saved(named("https://cdn.example/0.mp4", "https://cdn.example/$number.mp4")) { fetched(it, headers = own, reach = DashHead.Reach(), client = web) })
+        assertEquals(listOf(false, false, false), told.map { it.second })
+        told.clear()
+        assertNull(saved(named("https://127.0.0.1/0.mp4", "https://cdn.example/$number.mp4")) { fetched(it, reach = DashHead.Reach(), client = web) })
+        assertEquals(0, told.size)
+    }
+
+    @Test
+    fun `a name that turns out to be this phone's or its network's is not asked either`() {
+        song(3)
+        val named = client.newBuilder().dns(object : Dns {
+            override fun lookup(hostname: String) = listOf(InetAddress.getByName("127.0.0.1"))
+        }).build()
+        val at = "http://cdn.example:${server.port}/a/"
+        fun fetching(nearby: Boolean) = saved(named("${at}0.mp4", "$at$number.mp4")) { fetched(it, client = named, reach = DashHead.Reach(setOf("http"), nearby)) }
+        assertNull(fetching(nearby = false))
+        assertEquals(emptyList<String>(), asked.toList())
+        assertNotNull("but for that it would be", fetching(nearby = true))
+    }
+
     // ---- When it ends --------------------------------------------------------------
 
     @Test
@@ -300,11 +539,36 @@ class DashHeadTest {
                 null
             }
         }
-        val work = launch(Dispatchers.IO) { DashHead.fetch(manifest, emptyMap(), 1_000_000, { true }, client) }
+        val work = launch(Dispatchers.IO) { DashHead.fetch(manifest, emptyMap(), 1_000_000, { true }, client, here) }
         assertTrue(hanging.await(5, TimeUnit.SECONDS))
         withTimeout(1_000) { work.cancelAndJoin() }
         assertEquals("nothing fetched for nobody", 5, asked.size)
         withTimeout(1_000) { while (client.dispatcher.runningCallsCount() > 0) kotlinx.coroutines.delay(10) }
+    }
+
+    @Test
+    fun `a party that begins breaks the requests under way off at once, and they come to nothing`() = runBlocking {
+        val manifest = served(song(20))
+        val hanging = CountDownLatch(3)
+        instead = { request ->
+            if (request.requestUrl!!.encodedPath.let { it.startsWith("/a/") && it != "/a/0.mp4" }) {
+                hanging.countDown()
+                MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE)
+            } else {
+                null
+            }
+        }
+        val party = MutableStateFlow(false)
+        val work = async(Dispatchers.IO) { SourceDelta.outsideParty(party) { DashHead.fetch(manifest, emptyMap(), 1_000_000, { true }, client, here) } }
+        assertTrue(hanging.await(5, TimeUnit.SECONDS))
+        assertTrue(work.isActive)
+        party.value = true
+        assertNull(withTimeout(1_000) { work.await() })
+        withTimeout(1_000) { while (client.dispatcher.runningCallsCount() > 0) kotlinx.coroutines.delay(10) }
+        assertEquals("nothing more is asked for", 5, asked.size)
+        assertFalse("its asker goes on", work.isCancelled)
+        instead = { null }
+        assertNotNull(SourceDelta.outsideParty(MutableStateFlow(false)) { DashHead.fetch(manifest, emptyMap(), 1_000_000, { true }, client, here) })
     }
 
     @Test

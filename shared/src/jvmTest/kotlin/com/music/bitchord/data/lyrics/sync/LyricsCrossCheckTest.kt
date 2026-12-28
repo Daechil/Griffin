@@ -106,6 +106,17 @@ class LyricsCrossCheckTest {
         assertFalse("nor do two outvote one", off(early, says(UNISON, words(late = 400)), says(LRCLIB, words()), says(LRC_RED, words(late = -17_500), 229.1)))
     }
 
+    /** Not yet another recording's, 7.5 s is far from the same one's either. */
+    @Test
+    fun `who states no length speaks for it only within 3 s`() {
+        val right = says(KUGOU, words(), 229.0)
+        for (apart in listOf(-7_999L, -7_500L, -3_001L, 3_001L, 7_500L, 7_999L)) {
+            assertTrue("$apart", off(early, right, says(UNISON, words(late = -17_800 + apart))))
+            assertTrue("$apart, against two who agree", off(early, says(BETTER_LYRICS, words(late = 400)), says(LRCLIB, words()), says(UNISON, words(late = -17_800 + apart))))
+        }
+        for (apart in listOf(-3_000L, 1_000L, 3_000L)) assertFalse("$apart", off(early, right, says(UNISON, words(late = -17_800 + apart))))
+    }
+
     @Test
     fun `a length that is only nearly the song's, doubted, or held to none, proves nothing`() {
         assertFalse(off(early, says(KUGOU, words(), 232.5)))
@@ -130,6 +141,32 @@ class LyricsCrossCheckTest {
         assertFalse(off(says(LYRICS_PLUS, withChorus(0, listOf(62, 102, 142))), says(KUGOU, withChorus(0, listOf(102, 142)), 229.0)))
         val onlyChorus = List(8) { LyricLine(20_000L + it * 20_000, "the chorus of it") }
         assertFalse(off(says(LYRICS_PLUS, onlyChorus), says(KUGOU, onlyChorus.drop(1), 229.0)))
+    }
+
+    // ---- Which line is which --------------------------------------------------------------
+
+    private fun lines(texts: List<String>, late: Long = 0) = texts.mapIndexed { at, text -> LyricLine(20_000L + at * 5_000L + late, text) }
+
+    /** One more line that begins alike must not take the others out of the comparison. */
+    @Test
+    fun `lines in Hangul are told apart past their first syllables`() {
+        val texts = "가나다라마바사아자차".map { "우리함께걸어 $it 번째" }
+        assertTrue(off(says(LYRICS_PLUS, lines(texts, late = -17_800)), says(KUGOU, lines(texts + "우리함께걸어 하 번째"), 229.0)))
+    }
+
+    @Test
+    fun `kana with and without their marks are different lines`() {
+        val clear = "かきくけこさ".map { "はる${it}の" }
+        val voiced = "がぎぐげござ".map { "はる${it}の" }
+        val right = says(KUGOU, lines(voiced).map { it.copy(timeMs = it.timeMs + 30_000) }, 229.0)
+        assertTrue(off(says(LYRICS_PLUS, lines(clear + voiced, late = -17_800)), right))
+    }
+
+    @Test
+    fun `one line however it is written`() {
+        val texts = "가나다라마바".map { "Ａb 1, 우리 $it" } + "がぎぐ".map { "はる$it!" }
+        val otherwise = texts.map { java.text.Normalizer.normalize(it, java.text.Normalizer.Form.NFKD).uppercase().replace(" ", "") }
+        assertTrue(off(says(LYRICS_PLUS, lines(texts, late = -17_800)), says(KUGOU, lines(otherwise), 229.0)))
     }
 
     // ---- What is picked -----------------------------------------------------------------

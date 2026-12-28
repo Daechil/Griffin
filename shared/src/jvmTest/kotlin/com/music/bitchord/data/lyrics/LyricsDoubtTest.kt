@@ -78,6 +78,31 @@ class LyricsDoubtTest {
         assertEquals(found, told[LyricsSource.BINI_LYRICS])
     }
 
+    /** Unison states no length, and has every line 17 s ahead of a document as long as the song. */
+    @Test
+    fun `what the others' times speak against is marked in the provider list too`() = runBlocking {
+        val seconds = (0 until 12).map { 30 + it * 10 }
+        serve { url ->
+            when (url.host) {
+                "lyrics-api.binimum.org" -> bini(hit("USAAA0000020", 200))
+                "docs.test" -> ttml(*seconds.toIntArray())
+                "unison.boidu.dev" -> lrc(seconds.joinToString("\\n") { "[%02d:%02d.00] line %d".format((it - 17) / 60, (it - 17) % 60, it) })
+                else -> null
+            }
+        }
+        val told = java.util.concurrent.CopyOnWriteArrayList<LyricsRepository.Result>()
+        val found = LyricsRepository.lyrics(
+            newId(), "Song", "Singer", 200_000L,
+            sources = setOf(LyricsSource.UNISON, LyricsSource.BINI_LYRICS), order = listOf(LyricsSource.UNISON, LyricsSource.BINI_LYRICS),
+            onSourceResult = { _, result -> result?.let(told::add) },
+        )
+        assertEquals(LyricsSource.BINI_LYRICS to false, found?.source to found?.timingSuspect)
+        val unison = told.last { it.source == LyricsSource.UNISON }
+        assertTrue(unison.timingSuspect)
+        assertEquals(13_000L, unison.lines.first { it.text.isNotBlank() }.timeMs, "its times are kept")
+        assertEquals(listOf(false), told.filter { it.source == LyricsSource.BINI_LYRICS }.map { it.timingSuspect })
+    }
+
     @Test
     fun `two lines that end as the song starts are passed over, and marked when they are all there is`() = runBlocking {
         fun serving(unison: String?) = serve { url ->

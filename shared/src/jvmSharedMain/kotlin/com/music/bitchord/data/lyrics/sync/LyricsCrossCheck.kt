@@ -7,6 +7,8 @@ import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withTimeoutOrNull
+import java.text.Normalizer
+import java.util.Locale
 import kotlin.math.abs
 
 /**
@@ -33,8 +35,9 @@ object LyricsCrossCheck {
     private const val SAME_MS = 20L
     private const val SAME_SHARE = 0.9
 
-    /** How a line begins, so that one broken off elsewhere is still found. A Hangul syllable is two or three of these. */
+    /** How a line begins, in whole letters, so that one broken off elsewhere is still found. A Hangul syllable, or a kana with its mark, is one. */
     private const val KEY_LETTERS = 12
+    private val NO_LETTERS = Regex("""[^\p{L}\p{N}]+""")
 
     /** A length further off than this can be another cut's, whatever its names; see [LyricsFit.lengthFit]. */
     private const val RIGHT_LENGTH_MS = 3_000L
@@ -46,8 +49,14 @@ object LyricsCrossCheck {
      * [racing] for [com.music.bitchord.data.lyrics.LyricsRepository.pick]: an answer the
      * others' times speak against comes out doubted, and so is passed over. Waits for the
      * others only where there is something to compare, and until one that is right agrees.
+     * [onDoubted] hears of each answer doubted here, which its source had reported as a right one.
      */
-    fun among(racing: List<Pair<LyricsSource, Deferred<Result?>>>, durationMs: Long, waitMs: Long = WAIT_MS): List<Pair<LyricsSource, suspend () -> Result?>> {
+    fun among(
+        racing: List<Pair<LyricsSource, Deferred<Result?>>>,
+        durationMs: Long,
+        waitMs: Long = WAIT_MS,
+        onDoubted: (Result) -> Unit = {},
+    ): List<Pair<LyricsSource, suspend () -> Result?>> {
         val until = lazy { System.nanoTime() + waitMs * 1_000_000 }
         return racing.map { (source, job) ->
             source to suspend {
@@ -58,7 +67,7 @@ object LyricsCrossCheck {
                     found
                 } else {
                     withTimeoutOrNull((until.value - System.nanoTime()) / 1_000_000) { awaitWord(found, others, durationMs) }
-                    if (isOff(found, others.mapNotNull(::answered), durationMs)) found.copy(timingSuspect = true) else found
+                    if (isOff(found, others.mapNotNull(::answered), durationMs)) found.copy(timingSuspect = true).also(onDoubted) else found
                 }
             }
         }
@@ -81,17 +90,17 @@ object LyricsCrossCheck {
     /**
      * Whether [candidate], stating no length, is timed to another recording than
      * [others] are: than one whose times are right, or than two who agree with each
-     * other and are not one document. Whoever has [candidate]'s times, and did not
-     * merely copy them, speaks for it.
+     * other and are not one document. One whose times are right speaks for it unless
+     * they are that far apart; any other only if it agrees, and did not merely copy it.
      */
     fun isOff(candidate: Result, others: List<Result>, durationMs: Long): Boolean {
         if (!statesNothing(candidate)) return false
         val compared = others.filter { it.source != candidate.source && !it.timingSuspect }
             .mapNotNull { other -> shiftOf(candidate, other)?.let { other to it } }
-        if (compared.any { (other, shift) -> !shift.isShifted && (isRight(other, durationMs) || !shift.isCopy) }) return false
+        if (compared.any { (other, shift) -> if (isRight(other, durationMs)) !shift.isShifted else shift.agrees && !shift.isCopy }) return false
         val apart = compared.filter { it.second.isShifted }.map { it.first }
         return apart.any { isRight(it, durationMs) } ||
-            apart.indices.any { a -> (a + 1 until apart.size).any { b -> shiftOf(apart[a], apart[b])?.let { abs(it.ms) <= AGREE_MS && !it.isCopy } == true } }
+            apart.indices.any { a -> (a + 1 until apart.size).any { b -> shiftOf(apart[a], apart[b])?.let { it.agrees && !it.isCopy } == true } }
     }
 
     /** Times that nothing about [result] itself vouches for. */
@@ -105,6 +114,7 @@ object LyricsCrossCheck {
     /** How much later the second has the lines both have, by the middle one. */
     private class Shift(val ms: Long, val isCopy: Boolean) {
         val isShifted: Boolean get() = abs(ms) >= SHIFTED_MS
+        val agrees: Boolean get() = abs(ms) <= AGREE_MS
     }
 
     /** Null where too few lines are common to both, or they are not moved alike. */
@@ -121,5 +131,9 @@ object LyricsCrossCheck {
     }
 
     private fun startsOf(lines: List<LyricLine>): Map<String, List<Long>> =
-        lines.groupBy({ LyricsFit.letters(it.text).take(KEY_LETTERS) }, { it.timeMs }).filterKeys { it.isNotEmpty() }
+        lines.groupBy({ keyOf(it.text) }, { it.timeMs }).filterKeys { it.isNotEmpty() }
+
+    /** The letters and digits [text] begins with. The desktop reads a line the same way, but for its length. */
+    private fun keyOf(text: String): String =
+        Normalizer.normalize(text, Normalizer.Form.NFKC).lowercase(Locale.ROOT).replace(NO_LETTERS, "").take(KEY_LETTERS)
 }
