@@ -7045,7 +7045,7 @@ class PlaybackService : MediaLibraryService() {
             // fetch Automix makes that neither of those two gates, and a
             // megabyte pulled for an analysis that will not run is a megabyte
             // taken off the connection the party is syncing over.
-            if (!ListenTogether.state.value.inParty && !StreamContainer.isManifest(stream.url)) {
+            if (!ListenTogether.state.value.inParty) {
                 com.music.bitchord.lyricsync.SourceDelta.afterSwap(this, mediaId, Uri.parse(upgradedUri), stream, now.duration, ANALYSIS_HEAD_BYTES) // KO: fetches it, and has the lyrics follow
             }
         }

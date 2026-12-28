@@ -78,9 +78,11 @@ object SourceDelta {
         val audioKey = TrackSounds.audioKeyOf(trackKey, stream)
         // Said before the cache is asked, so that an automatic value holds from the swap on.
         val measured = audioKey?.takeIf {
-            mayMeasure(trackKey, stream, StreamContainer.isManifest(stream.url), ListenTogether.state.value.inParty) &&
+            mayMeasure(trackKey, stream, ListenTogether.state.value.inParty) &&
                 LyricsSync.measurementBegins(trackKey, it, sameLength(playedMs, (stream.durationSec ?: 0) * 1_000L))
         }
+        // A sound in pieces has no file in the cache to be read back from: it goes from hand to hand.
+        var segments: DashHead.Sound? = null
         alongside(
             trackKey,
             measured,
@@ -89,9 +91,20 @@ object SourceDelta {
             fetch = { youtube ->
                 // Not knowing the connection is no leave to spend on it.
                 val bytes = if (youtube != null) max(leastBytes, headBytes(stream.format, AppSettings.meteredConnection.value != false)) else leastBytes
-                inPieces(bytes, { AudioCache.contentLengthOf(uri) }, { AudioCache.cachedPrefixBytes(uri) }) { at, length -> AudioCache.warmRange(uri, at, length) }
+                fetchOf(
+                    stream.url,
+                    compared = youtube != null,
+                    file = { inPieces(bytes, { AudioCache.contentLengthOf(uri) }, { AudioCache.cachedPrefixBytes(uri) }) { at, length -> AudioCache.warmRange(uri, at, length) } },
+                    segments = {
+                        val wanted = { !ListenTogether.state.value.inParty && LyricsSync.isPlaying(trackKey, audioKey!!) }
+                        segments = DashHead.fetch(stream.url, stream.headers, bytes, wanted)
+                    },
+                )
             },
-            measure = { youtube, left -> measure(trackKey, audioKey!!, uri, youtube, playedMs, left) },
+            measure = { youtube, left ->
+                val sound = segments.also { segments = null }
+                if (DashHead.reads(stream.url) && sound == null) null else measure(trackKey, audioKey!!, uri, sound, youtube, playedMs, left)
+            },
         )
     }
 
@@ -141,18 +154,32 @@ object SourceDelta {
         }
     }
 
-    private fun measure(trackKey: String, audioKey: String, uri: Uri, original: AudioCache.Rendition, playedMs: Long, left: () -> Boolean): AudioDelta? {
+    /**
+     * How the beginning of [url] is had: a [file]'s whether or not it is [compared],
+     * as Automix reads it too, and [segments] only to be compared. A playlist's is not.
+     */
+    internal suspend fun fetchOf(url: String, compared: Boolean, file: suspend () -> Unit, segments: suspend () -> Unit) = when {
+        !StreamContainer.isManifest(url) -> file()
+        compared && DashHead.reads(url) -> segments()
+        else -> Unit
+    }
+
+    /** Compares [original] with the sound in [segments], or without any with the file at [uri]. */
+    private fun measure(trackKey: String, audioKey: String, uri: Uri, segments: DashHead.Sound?, original: AudioCache.Rendition, playedMs: Long, left: () -> Boolean): AudioDelta? {
         val abort = { left() || ListenTogether.state.value.inParty || !LyricsSync.isPlaying(trackKey, audioKey) }
-        val key = AudioCache.cacheKeyOf(uri)
-        val copy = AudioCache.renditionsOf(uri).firstOrNull { it.key == key } ?: return null
-        val lengthMs = AudioCache.renditionDataSource(uri, copy).use { source ->
+        val copy = if (segments != null) null else AudioCache.cacheKeyOf(uri).let { key -> AudioCache.renditionsOf(uri).firstOrNull { it.key == key } } ?: return null
+        val lengthMs = if (copy == null) segments?.lengthMs else AudioCache.renditionDataSource(uri, copy).use { source ->
             if (copy.contentLength > 0) AudioDecoder.containerDurationSeconds(CachedHead(source, copy.contentLength, copy.cachedPrefix)) else null
         }?.let { (it * 1_000).toLong() }
         if (lengthMs != null && !sameLength(playedMs, lengthMs)) LyricsSync.holdNoLonger(trackKey, audioKey)
         fun head(of: AudioCache.Rendition) =
             if (abort()) null else AudioCache.renditionDataSource(uri, of).use { headOf(it, of.contentLength, of.cachedPrefix, abort) }
         val youtube = head(original)
-        val lossless = youtube?.let { head(copy) }
+        val lossless = when {
+            youtube == null || abort() -> null
+            copy != null -> head(copy)
+            else -> segments?.source?.let { headOf(it, it.size, it.size, abort) }
+        }
         if (abort()) return null
         val answer = if (youtube == null || lossless == null) null else between(youtube, lossless)
         TrackLog.d(TAG, "lyrics sync: sounds apart by ${answer?.ms ?: "?"}ms (${answer?.unknown ?: if (answer == null) "UNREADABLE" else "KNOWN"})", about = trackKey)
@@ -172,9 +199,9 @@ object SourceDelta {
         return (bitsPerSec / 8 * HEAD_SEC + HEAD_EXTRA_BYTES).coerceIn(MIN_HEAD_BYTES, MAX_HEAD_BYTES)
     }
 
-    /** Whether there is a YouTube sound to compare with, and a file this phone can open from its beginning. */
-    internal fun mayMeasure(trackKey: String, stream: SourceStream, manifest: Boolean, inParty: Boolean): Boolean =
-        !manifest && !inParty && stream.format.codec != "alac" && TrackSounds.isYouTube(trackKey) && TrackSounds.audioKeyOf(trackKey, stream) != null
+    /** Whether there is a YouTube sound to compare with, and one this phone can open from its beginning. */
+    internal fun mayMeasure(trackKey: String, stream: SourceStream, inParty: Boolean): Boolean =
+        (!StreamContainer.isManifest(stream.url) || DashHead.reads(stream.url)) && !inParty && stream.format.codec != "alac" && TrackSounds.isYouTube(trackKey) && TrackSounds.audioKeyOf(trackKey, stream) != null
 
     /** Within a second of each other, both known. */
     internal fun sameLength(aMs: Long, bMs: Long): Boolean = aMs > 0 && bMs > 0 && abs(aMs - bMs) <= SAME_LENGTH_MS

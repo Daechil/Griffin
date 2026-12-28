@@ -63,14 +63,14 @@ class SourceDeltaTest {
     }
 
     @Test
-    fun `it is not measured in pieces, in a party, for ALAC, or without a YouTube original`() {
+    fun `it is not measured from an HLS playlist, in a party, for ALAC, or without a YouTube original`() {
         val stream = SourceStream("x", StreamFormat(codec = "flac"), sourceConfigId = "one", sourceTrackId = "42")
-        assertTrue(SourceDelta.mayMeasure(song, stream, manifest = false, inParty = false))
-        assertFalse(SourceDelta.mayMeasure(song, stream, manifest = true, inParty = false))
-        assertFalse(SourceDelta.mayMeasure(song, stream, manifest = false, inParty = true))
-        assertFalse(SourceDelta.mayMeasure(song, stream.copy(format = StreamFormat(codec = "alac")), manifest = false, inParty = false))
-        assertFalse(SourceDelta.mayMeasure("source:one:42", stream, manifest = false, inParty = false))
-        assertFalse(SourceDelta.mayMeasure(song, stream.copy(sourceTrackId = null), manifest = false, inParty = false))
+        assertTrue(SourceDelta.mayMeasure(song, stream, inParty = false))
+        assertFalse(SourceDelta.mayMeasure(song, stream.copy(url = "https://host.invalid/a.m3u8"), inParty = false))
+        assertFalse(SourceDelta.mayMeasure(song, stream, inParty = true))
+        assertFalse(SourceDelta.mayMeasure(song, stream.copy(format = StreamFormat(codec = "alac")), inParty = false))
+        assertFalse(SourceDelta.mayMeasure("source:one:42", stream, inParty = false))
+        assertFalse(SourceDelta.mayMeasure(song, stream.copy(sourceTrackId = null), inParty = false))
     }
 
     @Test
