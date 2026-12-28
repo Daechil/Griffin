@@ -1,6 +1,7 @@
 package com.music.bitchord.data.lyrics
 
 import com.music.bitchord.data.TrackLog
+import com.music.bitchord.data.lyrics.sync.LyricsCrossCheck
 import com.music.bitchord.data.lyrics.sync.LyricsFit
 import com.music.bitchord.data.runCatchingCancellable
 import kotlinx.coroutines.CancellationException
@@ -251,7 +252,7 @@ object LyricsRepository {
             lyricsOnce(
                 videoId, name.title, name.artist, durationMs, album, byName, order, true, isrc,
                 onSourceStarted, onSourceResult, onSourceCancelled,
-            )?.takeIf { better -> better.lines.any { it.isWordSynced } }
+            )?.takeIf { better -> better.lines.any { it.isWordSynced } && !LyricsCrossCheck.isOff(better, listOf(found), durationMs) } // KO: nor one just passed over
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             throw cancelled
         } catch (_: Exception) {
@@ -359,7 +360,7 @@ object LyricsRepository {
         }
 
         try {
-            pick(racing.map { (source, job) -> source to suspend { job.await() } }, prioritizeSyllableSync)
+            pick(LyricsCrossCheck.among(racing, durationMs), prioritizeSyllableSync) // KO: passes over another recording's
         } finally {
             // Whoever lost the race is no longer worth waiting on, and
             // coroutineScope will not return while they are still running.

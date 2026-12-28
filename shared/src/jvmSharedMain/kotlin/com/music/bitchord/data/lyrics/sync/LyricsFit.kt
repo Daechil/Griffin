@@ -33,7 +33,7 @@ object LyricsFit {
     private const val SUSPECT_MS = 10_000L
 
     /** Asked by the id of the video that plays: whatever they answer is timed to it. */
-    private val BY_VIDEO = setOf(LyricsSource.YOUTUBE_TRANSCRIPT, LyricsSource.YOUTUBE_MUSIC)
+    internal val BY_VIDEO = setOf(LyricsSource.YOUTUBE_TRANSCRIPT, LyricsSource.YOUTUBE_MUSIC)
 
     /** Asked by the recording's ISRC once it is known, besides [BiniLyrics] itself. */
     private val BY_RECORDING = setOf(LyricsSource.LRC_RED, LyricsSource.LYRICS_PLUS)
@@ -92,7 +92,7 @@ object LyricsFit {
     private fun sameNames(title: String, artist: String, cut: Cut): Boolean =
         artist.isNotBlank() && letters(title).let { it.isNotEmpty() && it == letters(cut.title.orEmpty()) } && SongMatch.sameArtists(artist, cut.artist.orEmpty())
 
-    private fun letters(value: String): String =
+    internal fun letters(value: String): String =
         Normalizer.normalize(value, Normalizer.Form.NFKD).replace(ACCENTS, "").lowercase(Locale.ROOT).filter { it.isLetterOrDigit() }
 
     private val ACCENTS = Regex("""\p{Mn}+""")
