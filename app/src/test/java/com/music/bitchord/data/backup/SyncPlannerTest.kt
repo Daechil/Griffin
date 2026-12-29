@@ -29,6 +29,19 @@ class SyncPlannerTest {
     }
 
     @Test
+    fun push_leavesDrivesCopyOfAnUnreadableMonthAlone() {
+        val plan = SyncPlanner.push(
+            local = mapOf("2026-12" to "rest-of-it", "2026-11" to "h11"),
+            synced = mapOf("2026-12" to "whole"),
+            remote = setOf("2026-10", "2026-12"),
+            unreadable = setOf("2026-10", "2026-11", "2026-12"),
+        )
+        // 11 has no copy in Drive to protect, so what is left of it goes up.
+        assertEquals(listOf("2026-11"), plan.upload)
+        assertTrue(plan.delete.isEmpty())
+    }
+
+    @Test
     fun pull_fetchesOnlyListedChangedMonths_andDropsUnlistedOnes() {
         val plan = SyncPlanner.pull(
             // 2026-12 is in Drive but not yet in the manifest: an upload in progress.

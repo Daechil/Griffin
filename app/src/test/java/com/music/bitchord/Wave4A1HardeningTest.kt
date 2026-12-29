@@ -211,7 +211,7 @@ class Wave4A1HardeningTest {
     fun `listeningStats flushAndAwait joins an already-started flush`() = runBlocking {
         val dir = Files.createTempDirectory("listening-stats-flush").toFile()
         try {
-            ListeningStats.initDirectoryForTest(dir)
+            ListeningStats.init(dir)
             val song = Song(videoId = "vid-1", title = "Song One", artist = "Artist One", thumbnailUrl = null)
             ListeningStats.record(song, playedMs = 15_000L, countsAsPlay = true)
 
@@ -244,7 +244,7 @@ class Wave4A1HardeningTest {
                 Json { encodeDefaults = true }.encodeToString(StoredBucket.serializer(), existing),
             )
 
-            ListeningStats.initDirectoryForTest(dir)
+            ListeningStats.init(dir)
             val song = Song(videoId = "vid-1", title = "Song One", artist = "Artist One", thumbnailUrl = null)
             ListeningStats.record(song, playedMs = 5_000L, countsAsPlay = true)
             ListeningStats.flush()

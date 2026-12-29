@@ -4,6 +4,7 @@ import android.content.Context
 import android.util.Log
 import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.runCatchingCancellable
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -17,7 +18,6 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.Json
 import java.io.File
 import java.time.Instant
 import java.time.LocalDate
@@ -61,12 +61,7 @@ import java.util.Locale
  */
 object ListeningStats {
 
-    private lateinit var directory: File
-
-    private val json = Json {
-        ignoreUnknownKeys = true
-        encodeDefaults = true
-    }
+    private lateinit var store: BucketStore
 
     /**
      * The month being written to, held open between samples.
@@ -83,11 +78,25 @@ object ListeningStats {
     /** Set when [open] has changes not yet on disk. */
     private var dirty = false
 
-    /** Monotonic counter invalidated on rollover/import so stale hydrations are discarded. */
+    /**
+     * Monotonic counter invalidated on rollover/import so stale hydrations are
+     * discarded. Not what a save is checked against: that is [importGeneration].
+     */
     private var bucketGeneration = 0L
 
     /** Set when [flush] arrived while the newly opened bucket was still hydrating from disk. */
     private var flushRequestedWhileHydrating = false
+
+    /**
+     * Which import the open month belongs to. A save carries the value it was
+     * taken under, and one from before an import is dropped: it holds the
+     * listening the import replaced, and would overwrite the imported month.
+     *
+     * KO: apart from [bucketGeneration], which also moves when the month rolls
+     * over. The last save of the month just ended is still queued then, and
+     * checked against that counter it would be dropped too.
+     */
+    private var importGeneration = 0L
 
     /**
      * Where every write to this folder happens.
@@ -97,7 +106,7 @@ object ListeningStats {
      * them so a flush and a month rollover cannot be halfway into the same file
      * at once.
      */
-    private val writer = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var writer = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val writeLock = Mutex()
 
     /** In-flight background hydration for [open], guarded by [lock]. */
@@ -113,6 +122,9 @@ object ListeningStats {
     @Volatile
     private var version = 0L
 
+    /** What time it is; a test moves it to roll the month over. */
+    private var clock: () -> Long = System::currentTimeMillis
+
     /** The last summary handed out, and what it was computed from. */
     @Volatile
     private var cached: Cached? = null
@@ -126,7 +138,7 @@ object ListeningStats {
     )
 
     fun init(context: Context) {
-        directory = File(context.filesDir, DIRECTORY)
+        init(File(context.filesDir, DIRECTORY))
         // Other devices' months, added in by [summary]; see PeerListening.
         PeerListening.init(context)
         // Opening a month means reading and parsing it, and the first thing to
@@ -138,11 +150,21 @@ object ListeningStats {
         }
     }
 
-    /** JVM test hook: binds [directory] without Android [Context] and resets in-memory state. */
-    internal fun initDirectoryForTest(dir: File) {
+    /**
+     * Just the storage, and where saves run: a test holds them back with
+     * [saves], and moves the time with [clock].
+     */
+    internal fun init(
+        directory: File,
+        saves: CoroutineDispatcher = Dispatchers.IO,
+        clock: () -> Long = System::currentTimeMillis,
+    ) {
         synchronized(lock) {
-            directory = dir
+            writer = CoroutineScope(SupervisorJob() + saves)
+            store = BucketStore(directory)
+            this.clock = clock
             bucketGeneration++
+            importGeneration++
             open = null
             dirty = false
             flushRequestedWhileHydrating = false
@@ -153,7 +175,7 @@ object ListeningStats {
         }
     }
 
-    private val ready: Boolean get() = this::directory.isInitialized
+    private val ready: Boolean get() = this::store.isInitialized
 
     // ── Writing ─────────────────────────────────────────────────────────────
 
@@ -170,7 +192,7 @@ object ListeningStats {
         if (!ready) return
         if (playedMs <= 0 && !countsAsPlay) return
         if (song.videoId.isBlank()) return
-        val now = System.currentTimeMillis()
+        val now = clock()
         val at = Instant.ofEpochMilli(now).atZone(ZoneId.systemDefault())
         val dayKey = "${at.year}-${"%02d".format(at.monthValue)}-${"%02d".format(at.dayOfMonth)}"
         synchronized(lock) {
@@ -329,9 +351,10 @@ object ListeningStats {
      */
     private fun enqueueWriteLocked(key: String, snapshot: StoredBucket): Job {
         val previous = lastWriteJob
+        val takenUnder = importGeneration
         val job = writer.launch(start = CoroutineStart.LAZY) {
             previous?.join()
-            write(key, snapshot)
+            write(key, takenUnder) { snapshot }
         }
         lastWriteJob = job
         job.invokeOnCompletion {
@@ -347,18 +370,23 @@ object ListeningStats {
      * Fallback for retiring a bucket that rolled over before its initial disk
      * hydration finished: reads any existing on-disk copy off-lock, merges the
      * in-memory samples into it, and writes the combined result.
+     *
+     * Opened rather than just read, like any month about to be saved over: the
+     * hydration this one didn't wait for may not have set a damaged file aside.
      */
     private fun enqueueMergeAndWriteLocked(key: String, partial: StoredBucket): Job {
         val previous = lastWriteJob
+        val takenUnder = importGeneration
         val job = writer.launch(start = CoroutineStart.LAZY) {
             previous?.join()
-            val merged = read(key)?.let { existing ->
-                OpenBucket.of(key, existing, hydrated = true).apply {
-                    mergeFrom(partial)
-                    trimInMemory()
-                }.snapshot()
-            } ?: partial
-            write(key, merged)
+            write(key, takenUnder) {
+                store.open(key)?.let { existing ->
+                    OpenBucket.of(key, existing, hydrated = true).apply {
+                        mergeFrom(partial)
+                        trimInMemory()
+                    }.snapshot()
+                } ?: partial
+            }
         }
         lastWriteJob = job
         job.invokeOnCompletion {
@@ -380,19 +408,15 @@ object ListeningStats {
      * with the size of the month.
      *
      * Written aside and renamed, so a kill mid-write leaves the previous
-     * month rather than a truncated one.
+     * month rather than a truncated one. Dropped if an import has happened
+     * since it was [takenUnder]; [importAll] holds [writeLock] too, so one
+     * can't slip in between that check and the write. [snapshot] is taken
+     * after the check, for a month that has to be read before it is written.
      */
-    private suspend fun write(key: String, snapshot: StoredBucket) = writeLock.withLock {
+    private suspend fun write(key: String, takenUnder: Long, snapshot: () -> StoredBucket) = writeLock.withLock {
+        if (synchronized(lock) { takenUnder != importGeneration }) return@withLock
         runCatchingCancellable {
-            directory.mkdirs()
-            val file = File(directory, "$key.json")
-            val temporary = File(directory, "$key.json.tmp")
-            temporary.writeText(json.encodeToString(StoredBucket.serializer(), snapshot))
-            if (!temporary.renameTo(file)) {
-                // renameTo will not replace on some filesystems; the delete is
-                // the only thing standing between that and a .tmp per flush.
-                if (file.delete() && temporary.renameTo(file)) Unit else temporary.delete()
-            }
+            store.write(key, snapshot())
             version++
         }.onFailure { Log.w(TAG, "Could not write listening bucket $key", it) }
     }
@@ -430,7 +454,11 @@ object ListeningStats {
         val previousWrite = lastWriteJob
         val job = writer.launch(start = CoroutineStart.LAZY) {
             previousWrite?.join()
-            val loaded = read(key)
+            // Opening can move files, and pruning deletes them, so both keep
+            // out of the way of a save or an import under way.
+            val loaded = writeLock.withLock {
+                store.open(key).also { pruneFilesOnDisk() }
+            }
             synchronized(lock) {
                 if (bucketGeneration != expectedGen) return@synchronized
                 val current = open
@@ -449,7 +477,6 @@ object ListeningStats {
                     }
                 }
             }
-            pruneFilesOnDisk()
         }
         hydrateJob = job
         job.invokeOnCompletion {
@@ -484,6 +511,8 @@ object ListeningStats {
             it.period == period && it.version == version && it.facts == facts && it.day == today
         }?.let { return@withContext it.summary }
 
+        // Taken before reading: an import partway through makes this answer old.
+        val reading = version
         val merged = MergedBucket()
         // This device's month first, then every other device's copy of it —
         // see [PeerListening]. Each is a separate sum of separate plays, so
@@ -508,7 +537,7 @@ object ListeningStats {
             }
         }
         merged.toSummary(period, today).also {
-            cached = Cached(period, version, facts, today, it)
+            cached = Cached(period, reading, facts, today, it)
         }
     }
 
@@ -619,11 +648,17 @@ object ListeningStats {
     /** Every month with a file, oldest first. */
     fun months(): List<YearMonth> {
         if (!ready) return emptyList()
-        val files = directory.listFiles() ?: return emptyList()
-        return files.mapNotNull { file ->
-            file.name.removeSuffix(".json").takeIf { it != file.name }
-                ?.let { runCatching { YearMonth.parse(it) }.getOrNull() }
-        }.sorted()
+        return store.months()
+    }
+
+    /**
+     * Months this device has listening for that couldn't be read, given the
+     * [exported] ones that could. What is left of them here is not the whole
+     * month, so sync must not replace or delete a better copy with it.
+     */
+    fun unreadableMonths(exported: Collection<String>): Set<String> {
+        if (!ready) return emptySet()
+        return store.setAside() + (months().map { it.toString() } - exported.toSet())
     }
 
     /**
@@ -648,13 +683,7 @@ object ListeningStats {
     /** Bumped by [peersChanged], for a page that should redraw when it does. */
     val peerRevision: StateFlow<Int> = _peerRevision.asStateFlow()
 
-    private fun read(key: String): StoredBucket? {
-        val file = File(directory, "$key.json")
-        if (!file.exists()) return null
-        return runCatching { json.decodeFromString(StoredBucket.serializer(), file.readText()) }
-            .onFailure { Log.w(TAG, "Discarding unreadable listening bucket $key", it) }
-            .getOrNull()
-    }
+    private fun read(key: String): StoredBucket? = store.read(key)
 
     // ── Housekeeping ────────────────────────────────────────────────────────
 
@@ -670,7 +699,7 @@ object ListeningStats {
         val existing = months()
         if (existing.size > KEEP_MONTHS) {
             existing.take(existing.size - KEEP_MONTHS).forEach {
-                File(directory, "$it.json").delete()
+                store.delete(it.toString())
             }
         }
     }
@@ -723,29 +752,28 @@ object ListeningStats {
      * A replace rather than a merge, and deliberately so: an import is a restore
      * onto a new device, and two copies of the same month added together would
      * silently double every number on the page with no way to tell afterwards.
+     *
+     * Waits for a save already under way and voids any still queued, so nothing
+     * from before the import can land on top of it. Throws, leaving what was
+     * held, if the months can't be written.
      */
-    fun importAll(buckets: List<StoredBucket>) {
+    suspend fun importAll(buckets: List<StoredBucket>) {
         if (!ready) return
-        synchronized(lock) {
-            bucketGeneration++
-            open = null
-            dirty = false
-            flushRequestedWhileHydrating = false
-            version++
-            cached = null
+        writeLock.withLock {
+            // Off [lock]: the playback sampler waits on that one, on the main
+            // thread. Forgotten only once written, so a failure keeps the open
+            // month and the saves queued for it.
+            store.replaceAll(buckets)
+            synchronized(lock) {
+                importGeneration++
+                bucketGeneration++
+                open = null
+                dirty = false
+                flushRequestedWhileHydrating = false
+                version++
+                cached = null
+            }
         }
-        directory.listFiles()?.forEach { it.delete() }
-        directory.mkdirs()
-        buckets.forEach { bucket ->
-            val key = runCatching { YearMonth.parse(bucket.month).toString() }.getOrNull()
-                ?: return@forEach
-            runCatching {
-                File(directory, "$key.json")
-                    .writeText(json.encodeToString(StoredBucket.serializer(), bucket))
-            }.onFailure { Log.w(TAG, "Could not import bucket $key", it) }
-        }
-        version++
-        cached = null
     }
 
     // ── Shapes ──────────────────────────────────────────────────────────────
@@ -940,8 +968,7 @@ object ListeningStats {
             }
             // Podcast episodes are listening, so their minutes count towards
             // the total, but they aren't songs, so they're kept off the chart.
-            val (podcastTotals, musicTotals) = songTotals.partition { it.first.countsAsPodcast() }
-            val podcastMs = podcastTotals.sumOf { it.second }
+            val musicTotals = songTotals.filterNot { it.first.countsAsPodcast() }
             val rankedSongs = musicTotals
                 .rankedByTimeAndPlays(ms = { it.second }, plays = { it.third })
                 .map { (entry, ms, plays) ->
@@ -1067,7 +1094,9 @@ object ListeningStats {
             return ReplaySummary(
                 period = period,
                 label = period.label(today),
-                totalMs = rankedSongs.sumOf { it.ms } + podcastMs,
+                // From the days rather than the songs: a month keeps only its
+                // [MAX_TRACKS] most played, so the songs add up to less.
+                totalMs = days.values.sum(),
                 totalPlays = rankedSongs.sumOf { it.plays },
                 songs = rankedSongs,
                 artists = rankedArtists,
