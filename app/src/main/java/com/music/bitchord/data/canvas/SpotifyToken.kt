@@ -67,28 +67,56 @@ object SpotifyToken {
 
     @Volatile private var appContext: Context? = null
 
-    @Volatile private var cachedAccessToken: String? = null
-    @Volatile private var accessTokenExpiresAtMs = 0L
-    @Volatile private var cachedClientId: String? = null
-
     @Volatile private var cachedSession: SessionInfo? = null
-    @Volatile private var cachedClientToken: String? = null
-    @Volatile private var clientTokenExpiresAtMs = 0L
+
+    private val accountGuard = Any()
+
+    /** The signed-in account's tokens. Guarded, contents included, by [accountGuard]. */
+    private var accountSession: AccountSession? = null
+
+    /**
+     * What has been minted for one sign-in. Minting takes seconds, so a result
+     * is only kept, or handed out, if the session it was started for is still
+     * [currentAccount]: otherwise it belongs to an account that has since been
+     * signed out or replaced. Compared by identity, so signing out and back in
+     * with the same cookie counts as a new one.
+     */
+    private class AccountSession(val cookie: String) {
+        var access: Harvested? = null
+        var clientId: String? = null
+        var client: ClientGrant? = null
+        var clientExpiresAtMs = 0L
+
+        fun validAccessToken(): String? =
+            access?.takeIf { System.currentTimeMillis() < it.expiresAt - 30_000 }?.token
+
+        fun validClientToken(): String? =
+            client?.takeIf { System.currentTimeMillis() < clientExpiresAtMs - 30_000 }?.token
+    }
 
     private data class SessionInfo(val clientVersion: String, val deviceId: String)
-    private data class HarvestedToken(val token: String, val expiresAt: Long, val clientId: String?)
+    internal class Harvested(val token: String, val expiresAt: Long, val clientId: String?)
+    internal class ClientGrant(val token: String, val ttlSeconds: Long)
+
+    /** Mints an access token from a session cookie. Test seam; production uses the WebView. */
+    internal var harvester: suspend (String) -> Harvested? = ::harvest
 
     fun init(context: Context) {
         appContext = context.applicationContext
     }
 
     fun invalidate() {
-        cachedAccessToken = null
-        accessTokenExpiresAtMs = 0L
-        cachedClientId = null
-        cachedClientToken = null
-        clientTokenExpiresAtMs = 0L
+        synchronized(accountGuard) { accountSession = null }
         com.music.bitchord.data.spotify.SpotifyLibrary.clearCache()
+    }
+
+    /** The session for the cookie in force, or null when signed out. Call under [accountGuard]. */
+    private fun currentAccount(): AccountSession? {
+        val cookie = AppSettings.spotifySpdcToken.value
+        if (accountSession?.cookie != cookie) {
+            accountSession = if (cookie.isBlank()) null else AccountSession(cookie)
+        }
+        return accountSession
     }
 
     /**
@@ -103,34 +131,49 @@ object SpotifyToken {
      * enough.
      */
     suspend fun accessToken(): String? {
-        val cookie = AppSettings.spotifySpdcToken.value
-        if (cookie.isBlank()) return null
-
-        val now = System.currentTimeMillis()
-        cachedAccessToken?.let { if (now < accessTokenExpiresAtMs - 30_000) return it }
+        val account = synchronized(accountGuard) {
+            val account = currentAccount() ?: return null
+            account.validAccessToken()?.let { return it }
+            account
+        }
 
         return harvestMutex.withLock {
-            val stillNow = System.currentTimeMillis()
-            cachedAccessToken?.let { if (stillNow < accessTokenExpiresAtMs - 30_000) return@withLock it }
-
-            val context = appContext
-            if (context == null) {
-                Log.w(TAG, "SpotifyToken.init was never called; no context for the harvest")
-                return@withLock null
+            synchronized(accountGuard) {
+                if (currentAccount() !== account) return@withLock null
+                account.validAccessToken()?.let { return@withLock it }
             }
 
-            val harvested = withContext(Dispatchers.Main) { harvestViaWebView(context, cookie) }
+            val harvested = harvester(account.cookie)
             if (harvested == null) {
                 Log.w(TAG, "token harvest failed or timed out")
                 return@withLock null
             }
 
-            cachedAccessToken = harvested.token
-            accessTokenExpiresAtMs = harvested.expiresAt
-            harvested.clientId?.let { cachedClientId = it }
+            synchronized(accountGuard) {
+                if (currentAccount() !== account) {
+                    Log.d(TAG, "account changed during the harvest; token dropped")
+                    return@withLock null
+                }
+                account.access = harvested
+                val clientId = harvested.clientId
+                if (clientId != null && clientId != account.clientId) {
+                    account.clientId = clientId
+                    // Minted for the id just replaced.
+                    account.client = null
+                }
+            }
             Log.d(TAG, "harvested access token, good until ${java.util.Date(harvested.expiresAt)}")
             harvested.token
         }
+    }
+
+    private suspend fun harvest(cookie: String): Harvested? {
+        val context = appContext
+        if (context == null) {
+            Log.w(TAG, "SpotifyToken.init was never called; no context for the harvest")
+            return null
+        }
+        return withContext(Dispatchers.Main) { harvestViaWebView(context, cookie) }
     }
 
     /**
@@ -148,8 +191,8 @@ object SpotifyToken {
      * runs.
      */
     @SuppressLint("SetJavaScriptEnabled")
-    private suspend fun harvestViaWebView(context: Context, cookie: String): HarvestedToken? {
-        val deferred = CompletableDeferred<HarvestedToken?>()
+    private suspend fun harvestViaWebView(context: Context, cookie: String): Harvested? {
+        val deferred = CompletableDeferred<Harvested?>()
 
         val cookieManager = CookieManager.getInstance().apply {
             setAcceptCookie(true)
@@ -219,7 +262,7 @@ object SpotifyToken {
 
     /** Receives raw `/api/token` response bodies from the hooked page. */
     private class TokenBridge(
-        private val deferred: CompletableDeferred<HarvestedToken?>,
+        private val deferred: CompletableDeferred<Harvested?>,
         private val pageUrl: () -> String?,
     ) {
         @JavascriptInterface
@@ -241,7 +284,7 @@ object SpotifyToken {
                     ?.toLongOrNull()?.takeIf { it > System.currentTimeMillis() }
                     ?: (System.currentTimeMillis() + DEFAULT_TOKEN_LIFETIME_MS)
                 val clientId = root["clientId"]?.jsonPrimitive?.contentOrNull
-                deferred.complete(HarvestedToken(token, expiresAt, clientId))
+                deferred.complete(Harvested(token, expiresAt, clientId))
             }
         }
     }
@@ -299,86 +342,100 @@ object SpotifyToken {
      * endpoint does with that. Requires [accessToken] to have already
      * succeeded once, since the client id it needs comes off that response.
      */
-    suspend fun clientToken(): String? {
-        val now = System.currentTimeMillis()
-        cachedClientToken?.let { if (now < clientTokenExpiresAtMs - 30_000) return it }
+    suspend fun clientToken(): String? = clientToken(::mintClientToken)
+
+    internal suspend fun clientToken(mint: suspend (String) -> ClientGrant?): String? {
+        val account = synchronized(accountGuard) {
+            val account = currentAccount() ?: return null
+            account.validClientToken()?.let { return it }
+            account
+        }
 
         return clientTokenMutex.withLock {
-            val stillNow = System.currentTimeMillis()
-            cachedClientToken?.let { if (stillNow < clientTokenExpiresAtMs - 30_000) return@withLock it }
-
-            val clientId = cachedClientId
+            val clientId = synchronized(accountGuard) {
+                if (currentAccount() !== account) return@withLock null
+                account.validClientToken()?.let { return@withLock it }
+                account.clientId
+            }
             if (clientId == null) {
                 Log.w(TAG, "no client id yet (access token not minted); skipping client token")
                 return@withLock null
             }
-            val session = session() ?: return@withLock null
+            val grant = mint(clientId) ?: return@withLock null
+            synchronized(accountGuard) {
+                if (currentAccount() !== account || account.clientId != clientId) return@withLock null
+                account.client = grant
+                account.clientExpiresAtMs = System.currentTimeMillis() + grant.ttlSeconds * 1000
+            }
+            Log.d(TAG, "minted client token, good for ${grant.ttlSeconds}s")
+            grant.token
+        }
+    }
 
-            val payload = buildJsonObject {
-                putJsonObject("client_data") {
-                    put("client_version", session.clientVersion)
-                    put("client_id", clientId)
-                    putJsonObject("js_sdk_data") {
-                        put("device_brand", "unknown")
-                        put("device_model", "unknown")
-                        put("os", "android")
-                        put("os_version", android.os.Build.VERSION.RELEASE.orEmpty())
-                        put("device_id", session.deviceId)
-                        put("device_type", "smartphone")
-                    }
+    private suspend fun mintClientToken(clientId: String): ClientGrant? {
+        val session = session() ?: return null
+
+        val payload = buildJsonObject {
+            putJsonObject("client_data") {
+                put("client_version", session.clientVersion)
+                put("client_id", clientId)
+                putJsonObject("js_sdk_data") {
+                    put("device_brand", "unknown")
+                    put("device_model", "unknown")
+                    put("os", "android")
+                    put("os_version", android.os.Build.VERSION.RELEASE.orEmpty())
+                    put("device_id", session.deviceId)
+                    put("device_type", "smartphone")
                 }
             }
-
-            // The ByteArray overload, deliberately: the String overload of
-            // toRequestBody rewrites a charset-less MediaType to
-            // "application/json; charset=utf-8", and clienttoken 400s on that
-            // exact header rather than the bare "application/json" the real web
-            // player sends.
-            val request = Request.Builder()
-                .url("https://clienttoken.spotify.com/v1/clienttoken")
-                .post(payload.toString().toByteArray(Charsets.UTF_8).toRequestBody("application/json".toMediaType()))
-                .header("Accept", "application/json")
-                .header("User-Agent", CANVAS_UA)
-                .build()
-
-            var lastCode = -1
-            val body = withContext(Dispatchers.IO) {
-                runCatchingCancellable {
-                    Http.client.newCall(request).execute().use { response ->
-                        lastCode = response.code
-                        if (response.isSuccessful) response.body.string() else null
-                    }
-                }.onFailure { Log.w(TAG, "client-token request threw: ${it.message}") }.getOrNull()
-            }
-            if (body == null) {
-                Log.w(TAG, "client-token request failed, http $lastCode")
-                return@withLock null
-            }
-
-            val root = runCatching { json.parseToJsonElement(body).jsonObject }.getOrNull()
-            if (root == null) {
-                Log.w(TAG, "client-token response wasn't JSON")
-                return@withLock null
-            }
-            val responseType = root["response_type"]?.jsonPrimitive?.contentOrNull
-            if (responseType != "RESPONSE_GRANTED_TOKEN_RESPONSE") {
-                Log.w(TAG, "client-token request rejected: $responseType")
-                return@withLock null
-            }
-            val granted = root["granted_token"]?.jsonObject
-            val token = granted?.get("token")?.jsonPrimitive?.contentOrNull
-            if (token == null) {
-                Log.w(TAG, "client-token response had no granted_token.token")
-                return@withLock null
-            }
-            val ttlSeconds = granted["expires_after_seconds"]?.jsonPrimitive?.contentOrNull
-                ?.toLongOrNull() ?: 3600L
-
-            cachedClientToken = token
-            clientTokenExpiresAtMs = System.currentTimeMillis() + ttlSeconds * 1000
-            Log.d(TAG, "minted client token, good for ${ttlSeconds}s")
-            token
         }
+
+        // The ByteArray overload, deliberately: the String overload of
+        // toRequestBody rewrites a charset-less MediaType to
+        // "application/json; charset=utf-8", and clienttoken 400s on that
+        // exact header rather than the bare "application/json" the real web
+        // player sends.
+        val request = Request.Builder()
+            .url("https://clienttoken.spotify.com/v1/clienttoken")
+            .post(payload.toString().toByteArray(Charsets.UTF_8).toRequestBody("application/json".toMediaType()))
+            .header("Accept", "application/json")
+            .header("User-Agent", CANVAS_UA)
+            .build()
+
+        var lastCode = -1
+        val body = withContext(Dispatchers.IO) {
+            runCatchingCancellable {
+                Http.client.newCall(request).execute().use { response ->
+                    lastCode = response.code
+                    if (response.isSuccessful) response.body.string() else null
+                }
+            }.onFailure { Log.w(TAG, "client-token request threw: ${it.message}") }.getOrNull()
+        }
+        if (body == null) {
+            Log.w(TAG, "client-token request failed, http $lastCode")
+            return null
+        }
+
+        val root = runCatching { json.parseToJsonElement(body).jsonObject }.getOrNull()
+        if (root == null) {
+            Log.w(TAG, "client-token response wasn't JSON")
+            return null
+        }
+        val responseType = root["response_type"]?.jsonPrimitive?.contentOrNull
+        if (responseType != "RESPONSE_GRANTED_TOKEN_RESPONSE") {
+            Log.w(TAG, "client-token request rejected: $responseType")
+            return null
+        }
+        val granted = root["granted_token"]?.jsonObject
+        val token = granted?.get("token")?.jsonPrimitive?.contentOrNull
+        if (token == null) {
+            Log.w(TAG, "client-token response had no granted_token.token")
+            return null
+        }
+        val ttlSeconds = granted["expires_after_seconds"]?.jsonPrimitive?.contentOrNull
+            ?.toLongOrNull() ?: 3600L
+
+        return ClientGrant(token, ttlSeconds)
     }
 
     /**
