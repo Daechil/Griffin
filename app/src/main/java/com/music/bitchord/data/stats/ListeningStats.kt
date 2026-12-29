@@ -455,8 +455,10 @@ object ListeningStats {
         val job = writer.launch(start = CoroutineStart.LAZY) {
             previousWrite?.join()
             // Opening can move files, and pruning deletes them, so both keep
-            // out of the way of a save or an import under way.
+            // out of the way of a save or an import under way, and neither is
+            // done for a read that a rollover or an import has since voided.
             val loaded = writeLock.withLock {
+                if (synchronized(lock) { bucketGeneration != expectedGen }) return@launch
                 store.open(key).also { pruneFilesOnDisk() }
             }
             synchronized(lock) {
@@ -756,14 +758,17 @@ object ListeningStats {
      * Waits for a save already under way and voids any still queued, so nothing
      * from before the import can land on top of it. Throws, leaving what was
      * held, if the months can't be written.
+     *
+     * [keepSetAside] is for when [buckets] carries on from what this device
+     * holds rather than replacing it: see [BucketStore.replaceAll].
      */
-    suspend fun importAll(buckets: List<StoredBucket>) {
+    suspend fun importAll(buckets: List<StoredBucket>, keepSetAside: Boolean = false) {
         if (!ready) return
         writeLock.withLock {
             // Off [lock]: the playback sampler waits on that one, on the main
             // thread. Forgotten only once written, so a failure keeps the open
             // month and the saves queued for it.
-            store.replaceAll(buckets)
+            store.replaceAll(buckets, keepSetAside)
             synchronized(lock) {
                 importGeneration++
                 bucketGeneration++

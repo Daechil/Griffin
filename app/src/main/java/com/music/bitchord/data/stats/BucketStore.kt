@@ -80,8 +80,11 @@ internal class BucketStore(private val directory: File) {
      *
      * Every month is written out in full before any existing one is touched, so
      * running out of space fails the import and leaves what was here.
+     *
+     * With [keepSetAside], copies set aside by [open] stay: [buckets] was made
+     * from the months here that could be read, so it doesn't stand in for them.
      */
-    fun replaceAll(buckets: List<StoredBucket>) {
+    fun replaceAll(buckets: List<StoredBucket>, keepSetAside: Boolean = false) {
         directory.mkdirs()
         val staged = LinkedHashMap<File, File>()
         try {
@@ -96,7 +99,9 @@ internal class BucketStore(private val directory: File) {
             staged.values.forEach { it.delete() }
             throw e
         }
-        files().filter { it !in staged.keys }.forEach { it.delete() }
+        files()
+            .filter { it !in staged.keys && !(keepSetAside && ASIDE in it.name) }
+            .forEach { it.delete() }
     }
 
     fun delete(key: String) {

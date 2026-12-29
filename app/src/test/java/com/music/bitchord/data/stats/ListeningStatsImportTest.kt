@@ -106,6 +106,29 @@ class ListeningStatsImportTest {
     }
 
     @Test
+    fun anImportThatKeepsThisDevicesListeningKeepsWhatWasSetAside() = runBlocking {
+        BucketStore(directory).write("2026-01", bucket(5_000, "2026-01"))
+        val aside = listOf("2026-01", "2026-02").map { File(directory, "$it.json.unreadable-1") }
+        aside.forEach { it.writeText("{ truncated") }
+
+        // One month imported over a set-aside copy, the other not imported at all.
+        ListeningStats.importAll(listOf(bucket(7_000, "2026-01")), keepSetAside = true)
+
+        assertEquals(listOf("{ truncated", "{ truncated"), aside.map { it.readText() })
+        assertEquals(setOf("2026-01", "2026-02"), ListeningStats.unreadableMonths(listOf("2026-01")))
+        assertEquals(7_000L, total())
+    }
+
+    @Test
+    fun aFullRestoreClearsWhatWasSetAside() = runBlocking {
+        File(directory, "2026-01.json.unreadable-1").writeText("{ truncated")
+
+        ListeningStats.importAll(listOf(bucket(7_000, "2026-01")))
+
+        assertEquals(listOf("2026-01.json"), directory.list()!!.toList())
+    }
+
+    @Test
     fun theTotalCountsListeningWhoseTracksWereTrimmed() = runBlocking {
         ListeningStats.importAll(listOf(bucket(5_000).copy(days = mapOf(1 to 8_000L))))
         assertEquals(8_000L, ListeningStats.summary(ReplayPeriod.ALL_TIME).totalMs)

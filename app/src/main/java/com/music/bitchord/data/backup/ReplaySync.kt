@@ -319,7 +319,7 @@ object ReplaySync {
                 val left = if (before != null) BucketMath.minus(month, before) else month
                 left.takeUnless(BucketMath::isEmpty)
             }
-            ListeningStats.importAll(unsynced)
+            ListeningStats.importAll(unsynced, keepSetAside = true)
             clearSynced(context)
             val name = "${me.deviceName.ifBlank { DriveBackup.deviceName() }} (2)"
             me = me.copy(deviceId = UUID.randomUUID().toString(), deviceName = name, adoptedManifestAt = null)
@@ -499,7 +499,7 @@ object ReplaySync {
                 else -> a ?: b!!
             }
         }
-        ListeningStats.importAll(combined)
+        ListeningStats.importAll(combined, keepSetAside = keepLocal)
         AppSettings.importPrefs(manifest.settings.mapValues { it.value.decoded() })
         SearchHistory.reload()
         // KO: Home's layout lives in the same file.

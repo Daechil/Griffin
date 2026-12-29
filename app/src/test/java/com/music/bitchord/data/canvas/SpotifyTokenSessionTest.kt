@@ -112,6 +112,48 @@ class SpotifyTokenSessionTest {
         }
     }
 
+    @Test fun newClientIdReplacesCachedClientTokenAndDiscardsLateOne() = runBlocking {
+        withTokenSession {
+            // Already expired, so every request harvests again.
+            var clientId = "client-1"
+            SpotifyToken.harvester = { SpotifyToken.Harvested("access", 0L, clientId) }
+            SpotifyToken.accessToken()
+            assertEquals("token-1", SpotifyToken.clientToken { SpotifyToken.ClientGrant("token-1", 3600) })
+
+            clientId = "client-2"
+            SpotifyToken.accessToken()
+            assertNull(SpotifyToken.clientToken {
+                assertEquals("client-2", it)
+                clientId = "client-3"
+                SpotifyToken.accessToken()
+                SpotifyToken.ClientGrant("token-2", 3600)
+            })
+            assertEquals("token-3", SpotifyToken.clientToken {
+                assertEquals("client-3", it)
+                SpotifyToken.ClientGrant("token-3", 3600)
+            })
+        }
+    }
+
+    @Test fun invalidationDiscardsLateClientTokenEvenWhenCookieIsRestored() = runBlocking {
+        withTokenSession {
+            SpotifyToken.harvester = { harvested("access", "client-id") }
+            SpotifyToken.accessToken()
+
+            assertNull(SpotifyToken.clientToken {
+                AppSettings.spotifySpdcToken.value = ""
+                SpotifyToken.invalidate()
+                AppSettings.spotifySpdcToken.value = "account-a"
+                // Signed in again with the same client id, too.
+                SpotifyToken.accessToken()
+                SpotifyToken.ClientGrant("old-client-token", 3600)
+            })
+            assertEquals("fresh-client-token", SpotifyToken.clientToken {
+                SpotifyToken.ClientGrant("fresh-client-token", 3600)
+            })
+        }
+    }
+
     private inline fun withTokenSession(block: () -> Unit) {
         val previousCookie = AppSettings.spotifySpdcToken.value
         val previousHarvester = SpotifyToken.harvester

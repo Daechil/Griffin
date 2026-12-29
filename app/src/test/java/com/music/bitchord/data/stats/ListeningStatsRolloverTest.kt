@@ -15,6 +15,7 @@ import org.junit.rules.TemporaryFolder
 import java.io.File
 import java.io.IOException
 import java.time.LocalDate
+import java.time.YearMonth
 import java.time.ZoneId
 import kotlin.coroutines.CoroutineContext
 
@@ -101,14 +102,19 @@ class ListeningStatsRolloverTest {
     }
 
     @Test
-    fun aDamagedMonthThatEndsBeforeItIsReadIsSetAside() {
+    fun aDamagedMonthThatEndsBeforeItIsReadIsSetAside() = damagedMonthIsSetAside(newestFirst = true)
+
+    @Test
+    fun aDamagedMonthThatEndsIsSetAsideWhenTheReadOfItRunsFirst() = damagedMonthIsSetAside(newestFirst = false)
+
+    private fun damagedMonthIsSetAside(newestFirst: Boolean) {
         File(directory, "2026-01.json").writeText("{ truncated")
         play(1_000)
         now = at(2026, 2)
         play(300)
 
         // Newest first: January is saved before the read of it has run.
-        background.runAll(newestFirst = true)
+        background.runAll(newestFirst)
 
         assertEquals("{ truncated", asideOf("2026-01").single().readText())
         assertEquals(1_000L, total("2026-01"))
@@ -152,6 +158,22 @@ class ListeningStatsRolloverTest {
         background.runAll(newestFirst = true)
 
         assertEquals(imported, store.read("2026-01"))
+    }
+
+    @Test
+    fun aReadFromBeforeAnImportLeavesTheImportedFolderAlone() {
+        play(1_000)
+
+        // More months than are kept, and a copy that opening January would add back in.
+        val months = (0L until 40L).map { YearMonth.of(2022, 10).plusMonths(it).toString() }
+        runBlocking { ListeningStats.importAll(months.map { bucket(it, 5_000) }) }
+        val aside = File(directory, "2026-01.json.unreadable-1")
+        aside.writeBytes(BucketMath.canonicalBytes(bucket("2026-01", 700)))
+        background.runAll()
+
+        assertEquals(months, store.months().map { it.toString() })
+        assertEquals(5_000L, total("2026-01"))
+        assertTrue(aside.exists())
     }
 
     @Test
