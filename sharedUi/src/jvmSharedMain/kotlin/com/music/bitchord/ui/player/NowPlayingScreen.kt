@@ -2708,6 +2708,7 @@ fun NowPlayingScreen(
                     fullBleedArtwork = landscapeFullBleed,
                     artwork = { artworkModifier, overlayPadding, compact ->
                         val showNerdStats by PlayerSettings.showNerdStats.collectAsStateWithLifecycle()
+                        val showLyricsSyncStats by PlayerSettings.showLyricsSyncStats.collectAsStateWithLifecycle()
                         LandscapeArtwork(
                             art = art,
                             autoMixFrames = autoMixFrames,
@@ -2863,7 +2864,7 @@ fun NowPlayingScreen(
                             }
                             // On compact landscape covers, add a subtle bottom scrim behind the stats
                             // so light album artwork never washes out the text.
-                            if (compact && showNerdStats) {
+                            if (compact && (showNerdStats || showLyricsSyncStats)) {
                                 Box(
                                     modifier = Modifier
                                         .align(Alignment.BottomCenter)

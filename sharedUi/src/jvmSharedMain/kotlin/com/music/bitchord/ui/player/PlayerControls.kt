@@ -441,9 +441,9 @@ internal fun PlaybackQualityLabel(
 }
 
 /**
- * The foot of the sleeve: stats for nerds while that setting is on, and under
- * them the Best Part button while there is one to offer. Either can be there
- * without the other; with neither, nothing is drawn.
+ * The foot of the sleeve: stats for nerds while that setting is on, the lyrics'
+ * sync line while its own is, and under them the Best Part button while there is
+ * one to offer. Any can be there without the others; with none, nothing is drawn.
  */
 @Composable
 internal fun SleeveNerdStats(
@@ -461,7 +461,7 @@ internal fun SleeveNerdStats(
         modifier = modifier,
     ) {
         if (showNerdStats) NerdStatsLines(song, showUpgradeMiss = !compact)
-        if (showNerdStats) lyricsStats()
+        LyricsStatsSlot(lyricsStats)
         bestPart()
     }
 }

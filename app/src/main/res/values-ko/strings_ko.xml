@@ -1099,4 +1099,6 @@
     <string name="lossless_cut_warning_body">노래를 바로 시작하려고 먼저 일반 음원(Opus)으로 재생하고, FLAC 음원이 준비되면 바꿔요. 바뀌는 순간에 소리가 잠깐 멈추거나 끊길 수 있어요.\n\n끊김을 줄이려면 설정 › 재생 › 무손실 재생에서 다음 곡 미리 받기나 무손실 기다리기를 켜 보세요.</string>
     <string name="lossless_cut_warning_confirm">켜기</string>
     <string name="lossless_cut_warning_dont_show">다시 보지 않기</string>
+    <string name="ko_lyrics_sync_stats">가사 싱크 정보 표시</string>
+    <string name="ko_lyrics_sync_stats_subtitle">플레이어에 가사 제공처, 마지막 줄 뒤에 남는 시간, 싱크 값을 보여줘요</string>
 </resources>

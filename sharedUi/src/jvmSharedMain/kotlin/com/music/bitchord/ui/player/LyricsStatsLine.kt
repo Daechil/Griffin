@@ -24,7 +24,7 @@ import org.jetbrains.compose.resources.stringResource
 import java.util.Locale
 
 /**
- * KO: the lyrics' line in Stats for nerds: where they came from and how long a cut they were timed to, how long the
+ * KO: the lyrics' line under Stats for nerds: where they came from and how long a cut they were timed to, how long the
  * song goes on after the last line, and the listener's own offset. Styled as
  * the Automix line above it.
  */
@@ -40,6 +40,13 @@ internal fun LyricsStatsLine(trackKey: String, source: LyricsSource?, lyrics: Li
         overflow = TextOverflow.Ellipsis,
         textAlign = TextAlign.Center,
     )
+}
+
+/** [LyricsStatsLine]'s place on the player, empty unless its own setting is on. */
+@Composable
+internal fun LyricsStatsSlot(line: @Composable () -> Unit) {
+    val shown by PlayerSettings.showLyricsSyncStats.collectAsStateWithLifecycle()
+    if (shown) line()
 }
 
 /** Every time in it reads in the same unit. Right after a track change the sync is still the last song's: only the global part of it holds for [trackKey]. */

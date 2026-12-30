@@ -2418,6 +2418,25 @@ fun SettingsScreen(
                     onClick = { AppSettings.setShowNerdStats(!nerdStats) },
                 )
             }
+            griffin {
+                // KO: the lyrics' line that is under the stats above, on the player.
+                val lyricsSyncStatsTitle = stringResource(R.string.ko_lyrics_sync_stats)
+                row(lyricsSyncStatsTitle, "lyrics", "sync", "stats", "debug", "가사", "싱크", "통계") {
+                    val lyricsSyncStats by AppSettings.showLyricsSyncStats.collectAsStateWithLifecycle()
+                    SettingsRow(
+                        icon = com.music.bitchord.ui.icons.BitChordIcons.Lyrics,
+                        title = lyricsSyncStatsTitle,
+                        subtitle = stringResource(R.string.ko_lyrics_sync_stats_subtitle),
+                        trailing = {
+                            IosSwitch(
+                                checked = lyricsSyncStats,
+                                onCheckedChange = AppSettings::setShowLyricsSyncStats,
+                            )
+                        },
+                        onClick = { AppSettings.setShowLyricsSyncStats(!lyricsSyncStats) },
+                    )
+                }
+            }
         }
 
 

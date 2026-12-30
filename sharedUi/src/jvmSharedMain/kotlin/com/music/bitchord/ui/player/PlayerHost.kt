@@ -374,6 +374,8 @@ interface PlayerSettingsSource {
     /** Turns [LocalPlayerChrome] off: glyphs and text over the artwork in plain white. */
     val disableBlendEffects: StateFlow<Boolean>
     val showNerdStats: StateFlow<Boolean>
+    /** KO: whether [LyricsStatsLine] is on the player. */
+    val showLyricsSyncStats: StateFlow<Boolean>
     /** Whether the "Best Part" button is offered on the artwork. */
     val showBestPart: StateFlow<Boolean>
     /** Whether the output / Listen Together pill sits under the transport. */

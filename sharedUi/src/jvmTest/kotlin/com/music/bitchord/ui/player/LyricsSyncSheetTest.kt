@@ -58,11 +58,14 @@ class LyricsSyncSheetTest {
     private val songB = "bbbbbbbbbbb"
     private val sync = MutableStateFlow(AppliedLyricsSync(trackKey = songA, now = SyncNow(lyricsId = "L1")))
 
+    private val statsShown = MutableStateFlow(false)
+
     /** The app's side of the two saves, by the same rules, over [sync]. */
     private val settings = proxy<PlayerSettingsSource> { name, args ->
         when (name) {
             "getAppliedLyricsSync" -> sync
             "getReduceAnimation" -> MutableStateFlow(false)
+            "getShowLyricsSyncStats" -> statsShown
             "setGlobalLyricsSync" -> sync.value = sync.value.copy(globalMs = args[0] as Int)
             "setSongLyricsSync" -> {
                 val now = sync.value
@@ -203,6 +206,20 @@ class LyricsSyncSheetTest {
             val next = text.replace(',', '.')
             assertTrue("+0.2" in next && "+1.3" !in next && "(" !in next, next)
         }
+    }
+
+    @Test
+    fun `the stats line is there only while its own setting is on, whatever Stats for nerds says`() {
+        for (on in listOf(false, true, false)) {
+            statsShown.value = on
+            var drawn = false
+            // Anything else it read, Stats for nerds above all, would fail as not expected.
+            compose({ LyricsStatsSlot { drawn = true } }) { assertEquals(on, drawn) }
+        }
+        val sleeve = File("src/jvmSharedMain/kotlin/com/music/bitchord/ui/player/PlayerControls.kt").readText()
+            .substringAfter("internal fun SleeveNerdStats(").substringBefore("private fun NerdStatsLines(")
+        assertTrue("\n        LyricsStatsSlot(lyricsStats)" in sleeve.replace("\r", ""))
+        assertEquals(1, Regex("lyricsStats\\b(?!:)").findAll(sleeve).count(), "nowhere else")
     }
 
     @OptIn(InternalComposeUiApi::class)

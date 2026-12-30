@@ -566,6 +566,9 @@ object AppSettings {
     /** Put the playing track's codec, bitrate and sample rate on the player. */
     val showNerdStats = MutableStateFlow(false)
 
+    /** KO: put where the lyrics came from and their sync on the player. A setting of its own, whatever [showNerdStats] is. */
+    val showLyricsSyncStats = MutableStateFlow(false)
+
     /**
      * The "Best Part" button on the player's artwork, which skips to the part of
      * the song listeners replay most. On unless turned off.
@@ -1984,6 +1987,7 @@ object AppSettings {
         shuffleEnabled.value = prefs.getBoolean(KEY_SHUFFLE_ENABLED, false)
         repeatMode.value = prefs.getInt(KEY_REPEAT_MODE, Player.REPEAT_MODE_OFF)
         showNerdStats.value = prefs.getBoolean(KEY_NERD_STATS, false)
+        showLyricsSyncStats.value = prefs.getBoolean(KEY_LYRICS_SYNC_STATS, false)
         showBestPart.value = prefs.getBoolean(KEY_BEST_PART, true)
         showListenTogetherButton.value = prefs.getBoolean(KEY_LISTEN_TOGETHER_BUTTON, false)
         keepScreenOn.value = prefs.getBoolean(KEY_KEEP_SCREEN_ON, false)
@@ -2662,6 +2666,11 @@ object AppSettings {
     fun setShowNerdStats(value: Boolean) {
         showNerdStats.value = value
         prefs.edit().putBoolean(KEY_NERD_STATS, value).apply()
+    }
+
+    fun setShowLyricsSyncStats(value: Boolean) {
+        showLyricsSyncStats.value = value
+        prefs.edit().putBoolean(KEY_LYRICS_SYNC_STATS, value).apply()
     }
 
     fun setShowBestPart(value: Boolean) {
@@ -4614,6 +4623,7 @@ object AppSettings {
     private const val KEY_LYRICS_SUB_SIZE = "ko_lyrics_sub_size"
     private const val KEY_AHEAD_LIVE_UPDATES = "ko_ahead_live_updates"
     private const val KEY_WAVEFORM_PLAYED = "ko_waveform_played"
+    private const val KEY_LYRICS_SYNC_STATS = "ko_show_lyrics_sync_stats"
     private const val KEY_LYRICS_SOURCES = "lyrics_sources"
     private const val KEY_LYRICS_SOURCES_SEEN = "lyrics_sources_seen"
     private const val KEY_LYRICS_SOURCE_ORDER = "lyrics_source_order"

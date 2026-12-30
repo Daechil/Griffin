@@ -1100,4 +1100,6 @@ Adding: %4$s
     <string name="lossless_cut_warning_body">Songs start right away in regular audio (Opus) and switch to FLAC once it’s ready. You may hear a brief pause or cut at the switch.\n\nTo reduce it, turn on Read ahead or Wait for lossless in Settings › Playback › Lossless playback.</string>
     <string name="lossless_cut_warning_confirm">Turn on</string>
     <string name="lossless_cut_warning_dont_show">Don’t show again</string>
+    <string name="ko_lyrics_sync_stats">Show lyrics sync info</string>
+    <string name="ko_lyrics_sync_stats_subtitle">Lyrics source, time after the last line and sync value on the player</string>
 </resources>
