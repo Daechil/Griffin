@@ -60,7 +60,7 @@ object LyricsSync {
         /** The lyrics last put up, and their song: they can arrive on either side of the song itself. */
         val shownFor: String? = null,
         val lyricsId: String? = null,
-        /** Set while the cache is asked whose sound an item just put in holds. */
+        /** Set while the cache is asked whose sound an item just put in or started holds. */
         val asked: Asked? = null,
     ) {
         val audioKey: String? get() = sounds.of(trackKey)
@@ -111,9 +111,41 @@ object LyricsSync {
         prefs?.edit()?.putBoolean(KEY_AUTO, on)?.apply()
     }
 
+    /** The service moved to [item], or started the same song anew from it. Said more than once a start. */
+    fun trackStarted(item: MediaItem) {
+        val uri = item.localConfiguration?.uri ?: return trackChanged(item.mediaId)
+        trackChanged(item.mediaId, uri.toString(), QualityUpgrade.forcedStream(uri)) { AudioCache.heldByYouTube(AudioCache.cacheKeyOf(uri)) }
+    }
+
     /** The service moved to [trackKey]. Its sound is what [soundChanged] said as it was opened, if it was. */
     fun trackChanged(trackKey: String?) = playing.update {
         if (it.trackKey == trackKey) it else it.copy(trackKey = trackKey, sounds = it.sounds.without(it.trackKey), hold = null, measured = emptySet(), asked = null)
+    }
+
+    /**
+     * As [trackChanged], from the item at [uri]. A song read from the cache alone is
+     * never opened, so the cache is asked where nothing else has said whose sound it
+     * is; the job is that asking. Another copy of the song playing is that song
+     * started anew, while the same one is only on repeat and keeps all there is.
+     */
+    internal fun trackChanged(trackKey: String, uri: String, forced: SourceStream? = null, heldByYouTube: () -> Boolean): Job? {
+        var askCache = false
+        // Not the stream chosen for the track before: whether it filled the cached bytes too is not known.
+        val settled = TrackSounds.keyOfRendition(trackKey, uri, forced, chosen = null, substitute = false) {
+            askCache = true
+            false
+        }
+        trackChanged(trackKey)
+        playing.update {
+            when {
+                it.trackKey != trackKey -> it
+                it.sounds.isCopy(trackKey, uri) -> it.copy(sounds = it.sounds.started(trackKey, uri, settled))
+                else -> it.copy(sounds = it.sounds.started(trackKey, uri, settled), hold = null, measured = emptySet(), asked = null)
+            }
+        }
+        val now = playing.value
+        if (!askCache || now.trackKey != trackKey || now.audioKey != null || now.asked?.trackKey == trackKey) return null
+        return askWhose(trackKey, uri, heldByYouTube)
     }
 
     /** [uri] of [trackKey] was opened and [stream] came, or YouTube's own without one. Said by the loader, for the next song too. */

@@ -13,8 +13,11 @@ import com.music.bitchord.playback.StreamContainer
  */
 internal data class TrackSounds(private val tracks: Map<String, Rendition> = emptyMap()) {
 
-    /** The copy a track is played from: its [tag] in the address, and the sound in it once that is known. */
-    data class Rendition(val tag: String, val audioKey: String?)
+    /**
+     * The copy a track is played from: its [tag] in the address, and the sound in it once that is known.
+     * [other] is the last one opened under another tag, which may be the track about to start anew.
+     */
+    data class Rendition(val tag: String, val audioKey: String?, val other: Rendition? = null)
 
     fun of(trackKey: String?): String? = tracks[trackKey]?.audioKey
 
@@ -24,14 +27,29 @@ internal data class TrackSounds(private val tracks: Map<String, Rendition> = emp
      * started anew: which cannot be told, so neither is claimed.
      */
     fun served(trackKey: String, uri: String, audioKey: String?): TrackSounds {
-        val tag = parameter(uri, QualityUpgrade.MARKER)
-        val current = tracks[trackKey]?.tag ?: tag
-        return with(trackKey, Rendition(current, audioKey.takeIf { tag == current }))
+        val opened = Rendition(tagOf(uri), audioKey)
+        val current = tracks[trackKey]
+        return with(trackKey, if (current == null || current.tag == opened.tag) opened else Rendition(current.tag, null, opened))
     }
+
+    /**
+     * The item at [uri] is where [trackKey] starts. What an open has said of that very
+     * copy holds: it can come first, and one song on repeat opens nothing. Otherwise
+     * it is what the address itself [settled], or not known.
+     */
+    fun started(trackKey: String, uri: String, settled: String?): TrackSounds {
+        val tag = tagOf(uri)
+        val current = tracks[trackKey]
+        val known = if (current?.tag == tag) current.audioKey else current?.other?.takeIf { it.tag == tag }?.audioKey
+        return with(trackKey, Rendition(tag, known ?: settled))
+    }
+
+    /** Whether [uri] is the copy of [trackKey] that is there already. */
+    fun isCopy(trackKey: String, uri: String): Boolean = tracks[trackKey]?.tag == tagOf(uri)
 
     /** [uri] took the place of the item playing. The same copy, only opened as a manifest this time, sounds the same. */
     fun installed(trackKey: String, uri: String, audioKey: String?): TrackSounds {
-        val tag = parameter(uri, QualityUpgrade.MARKER)
+        val tag = tagOf(uri)
         if (audioKey == null && StreamContainer.hasManifestReopenMarker(uri) && tracks[trackKey]?.tag == tag) return this
         return with(trackKey, Rendition(tag, audioKey))
     }
@@ -79,6 +97,9 @@ internal data class TrackSounds(private val tracks: Map<String, Rendition> = emp
             heldByYouTube() -> audioKeyOf(trackKey, null)
             else -> null
         }
+
+        /** A file on the device is a copy of its own, whatever was streamed of the same track. */
+        private fun tagOf(uri: String): String = if (uri.startsWith("bitchord:")) parameter(uri, QualityUpgrade.MARKER) else uri
 
         /** By hand rather than with Uri, so that all of this runs in a plain test. */
         private fun parameter(uri: String, name: String): String =

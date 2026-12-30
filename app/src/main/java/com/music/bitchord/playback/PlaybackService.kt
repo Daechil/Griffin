@@ -10418,7 +10418,7 @@ class PlaybackService : MediaLibraryService() {
         }
         // So a translation stored while this plays can be listed under its name.
         com.music.bitchord.download.TranslationStatus.remember(currentSong.videoId, currentSong.title, currentSong.artist)
-        com.music.bitchord.lyricsync.LyricsSync.trackChanged(currentSong.videoId)
+        player?.currentMediaItem?.let(com.music.bitchord.lyricsync.LyricsSync::trackStarted) // KO
         player?.currentMediaItem?.let { item -> com.music.bitchord.data.lyrics.sync.VideoPair.playing(currentSong) { StreamChoice.isSubstitute(currentSong.videoId) || MusicOnlyPlayback.wants(item) } }
         com.music.bitchord.lockscreen.NowPlayingLyrics.playingNow(currentSong.videoId)
 

@@ -6,6 +6,8 @@ import com.music.bitchord.data.lyrics.sync.AutoSync
 import com.music.bitchord.data.lyrics.sync.SongOffset
 import com.music.bitchord.data.lyrics.sync.SongSyncRecord
 import com.music.bitchord.data.lyrics.sync.SyncOffsets
+import com.music.bitchord.data.sources.SourceStream
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -50,6 +52,10 @@ class SoundChangeSyncTest {
 
     private fun swapped(to: String = flac) = LyricsSync.soundChanged(song, upgraded, to, installed = true)
     private fun found(ms: Int, to: String = flac) = AudioDelta(to, ms, 0.99, algo = 1, at = 1L, verified = false)
+    private fun finish(asking: Job?) = runBlocking { withTimeout(5_000) { asking!!.join() } }
+
+    /** [trackKey] starts at [uri] with no open to say whose sound it is, and the cache has answered. */
+    private fun starts(trackKey: String, uri: String, held: Boolean) = finish(LyricsSync.trackChanged(trackKey, uri) { held })
     private fun audioKey() = LyricsSync.current().now.audioKey
 
     /** What an automatic value of 1.5 s, measured on YouTube's sound, comes to now. */
@@ -164,9 +170,107 @@ class SoundChangeSyncTest {
         assertEquals(yt, audioKey())
         LyricsSync.trackChanged(other)
         assertEquals("addon:one:9", audioKey())
-        LyricsSync.trackChanged(song)
+        starts(song, plain, held = false)
         assertNull("nothing opened it again: from disk, by who knows whom", audioKey())
         assertFalse(LyricsSync.measurementBegins(song, flac, sameLength = true))
+    }
+
+    @Test
+    fun `a song played from the cache alone has YouTube's name, and a value by hand follows the swap`() {
+        LyricsSync.trackChanged(other)
+        starts(song, plain, held = true)
+        assertEquals(yt, audioKey())
+        LyricsSync.setSongMs(song, 500)
+        assertEquals(yt, LyricsSync.current().record?.manual?.audioKey)
+        swapped()
+        LyricsSync.measurementBegins(song, flac, sameLength = true)
+        LyricsSync.measurementEnds(song, flac, found(-200))
+        assertEquals(300, LyricsSync.current().appliedMs)
+    }
+
+    @Test
+    fun `a song started anew after a swap loses the lossless name, and may be measured again`() {
+        swapped()
+        assertTrue(LyricsSync.measurementBegins(song, flac, sameLength = true))
+        LyricsSync.measurementEnds(song, flac, found(250))
+        val answer = CountDownLatch(1)
+        val asking = LyricsSync.trackChanged(song, plain) { answer.await(); true }
+        assertNull("not the last play's while the cache is asked", audioKey())
+        assertNull("the service says it twice, and it is asked once", LyricsSync.trackChanged(song, plain) { error("asked again") })
+        answer.countDown()
+        finish(asking)
+        assertEquals(yt, audioKey())
+        LyricsSync.setSongMs(song, 1_000)
+        assertEquals(yt, LyricsSync.current().record?.manual?.audioKey)
+        swapped()
+        assertEquals(1_250, LyricsSync.current().appliedMs)
+        assertTrue("another play, other proof", LyricsSync.measurementBegins(song, flac, sameLength = true))
+        LyricsSync.measurementEnds(song, flac, found(255))
+        assertTrue(LyricsSync.current().record!!.deltas.single().verified)
+    }
+
+    @Test
+    fun `one song on repeat plays the same item, and keeps its name and what was measured`() {
+        swapped()
+        assertTrue(LyricsSync.measurementBegins(song, flac, sameLength = true))
+        LyricsSync.measurementEnds(song, flac, found(250))
+        repeat(2) { assertNull(LyricsSync.trackChanged(song, upgraded) { error("nothing to ask") }) }
+        assertEquals(flac, audioKey())
+        assertFalse("the same bytes", LyricsSync.measurementBegins(song, flac, sameLength = true))
+    }
+
+    @Test
+    fun `what was opened before the service said the song had started counts`() {
+        LyricsSync.soundChanged(other, "bitchord://watch?v=$other", "addon:one:9")
+        assertNull(LyricsSync.trackChanged(other, "bitchord://watch?v=$other") { error("it is known") })
+        assertEquals("the next song, opened ahead", "addon:one:9", audioKey())
+        LyricsSync.trackChanged(song)
+        swapped()
+        LyricsSync.soundChanged(song, plain, "addon:one:9")
+        assertNull("whose turn it is cannot be told yet", audioKey())
+        assertNull(LyricsSync.trackChanged(song, plain) { error("it is known") })
+        assertEquals("the same song anew, opened ahead", "addon:one:9", audioKey())
+    }
+
+    @Test
+    fun `where the cache does not know either, nothing is claimed and nothing moves`() {
+        LyricsSync.trackChanged(other)
+        starts(song, plain, held = false)
+        LyricsSync.setSongMs(song, 500)
+        assertNull(LyricsSync.current().record?.manual?.audioKey)
+        swapped()
+        LyricsSync.measurementBegins(song, flac, sameLength = true)
+        LyricsSync.measurementEnds(song, flac, found(-200))
+        assertEquals(500, LyricsSync.current().appliedMs)
+        starts(song, plain, held = true)
+        assertEquals(yt, audioKey())
+        assertNull("a value saved without a name is not given one", LyricsSync.current().record?.manual?.audioKey)
+        assertEquals(500, LyricsSync.current().appliedMs)
+    }
+
+    @Test
+    fun `the open that comes after the start says more than the cache`() {
+        LyricsSync.trackChanged(other)
+        val answer = CountDownLatch(1)
+        val asking = LyricsSync.trackChanged(song, plain) { answer.await(); true }
+        LyricsSync.soundChanged(song, plain, "addon:one:9")
+        answer.countDown()
+        finish(asking)
+        assertEquals("addon:one:9", audioKey())
+    }
+
+    @Test
+    fun `an address that names its sound is taken at its word, and a file has another than the stream`() {
+        LyricsSync.trackChanged(other)
+        val stream = SourceStream("https://example.invalid/x", sourceConfigId = "one", sourceTrackId = "42")
+        assertNull(LyricsSync.trackChanged(song, upgraded, stream) { error("it is known") })
+        assertEquals("back to a song that was swapped", flac, audioKey())
+        assertNull(LyricsSync.trackChanged(song, "$plain&direct_youtube=1&q=original") { error("it is known") })
+        assertEquals("reverted by hand", yt, audioKey())
+        starts(song, plain, held = true)
+        assertEquals(yt, audioKey())
+        starts(song, "file:///music/a.flac", held = false)
+        assertNull("downloaded since", audioKey())
     }
 
     @Test
