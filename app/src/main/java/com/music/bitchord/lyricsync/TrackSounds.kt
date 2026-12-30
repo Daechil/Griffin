@@ -94,6 +94,8 @@ internal data class TrackSounds(private val tracks: Map<String, Rendition> = emp
             // The address names an upgrade whose stream is gone: whatever comes is new.
             parameter(uri, QualityUpgrade.MARKER).isNotEmpty() -> null
             chosen != null -> audioKeyOf(trackKey, chosen.takeIf { substitute })
+            // Neither a file nor a source's own song can be YouTube's bytes in the cache.
+            !uri.startsWith("bitchord:") || !isYouTube(trackKey) -> null
             heldByYouTube() -> audioKeyOf(trackKey, null)
             else -> null
         }

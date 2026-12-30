@@ -19,6 +19,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.CyclicBarrier
+import java.util.concurrent.Executors
 
 /** What the lyrics do as the sound under them changes. The player's position is no part of it. */
 class SoundChangeSyncTest {
@@ -260,6 +262,31 @@ class SoundChangeSyncTest {
     }
 
     @Test
+    fun `an open at the same moment as the start says more than the cache, whichever comes first`() {
+        val loader = Executors.newSingleThreadExecutor()
+        try {
+            repeat(20_000) {
+                LyricsSync.trackChanged(other)
+                val together = CyclicBarrier(2)
+                val opened = loader.submit { together.await(); LyricsSync.soundChanged(song, plain, "addon:one:9") }
+                together.await()
+                val asking = LyricsSync.trackChanged(song, plain) { true }
+                opened.get()
+                asking?.let { finish(it) }
+                assertEquals("start $it", "addon:one:9", audioKey())
+            }
+        } finally {
+            loader.shutdownNow()
+        }
+    }
+
+    @Test
+    fun `a source's own song starts without asking the cache`() {
+        assertNull(LyricsSync.trackChanged("source:one:42", "bitchord://source?s=one&t=42") { error("not YouTube's") })
+        assertNull(audioKey())
+    }
+
+    @Test
     fun `an address that names its sound is taken at its word, and a file has another than the stream`() {
         LyricsSync.trackChanged(other)
         val stream = SourceStream("https://example.invalid/x", sourceConfigId = "one", sourceTrackId = "42")
@@ -269,7 +296,7 @@ class SoundChangeSyncTest {
         assertEquals("reverted by hand", yt, audioKey())
         starts(song, plain, held = true)
         assertEquals(yt, audioKey())
-        starts(song, "file:///music/a.flac", held = false)
+        assertNull(LyricsSync.trackChanged(song, "file:///music/a.flac") { error("a file is not in the cache") })
         assertNull("downloaded since", audioKey())
     }
 

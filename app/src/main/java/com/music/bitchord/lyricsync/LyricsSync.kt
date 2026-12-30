@@ -30,6 +30,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.launch
 import java.io.File
 import java.util.UUID
@@ -64,6 +65,9 @@ object LyricsSync {
         val asked: Asked? = null,
     ) {
         val audioKey: String? get() = sounds.of(trackKey)
+
+        fun movedTo(next: String?): Playing =
+            if (trackKey == next) this else copy(trackKey = next, sounds = sounds.without(trackKey), hold = null, measured = emptySet(), asked = null)
     }
 
     /** Not a data class: each is told from the next by being itself. */
@@ -118,9 +122,7 @@ object LyricsSync {
     }
 
     /** The service moved to [trackKey]. Its sound is what [soundChanged] said as it was opened, if it was. */
-    fun trackChanged(trackKey: String?) = playing.update {
-        if (it.trackKey == trackKey) it else it.copy(trackKey = trackKey, sounds = it.sounds.without(it.trackKey), hold = null, measured = emptySet(), asked = null)
-    }
+    fun trackChanged(trackKey: String?) = playing.update { it.movedTo(trackKey) }
 
     /**
      * As [trackChanged], from the item at [uri]. A song read from the cache alone is
@@ -135,17 +137,15 @@ object LyricsSync {
             askCache = true
             false
         }
-        trackChanged(trackKey)
-        playing.update {
-            when {
-                it.trackKey != trackKey -> it
-                it.sounds.isCopy(trackKey, uri) -> it.copy(sounds = it.sounds.started(trackKey, uri, settled))
-                else -> it.copy(sounds = it.sounds.started(trackKey, uri, settled), hold = null, measured = emptySet(), asked = null)
-            }
+        val asked = Asked(trackKey)
+        // All in one step: the loader names the sound from its own thread, and must not be able to between the look and the asking.
+        val now = playing.updateAndGet {
+            val moved = it.movedTo(trackKey)
+            val sounds = moved.sounds.started(trackKey, uri, settled)
+            val started = if (moved.sounds.isCopy(trackKey, uri)) moved.copy(sounds = sounds) else moved.copy(sounds = sounds, hold = null, measured = emptySet(), asked = null)
+            if (askCache && started.audioKey == null && started.asked?.trackKey != trackKey) started.copy(asked = asked) else started
         }
-        val now = playing.value
-        if (!askCache || now.trackKey != trackKey || now.audioKey != null || now.asked?.trackKey == trackKey) return null
-        return askWhose(trackKey, uri, heldByYouTube)
+        return if (now.asked === asked) answer(asked, uri, heldByYouTube) else null
     }
 
     /** [uri] of [trackKey] was opened and [stream] came, or YouTube's own without one. Said by the loader, for the next song too. */
@@ -175,14 +175,17 @@ object LyricsSync {
     internal fun askWhose(trackKey: String, uri: String, heldByYouTube: () -> Boolean): Job {
         val asked = Asked(trackKey)
         playing.update { it.copy(asked = asked) }
-        return scope.launch(Dispatchers.IO) {
-            val held = runCatching(heldByYouTube).getOrDefault(false)
-            playing.update {
-                when {
-                    it.asked !== asked -> it
-                    held -> it.copy(sounds = it.sounds.installed(trackKey, uri, TrackSounds.audioKeyOf(trackKey, null)), asked = null)
-                    else -> it.copy(asked = null)
-                }
+        return answer(asked, uri, heldByYouTube)
+    }
+
+    /** Asks the cache for [asked], which counts only while it is still the one set. */
+    private fun answer(asked: Asked, uri: String, heldByYouTube: () -> Boolean): Job = scope.launch(Dispatchers.IO) {
+        val held = runCatching(heldByYouTube).getOrDefault(false)
+        playing.update {
+            when {
+                it.asked !== asked -> it
+                held -> it.copy(sounds = it.sounds.installed(asked.trackKey, uri, TrackSounds.audioKeyOf(asked.trackKey, null)), asked = null)
+                else -> it.copy(asked = null)
             }
         }
     }

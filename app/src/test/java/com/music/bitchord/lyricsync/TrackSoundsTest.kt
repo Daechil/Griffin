@@ -68,6 +68,16 @@ class TrackSoundsTest {
     }
 
     @Test
+    fun `the cache is asked only about a YouTube song that is streamed`() {
+        fun key(trackKey: String, uri: String, forced: SourceStream? = null) =
+            TrackSounds.keyOfRendition(trackKey, uri, forced, chosen = null, substitute = false) { error("asked for $uri") }
+        assertNull("a file", key(song, "file:///music/a.flac"))
+        assertNull("a file of another app", key(song, "content://media/external/audio/1"))
+        assertNull("a source's own song", key("source:one:42", "bitchord://source?s=one&t=42"))
+        assertEquals("what is known without it still counts", "addon:one:42", key("source:one:42", "bitchord://source?s=one&t=42", stream("42")))
+    }
+
+    @Test
     fun `recovering onto whatever comes next is not known until it has come`() {
         val broken = TrackSounds().opens(plain, stream("42"))
         val waiting = broken.puts(plain)
