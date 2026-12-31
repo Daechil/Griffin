@@ -165,6 +165,13 @@ class ManifestFileTest {
     }
 
     @Test
+    fun `a saved manifest that holds something else is refused rather than read as audio`() = runBlocking {
+        for (body in listOf("fLaC and the rest of a file", "ID3 and the rest of a file", """{"error":"expired"}""", "")) {
+            assertNull(body, Downloader.probe(saved(body), emptyMap(), "flac"))
+        }
+    }
+
+    @Test
     fun `a manifest the app saved downloads as the whole track in flac`() = runBlocking {
         val url = saved(mpd(serveSegments()))
         val probe = Downloader.probe(url, emptyMap(), "flac") as Downloader.Probe.Manifest

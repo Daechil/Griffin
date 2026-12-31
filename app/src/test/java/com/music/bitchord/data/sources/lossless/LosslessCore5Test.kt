@@ -487,7 +487,7 @@ class LosslessCore5Test {
             assertEquals("Qobuz must not be called once Tidal answered", 0, qobuz.searchCount)
         }
 
-        // 3. forDownload bitExact path: Tidal hit returns immediately without calling Qobuz; miss moves sequentially to Qobuz.
+        // 3. forDownload bitExact path: Qobuz is compared after a Tidal hit and asked after a miss, always sequentially; a tie stays with Tidal.
         run {
             val active = AtomicInteger(0)
             val maxConcurrent = AtomicInteger(0)
@@ -503,7 +503,8 @@ class LosslessCore5Test {
             )
             assertEquals("Tidal", outcome.premium?.first?.displayName)
             assertEquals(1, tidal.searchCount)
-            assertEquals("Qobuz must not be called on download when Tidal succeeded", 0, qobuz.searchCount)
+            assertEquals("Qobuz may hold a higher resolution, so it is compared", 1, qobuz.searchCount)
+            assertEquals(1, maxConcurrent.get())
         }
 
         run {

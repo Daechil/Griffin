@@ -765,7 +765,9 @@ object SourceResolver {
      *  1. **Bit-exact, in rank order** — on the Lossless rung only, since that
      *     is the only rung asking for it. The first source that hands back a
      *     genuinely lossless file wins outright and nothing else is asked: it is
-     *     the whole point of the setting and no bitrate competes with it.
+     *     the whole point of the setting and no bitrate competes with it. The
+     *     built-in pair is the exception: Tidal's copy is weighed against a
+     *     higher resolution Qobuz might hold, as an upgrade weighs them.
      *  2. **The best lossy copy otherwise.** A lossless source that settled for
      *     a transcode is not thereby wasted — its offer is kept and weighed
      *     against what the lossy sources hold, and the better rendition wins on
@@ -988,7 +990,8 @@ object SourceResolver {
 
     // GRIFFIN: non-Zarz bit-exact sources run concurrently upfront, while built-in Zarz
     // lossless sources (Tidal/Qobuz) run sequentially in priority order to prevent
-    // simultaneous duplicate calls and double 429 hits against api.zarz.moe.
+    // simultaneous duplicate calls and double 429 hits against api.zarz.moe. A built-in
+    // hit is held while a later built-in could still beat it, by the rules [bestAcross] uses.
     internal suspend fun resolveBitExactForDownload(
         bitExact: List<MusicSource>,
         target: TrackMatcher.Target,
@@ -999,32 +1002,31 @@ object SourceResolver {
     ): BitExactOutcome = coroutineScope {
         val failed = failedSourcesFor(target)
         val eligible = bitExact.filterNot { it.configId in failed }
+        suspend fun lookUp(source: MusicSource, baseline: MatchedStream? = null): MatchedStream? =
+            matchAndStream(
+                source,
+                target,
+                request,
+                waitForAll = true,
+                strictLength = strictLength,
+                baseline = baseline,
+            )?.let { matched -> keep(matched.stream)?.let { matched.copy(stream = it) } }
         val parallelRuns = eligible
             .filterNot { it.kind.isLossless }
-            .associateWith { source ->
-                async {
-                    matchAndStream(
-                        source,
-                        target,
-                        request,
-                        waitForAll = true,
-                        strictLength = strictLength,
-                    )?.let { keep(it.stream) }
-                }
-            }
+            .associateWith { source -> async { lookUp(source) } }
+        var held: Pair<MusicSource, MatchedStream>? = null
         var bestLossy: Pair<MusicSource, SourceStream>? = null
         try {
             for (source in eligible) {
-                val stream = if (source.kind.isLossless) {
-                    val fetch: suspend () -> SourceStream? = {
-                        matchAndStream(
-                            source,
-                            target,
-                            request,
-                            waitForAll = true,
-                            strictLength = strictLength,
-                        )?.let { keep(it.stream) }
-                    }
+                val baseline = held?.second
+                if (baseline != null &&
+                    (!source.kind.isLossless || !providerCanPotentiallyBeat(source, baseline, target))
+                ) {
+                    continue
+                }
+                val matched = if (source.kind.isLossless) {
+                    // Whatever goes wrong here must not cost the copy already held.
+                    val fetch: suspend () -> MatchedStream? = { attempt(source) { lookUp(source, baseline) } }
                     if (until == null) {
                         fetch()
                     } else {
@@ -1051,8 +1053,13 @@ object SourceResolver {
                         }
                     }
                 } ?: continue
+                val stream = matched.stream
                 if (stream.format.isLossless == true || stream.format.isDolbyAtmos) {
-                    return@coroutineScope BitExactOutcome(premium = source to stream, bestLossy = bestLossy)
+                    if (!source.kind.isLossless) {
+                        return@coroutineScope BitExactOutcome(premium = source to stream, bestLossy = bestLossy)
+                    }
+                    if (pickBetterMatched(baseline, matched) === matched) held = source to matched
+                    continue
                 }
                 TrackLog.d(
                     TAG,
@@ -1063,7 +1070,7 @@ object SourceResolver {
         } finally {
             parallelRuns.values.forEach { it.cancel() }
         }
-        BitExactOutcome(bestLossy = bestLossy)
+        BitExactOutcome(premium = held?.let { (source, matched) -> source to matched.stream }, bestLossy = bestLossy)
     }
 
     /**

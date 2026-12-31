@@ -308,9 +308,11 @@ object Downloader {
         runCatchingCancellable {
             // KO: Tidal's manifests arrive as text and are kept in a file, so
             // there is nothing to ask the network for. Refused here, every track
-            // only Tidal had was saved from YouTube instead. No other file is read.
+            // only Tidal had was saved from YouTube instead. No other file is read,
+            // and one that holds anything but a manifest is not a stream.
             if (url.startsWith("file:")) {
                 return@runCatchingCancellable sniff(LosslessManifests.read(url).toByteArray(), "", statedCodec, null)
+                    as? Probe.Manifest
             }
             val request = Request.Builder().url(url)
                 .header("Range", "bytes=0-${PROBE_BYTES - 1}")

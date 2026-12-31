@@ -258,6 +258,10 @@ class StreamBestEarlyExitTest {
             val actual = providers.flatMap { it.rows }.single { it.videoId == picked.url }
             assertEquals("catalogue $i", old.first.song.albumName, actual.albumName)
             assertFalse("catalogue $i", SourceResolver.isBetter(old.second, picked.format))
+            // A download has to land on the copy an upgrade would.
+            val upgrade = SourceResolver.bestAcross(providers, movie, StreamRequest.Lossless, waitForAll = true)!!.second
+            val download = SourceResolver.resolveBitExactForDownload(providers, movie, StreamRequest.Lossless, strictLength = true)
+            assertEquals("download of catalogue $i", upgrade.url, download.premium?.second?.url)
         }
     }
 
