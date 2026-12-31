@@ -1,9 +1,11 @@
 package com.music.bitchord.data.sources
 
 import com.music.bitchord.data.model.Song
+import com.music.bitchord.data.normalizeMusicText
+import com.music.bitchord.data.strip
 import kotlin.math.abs
-import java.text.Normalizer
 import java.util.Locale
+import com.music.bitchord.data.foldLatin as foldAccents
 
 /**
  * Decides whether one catalogue's track is the same recording as another's,
@@ -114,7 +116,7 @@ object TrackMatcher {
 
     /** The first credited artist — who a catalogue is most likely to file the track under. */
     fun primaryArtist(artist: String): String {
-        val primary = normalize(artist).split(ARTIST_SEPARATORS).firstOrNull()?.trim().orEmpty()
+        val primary = normalize(artist).trim().split(ARTIST_SEPARATORS).firstOrNull()?.trim().orEmpty()
         return primary.takeUnless { it in YOUTUBE_TYPE_LABELS }.orEmpty()
     }
 
@@ -188,7 +190,7 @@ object TrackMatcher {
             .map { it.song }
             .mapNotNull { candidate ->
                 val got = parseTitle(candidate.title, candidate.artist)
-                if (wanted.core != got.core || wanted.versions != got.versions) return@mapNotNull null
+                if (!sameCore(wanted, got) || wanted.versions != got.versions) return@mapNotNull null
                 val artist = artistScore(target.artist, candidate.artist) ?: return@mapNotNull null
                 val duration = target.durationSec?.let { expected ->
                     secondsOf(candidate.durationText)?.let { actual -> -abs(expected - actual) }
@@ -279,15 +281,13 @@ object TrackMatcher {
         val got = parseTitle(candidate.title, candidate.artist)
         if (wanted.core.isBlank() || got.core.isBlank()) return null
         // Same word, different script: katakana vs romaji is bridged by
-        // Hepburn transliteration; kanji has no algorithmic reading and stays
-        // exact-only. A bracketed translation is the
+        // Hepburn transliteration ([sameReading]); kanji has no algorithmic
+        // reading and stays exact-only. A bracketed translation is the
         // same title in another script: the bracket word lives in
         // [TitleParts.context], so a core appearing verbatim as the other
         // side's context is accepted — but only across scripts (CJK-only vs
         // Latin), so same-script packaging never rescues a different title.
-        if (wanted.core != got.core && romajiOf(wanted.core) != romajiOf(got.core) &&
-            !isTranslationMatch(wanted, got)
-        ) return null
+        if (!sameCore(wanted, got) && !sameReading(wanted, got) && !isTranslationMatch(wanted, got)) return null
         // Check raw fields before packaging and guest credits disappear from the parsed title.
         if (hasVoiceSynth(target.title, target.artist, target.album) !=
             hasVoiceSynth(candidate.title, candidate.artist, candidate.albumName)
@@ -442,7 +442,7 @@ object TrackMatcher {
     internal data class TitleParts(
         /** The title proper, lowercased, one entry per word. */
         val words: List<String>,
-        /** [words] with everything but letters and digits removed — what identity is compared on. */
+        /** [words] joined, without accents — what identity is compared on. */
         val core: String,
         /** Markers that mean a different take of the same song: `remix`, `live`, `acoustic`. */
         val versions: Set<String>,
@@ -450,6 +450,8 @@ object TrackMatcher {
         val context: Set<String>,
         /** KO: whose version it is, as printed: "이스마엘" in "(Vocal. 이스마엘)" and in "(이스마엘 ver.)". Must agree exactly. */
         val voices: Set<String> = emptySet(),
+        /** Whether a wave dash or a hyphen follows kana, where another listing may print `ー`: "ラ〜メン". */
+        val wave: Boolean = false,
     ) {
         /** [voices] for comparing, with no accents or spaces. */
         val voiceKeys: Set<String> get() = voices.mapTo(mutableSetOf()) { foldLatin(it.replace(" ", "")) }
@@ -533,11 +535,10 @@ object TrackMatcher {
             context -= titleWords(aside).toSet()
         }
 
-        // CJK languages do not use spaces between
-        // words. Standard word splitting and non-alphanumeric filtering fragment
-        // these titles into empty or broken strings, so CJK titles keep their
-        // raw character sequence intact (stripping only punctuation and whitespace).
-        val containsCJK = text.any { Character.UnicodeBlock.of(it) in CJK_BLOCKS }
+        // A CJK title is split and joined back like any other, so spacing does
+        // not count and a bare "밤 Remix" gives up its marker. Only the labels
+        // that may come off its end are fewer.
+        val trailingNoise = if (containsCJKChar(text)) CJK_TRAILING_NOISE else TRAILING_NOISE
 
         var words = titleWords(text)
         // "Paniyon Sa Full Song", "Tum Hi Ho Audio" — an upload's trailing
@@ -551,30 +552,36 @@ object TrackMatcher {
         // its name.
         while (words.size > 1) {
             val last = words.last()
-            if (last in TRAILING_NOISE) words = words.dropLast(1)
+            if (last in trailingNoise) words = words.dropLast(1)
             else if (last in TRAILING_TAKES) {
                 versions += VERSION_ALIASES[last] ?: last
                 words = words.dropLast(1)
             } else break
         }
 
-        val coreString = if (containsCJK) {
-            text.replace(CJK_CORE_PUNCT, "")
-        } else {
-            foldLatin(words.joinToString(""))
-        }
-
         return TitleParts(
             words = words,
-            core = coreString,
+            core = foldLatin(words.joinToString("")),
             versions = versions,
             context = context,
             voices = voices,
+            wave = KANA_WAVE.containsMatchIn(text),
         )
     }
 
+    private fun withoutLongVowels(text: String): String = text.replace("ー", "")
+
+    /** One title, letter for letter; `ー` only counts when neither side may have printed it as a dash. */
+    private fun sameCore(a: TitleParts, b: TitleParts): Boolean = a.core == b.core ||
+        ((a.wave || b.wave) && withoutLongVowels(a.core) == withoutLongVowels(b.core))
+
+    /** One title, kana against romaji, which often leaves the long vowels out: "コーヒー" and "Kohi". */
+    private fun sameReading(a: TitleParts, b: TitleParts): Boolean = romajiOf(a.core) == romajiOf(b.core) ||
+        (KANA.containsMatchIn(a.core) != KANA.containsMatchIn(b.core) &&
+            romajiOf(withoutLongVowels(a.core)) == romajiOf(withoutLongVowels(b.core)))
+
     private fun titleWords(text: String): List<String> = text.split(WORD_SPLIT)
-        .map { it.replace(NON_ALNUM, "") }
+        .map(::strip)
         .filter { it.isNotEmpty() && it !in JOINING_WORDS }
 
     /**
@@ -583,7 +590,7 @@ object TrackMatcher {
      */
     private fun titleAside(segment: String): String? {
         val aside = segment.replace(FEATURING, " ")
-        val words = aside.split(WORD_SPLIT).map { it.replace(NON_ALNUM, "") }.filter { it.isNotEmpty() }
+        val words = aside.split(WORD_SPLIT).map(::strip).filter { it.isNotEmpty() }
         if (words.isEmpty() || words.all { it in NOISE_WORDS }) return null
         if (words.joinToString("") in NEUTRAL_SEGMENTS || takeMarkers(aside).isNotEmpty() || voicesIn(aside).isNotEmpty()) return null
         return aside
@@ -607,7 +614,7 @@ object TrackMatcher {
         voices: MutableSet<String>,
     ) {
         val words = segment.split(WORD_SPLIT)
-            .map { it.replace(NON_ALNUM, "") }
+            .map(::strip)
             .filter { it.isNotEmpty() }
         if (words.isEmpty()) return
         if (words.joinToString("") in NEUTRAL_SEGMENTS) return
@@ -624,7 +631,7 @@ object TrackMatcher {
         }
         // A single CJK syllable is a whole title: the length gate exists
         // for Latin glue words and must not drop it.
-        context += words.filter { (it.length > 2 || containsCJKChar(it)) && it !in NOISE_WORDS }
+        context += words.filter { (lettersIn(it) > 2 || containsCJKChar(it)) && it !in NOISE_WORDS }
     }
 
     /**
@@ -642,7 +649,7 @@ object TrackMatcher {
     }
 
     private fun voiceNames(text: String): List<String> = text.split(VOICE_SEPARATORS).map { name ->
-        name.replace(VOICE_LABEL_AGAIN, "").split(WORD_SPLIT).map { it.replace(NON_ALNUM, "") }
+        name.replace(VOICE_LABEL_AGAIN, "").split(WORD_SPLIT).map(::strip)
             .filter { word -> word !in NOISE_WORDS && word !in NOT_VOICES && !word.all(Char::isDigit) }
             .joinToString(" ")
     }.filter { it.isNotEmpty() }
@@ -680,50 +687,39 @@ object TrackMatcher {
     private fun isArtistName(text: String, artist: String): Boolean {
         if (artist.isBlank()) return false
         val words =
-            text.split(WORD_SPLIT).map { it.replace(NON_ALNUM, "") }.filter { it.isNotEmpty() }
+            text.split(WORD_SPLIT).map(::strip).filter { it.isNotEmpty() }
         if (words.isEmpty()) return false
         val credited = normalize(artist).split(WORD_SPLIT)
-            .map { it.replace(NON_ALNUM, "") }
+            .map(::strip)
             .filter { it.isNotEmpty() }
             .toSet()
         return words.all { it in credited }
     }
 
     /**
-     * NFKC + lowercase: full-width alphanumerics fold to ASCII (`Ｄａｉ` to
-     * `dai`, `０-９` to `0-9`, ideographic spaces to spaces) and CJK brackets
-     * fold to ASCII parens so the bracket pass handles `「title」` like
-     * `(title)`. CJK letters themselves survive — stripping them is what kept
-     * every non-Latin catalogue out of matching entirely.
+     * [normalizeMusicText] with "&" spelled out and CJK brackets folded to
+     * ASCII parens, so the bracket pass handles `「title」` like `(title)`.
      */
     internal fun normalize(text: String): String =
-        Normalizer.normalize(text, Normalizer.Form.NFKC)
-            .lowercase(Locale.ROOT)
+        normalizeMusicText(text)
             .replace("&", " and ")
             .replace(CJK_OPEN, "(")
             .replace(CJK_CLOSE, ")")
 
     /**
-     * Latin letters without their accents, for comparing only: "Şımarık" and
-     * the "Simarik" an upload without a Turkish keyboard files it under are
-     * one title, and "Müslüm Gürses" is "Muslum Gurses". Turkish dotless ı has
-     * no decomposition, so it is mapped by hand.
+     * Letters without their accents, for comparing only: "Şımarık" and the
+     * "Simarik" an upload without a Turkish keyboard files it under are one
+     * title, and "Müslüm Gürses" is "Muslum Gurses".
      *
-     * Latin only. Other scripts carry vowels as combining marks (Hindi's
-     * matras), and dropping those would make different words equal. Queries
-     * keep the accents; this is never sent anywhere.
+     * Latin and Greek only. Other scripts carry vowels as combining marks
+     * (Hindi's matras), and dropping those would make different words equal.
+     * The final sigma is a plain one here: the engines disagree on where a word
+     * ends. Queries keep the accents; this is never sent anywhere.
      */
-    internal fun foldLatin(text: String): String = buildString(text.length) {
-        text.forEach { c ->
-            when {
-                c == 'ı' -> append('i')
-                c.code < 0x80 || Character.UnicodeScript.of(c.code) != Character.UnicodeScript.LATIN -> append(c)
-                else -> Normalizer.normalize(c.toString(), Normalizer.Form.NFD).forEach {
-                    if (Character.getType(it) != Character.NON_SPACING_MARK.toInt()) append(it)
-                }
-            }
-        }
-    }
+    internal fun foldLatin(text: String): String = foldAccents(text).replace('ς', 'σ')
+
+    /** Letters as a reader counts them: a rare kanji takes two chars. */
+    private fun lettersIn(word: String): Int = word.codePointCount(0, word.length)
 
     /**
      * Latin that actually files the track. A head holding nothing but a take
@@ -732,7 +728,7 @@ object TrackMatcher {
      */
     internal fun hasFilingLatin(text: String): Boolean =
         text.split(WORD_SPLIT)
-            .map { it.replace(NON_ALNUM, "") }
+            .map(::strip)
             .filter { it.isNotEmpty() }
             .any {
                 LATIN.containsMatchIn(it) && it !in VERSION_WORDS && it !in NOISE_WORDS &&
@@ -889,10 +885,10 @@ object TrackMatcher {
     }
 
     private fun namesIn(credits: List<String>): Set<List<String>> = credits
-        .flatMap { it.split(ARTIST_SEPARATORS) }
+        .flatMap { it.trim().split(ARTIST_SEPARATORS) }
         .map { name ->
-            val words = name.split(WORD_SPLIT).map { it.replace(NON_ALNUM, "") }.filter { it.isNotEmpty() }
-            words.filter { it.length > 1 || containsCJKChar(it) }.ifEmpty { words }
+            val words = name.split(WORD_SPLIT).map(::strip).filter { it.isNotEmpty() }
+            words.filter { lettersIn(it) > 1 || containsCJKChar(it) }.ifEmpty { words }
         }
         .filter { it.isNotEmpty() }
         .toSet()
@@ -902,15 +898,15 @@ object TrackMatcher {
         // Romanised and stylized names often split differently across catalogues
         // ("LEE YOUNGJI" vs "Lee Young Ji", "BIGBANG" vs "BIG BANG", "NewJeans" vs "New Jeans").
         val joined = a.joinToString("")
-        return joined.length >= 4 && joined == b.joinToString("")
+        return lettersIn(joined) >= 4 && joined == b.joinToString("")
     }
 
     /** Only a Latin-script film credit can use the same-album, one-second exception. */
     private fun canWaiveArtistCredit(target: Target, row: Song, wantedTitle: TitleParts): Boolean {
         if (wantedTitle.words.size < 2) return false
         return listOf(target.title, target.artist, row.title, row.artist, target.album, row.albumName).all { field ->
-            normalize(field.orEmpty()).all {
-                !it.isLetter() || Character.UnicodeScript.of(it.code) == Character.UnicodeScript.LATIN
+            normalize(field.orEmpty()).codePoints().allMatch {
+                !Character.isLetter(it) || Character.UnicodeScript.of(it) == Character.UnicodeScript.LATIN
             }
         }
     }
@@ -928,15 +924,22 @@ object TrackMatcher {
         if (featured.any { !requested(it) }) return true
         if (!extraCredit || credits.all(::requested)) return false
         // The requested spelling may itself be the alias in "아이유(IU), SUGA".
-        return normalize(row.artist).split(ARTIST_SEPARATORS).any { credit ->
+        return normalize(row.artist).trim().split(ARTIST_SEPARATORS).any { credit ->
             val names = artistNames(credit)
             names.isNotEmpty() && names.none(::requested)
         }
     }
 
-    /** Whether [outer] contains [inner] as a run of whole words. */
+    /**
+     * Whether [outer] contains [inner] as a run of whole words. A one-letter
+     * name is only part of a longer one whose other words are its
+     * romanisation: "비" of "비 RAIN", not "林" of "林 俊杰" nor "X" of "Malcolm X".
+     */
     private fun runOf(outer: List<String>, inner: List<String>): Boolean {
         if (inner.isEmpty() || inner.size > outer.size) return false
+        if (outer.size > 1 && inner.size == 1 && lettersIn(inner[0]) == 1 &&
+            outer.count { !LATIN.containsMatchIn(it) } != 1
+        ) return false
         return (0..outer.size - inner.size).any { at ->
             outer.subList(at, at + inner.size) == inner
         }
@@ -1044,7 +1047,7 @@ object TrackMatcher {
         if (text.isEmpty()) return null
         repeat(BRACKET_PASSES) { text = BRACKETED.replace(text, " ") }
         val words = text.split(WORD_SPLIT)
-            .map { it.replace(NON_ALNUM, "") }
+            .map(::strip)
             .filter { it.isNotEmpty() && it !in ALBUM_NOISE_WORDS }
         return words.joinToString("").takeIf { it.isNotEmpty() }
     }
@@ -1125,11 +1128,15 @@ object TrackMatcher {
 
     private val BRACKETED = Regex("""[(\[]([^()\[\]]*)[)\]]""")
     private val DASH = Regex("""\s+[-–—|]+\s+""")
-    private val FEATURING = Regex("""\b(feat|ft|featuring)\b.*""")
-    private val FEATURED_NAMES = Regex("""\b(?:feat|ft|featuring)\b\.?\s*([^)\]]+)""")
+    // Word ends are spelled out as `(?<![a-z0-9_])` and `(?![a-z0-9_])`: `\b` is
+    // ASCII on the JVM and in Desktop's V8, but not on the phone's ICU, where
+    // "아이유feat.슈가" has none.
+    private val FEATURING = Regex("""(?<![a-z0-9_])(?:feat|ft|featuring)(?![a-z0-9_]).*""")
+    private val FEATURED_NAMES = Regex("""(?<![a-z0-9_])(?:feat|ft|featuring)(?![a-z0-9_])\.?\s*([^)\]]+)""")
     /** A bracketed guest credit, `(with X)` included, for counting credited artists. */
-    private val GUEST_ASIDE = Regex("""\b(feat|ft|featuring|with)\b.*""")
-    private val CJK_CORE_PUNCT = Regex("""[\s\p{Punct}・～〜ー-]+""")
+    private val GUEST_ASIDE = Regex("""(?<![a-z0-9_])(?:feat|ft|featuring|with)(?![a-z0-9_]).*""")
+    private val KANA = Regex("""[\u3040-\u30FF]""")
+    private val KANA_WAVE = Regex("""[\u3040-\u30FF][~〜-]""")
     /**
      * The Portuguese spelling of the same credit, see [parseTitle]. Only the
      * dotted form and an explicit `part esp.` count: an undotted `part` is
@@ -1138,8 +1145,8 @@ object TrackMatcher {
      * and `parte` is a different word.
      */
     private val PT_BR_FEATURING = Regex(
-        """\bpart\.\s+(?!(?:\d|[ivx]+\b))[^)\]]*[)\]]?|\bpart\s+(?:esp\.?|especial)\b[^)\]]*[)\]]?""",
-        RegexOption.IGNORE_CASE,
+        """(?<![a-z0-9_])part\.\s+(?!(?:[0-9]|[ivx]+(?![a-z0-9_])))[^)\]]*[)\]]?|""" +
+            """(?<![a-z0-9_])part\s+(?:esp\.?|especial)(?![a-z0-9_])[^)\]]*[)\]]?""",
     )
     /** "Vocals" and "Vo", which need their dot or colon to be the label: "Vocals Only" names nobody. */
     private val VOCAL_SPELLINGS =
@@ -1152,15 +1159,9 @@ object TrackMatcher {
     private val VOICE_LABEL_AGAIN = Regex("""^[^\p{L}\p{N}]*$VOICE_LABEL(?=.*[\p{L}\p{N}])""")
     /** What is printed after it. */
     private val VOICE_BEFORE = Regex("""(.*?)(?<![\p{L}\p{N}])(?:ver|version|버전|バージョン)(?![\p{L}\p{N}])""")
-    private val VOICE_SEPARATORS = Regex("""[,/·、×+]|\band\b""")
+    private val VOICE_SEPARATORS = Regex("""[,/·、×+]|(?<![a-z0-9_])and(?![a-z0-9_])""")
     /** `~` and the wave dash `〜` join words in Japanese titles ("真夜中のドア〜stay"). */
     private val WORD_SPLIT = Regex("""[\s.·~〜]+""")
-    /**
-     * What survives into identity: any language's letters and digits.
-     * ASCII-only (`[^a-z0-9]`) is what emptied every CJK/Devanagari title to
-     * `""` — and an empty core matches nothing and asks for nothing.
-     */
-    private val NON_ALNUM = Regex("""[^\p{L}\p{N}]""")
     private val LATIN = Regex("[a-z0-9]")
     private const val LATIN_QUERY_CHARS = "abcdefghijklmnopqrstuvwxyz0123456789 "
     private val KANA_ROMAJI: Map<Char, String> = run {
@@ -1195,8 +1196,13 @@ object TrackMatcher {
     private val CJK_CLOSE = Regex("[」』】〉》〕］｝]")
     // Not the katakana middle dot `・`: it sits *inside* a transliterated
     // name (ジョン・レノン), and splitting there makes two Johns one artist.
-    private val ARTIST_SEPARATORS =
-        Regex("""\s*(?:[,&/;·|、，×]|\band\b|\bx\b|\bvs\.?\b|\bfeat\.?\b|\bft\.?\b|\bfeaturing\b|\bwith\b)\s*""")
+    // An "x" joins two names when it stands alone between them ("뷔 x 아이유") or
+    // sits right between two CJK letters ("소유X정기고"). On trimmed text, so that
+    // an artist called X is not a separator.
+    private val ARTIST_SEPARATORS = Regex(
+        """\s*(?:[,&/;·|、，×]|(?<![a-z0-9_])(?:and|vs|feat|ft|featuring|with)(?![a-z0-9_])\.?)\s*|\s+x\s+|""" +
+            """(?<=[\u3040-\u30FF\u4E00-\u9FFF\uAC00-\uD7AF])x(?=[\u3040-\u30FF\u4E00-\u9FFF\uAC00-\uD7AF])""",
+    )
 
     /** A bracket that starts a name rather than following one. */
     private val OPENING_BRACKET =
@@ -1357,6 +1363,9 @@ object TrackMatcher {
         "song", "songs", "video", "audio", "lyrics", "lyric", "lyrical",
         "official", "full", "hd", "hq", "4k", "mp3", "ost", "soundtrack",
     )
+
+    /** The ones a CJK title gives up. The rest can be its own words: "아기상어 Song", "시그널 OST". */
+    private val CJK_TRAILING_NOISE = TRAILING_NOISE - setOf("song", "songs", "full", "ost", "soundtrack")
 
     /** Dropped from the core so that "Jack and Jill" and "Jack & Jill" are one title. */
     private val JOINING_WORDS = setOf("and")

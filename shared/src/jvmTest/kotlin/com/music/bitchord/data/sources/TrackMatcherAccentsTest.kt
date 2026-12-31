@@ -417,4 +417,121 @@ class TrackMatcherAccentsTest {
         assertFalse(explicit.canCompareQualityWith(clean))
         assertNull(TrackMatcher.score(song.copy(isExplicit = true), target))
     }
+
+    // From here on, names in every script: the same cases as the end of Desktop's trackMatcher.test.ts.
+
+    private fun same(a: String, b: String) =
+        TrackMatcher.matches(song(b, "A"), a, "A") && TrackMatcher.matches(song(a, "A"), b, "A")
+
+    @Test
+    fun aCjkTitleLosesUploadLabelsAndKeepsTheWordsThatCanBeItsOwn() {
+        for (label in listOf("Official Audio", "Official Video", "Lyrics", "Lyric Video", "Lyrical", "HD", "HQ", "4K", "MP3")) {
+            assertTrue(same("밤", "밤 $label"), label)
+            assertTrue(same("夜", "夜 $label"), label)
+        }
+        for (word in listOf("Song", "Songs", "Full", "OST", "Soundtrack")) {
+            assertFalse(same("아기상어", "아기상어 $word"), word)
+            assertEquals("아기상어${word.lowercase()}", TrackMatcher.parseTitle("아기상어 $word").core)
+        }
+        // In a Latin title they are still labels, and the last word always stays.
+        assertTrue(same("Love", "Love Song"))
+        assertEquals("audio", TrackMatcher.parseTitle("Audio").core)
+    }
+
+    @Test
+    fun aTakePrintedBareAfterACjkTitleIsAVersion() {
+        for ((bare, bracketed) in listOf("밤 Remix" to "밤 (Remix)", "밤 인스트" to "밤 (Instrumental)", "밤 노래방" to "밤 (Karaoke)")) {
+            assertTrue(same(bare, bracketed), bare)
+            assertFalse(same(bare, "밤"), bare)
+        }
+        assertTrue(same("눈 Remix Audio", "눈 (Remix)"))
+        assertEquals("밤 remix", TrackMatcher.searchableTitle("밤 Remix"))
+    }
+
+    @Test
+    fun theLongVowelMarkCountsUnlessOneSideSpellsItAnotherWay() {
+        assertFalse(same("カード", "カド"))
+        assertFalse(same("コンピューター", "コンピュータ"))
+        assertFalse(same("ハハ", "パパ"))
+        for ((a, b) in listOf(
+            "カード" to "かーど", "ラーメン" to "ラ~メン", "ラーメン" to "ラ〜メン", "スーパー" to "ス-パ-", "コーヒー" to "Koohii",
+            "コーヒー" to "Kohi", "コイコガレ" to "Koi Kogare", "真夜中のドア〜stay with me" to "真夜中のドア stay with me",
+        )) {
+            assertTrue(same(a, b), "$a / $b")
+        }
+    }
+
+    @Test
+    fun aVideoIsNotGivenTheAudioOfATitleOneLongVowelAway() {
+        fun audioFor(video: String, audio: String) = TrackMatcher.bestOfficialAudioForVideo(
+            listOf(song(audio, "A")), TrackMatcher.Target(video, "A", isVideo = true),
+        )?.title
+        assertNull(audioFor("カード", "カド"))
+        assertEquals("カード", audioFor("カード", "カード"))
+        assertEquals("ラ〜メン", audioFor("ラーメン", "ラ〜メン"))
+        assertEquals("밤", audioFor("밤 Official Video", "밤"))
+        assertNull(audioFor("밤 Remix", "밤"))
+    }
+
+    @Test
+    fun theTwoObsoleteKanaReadAlikeInEitherSyllabary() {
+        assertEquals(TrackMatcher.romajiOf("ゐゑ"), TrackMatcher.romajiOf("ヰヱ"))
+        assertTrue(same("ヰスキー", "ゐすきー"))
+    }
+
+    @Test
+    fun aOneCharacterArtistIsOnlyItselfAnAliasOrItsRomanisation() {
+        for ((a, b) in listOf(
+            "X" to "X", "V" to "V (BTS)", "뷔" to "뷔 (V)", "비" to "비 (정지훈)", "비" to "비 RAIN", "嵐" to "嵐 ARASHI", "林" to "林",
+            "Lil Nas X" to "Lil Nas X & Jack Harlow", "A. R. Rahman" to "AR Rahman",
+        )) {
+            assertTrue(TrackMatcher.sharesArtist(a, b), "$a / $b")
+            assertTrue(TrackMatcher.sharesArtist(b, a), "$b / $a")
+        }
+        for ((a, b) in listOf(
+            "X" to "Malcolm X", "X" to "Guest", "비" to "비 정지훈", "비" to "비비", "林" to "林 俊杰", "林" to "林俊杰", "A" to "A B", "A. R. Rahman" to "A",
+        )) {
+            assertFalse(TrackMatcher.sharesArtist(a, b), "$a / $b")
+            assertFalse(TrackMatcher.sharesArtist(b, a), "$b / $a")
+        }
+    }
+
+    @Test
+    fun anXBetweenNamesSplitsThemAndOneEndingANameDoesNot() {
+        assertEquals(setOf(listOf("소유"), listOf("정기고")), TrackMatcher.artistNames("소유X정기고"))
+        assertEquals(setOf(listOf("뷔"), listOf("아이유")), TrackMatcher.artistNames("뷔 x 아이유"))
+        assertEquals(setOf(listOf("x"), listOf("y")), TrackMatcher.artistNames("X x Y"))
+        assertEquals(setOf(listOf("아이유"), listOf("슈가")), TrackMatcher.artistNames("아이유feat.슈가"))
+        assertEquals(setOf(listOf("몬스타x")), TrackMatcher.artistNames("몬스타X"))
+        assertEquals("lil nas x", TrackMatcher.primaryArtist("Lil Nas X"))
+        assertEquals("x", TrackMatcher.primaryArtist(" X & Y"))
+        val extra = TrackMatcher.rankedScored(listOf(song("Song", " X & Y")), TrackMatcher.Target("Song", "Y")).single()
+        assertEquals(TrackMatcher.IdentityTier.EXTRA_ARTIST, extra.identityTier)
+    }
+
+    @Test
+    fun aRareKanjiIsOneLetter() {
+        assertFalse(TrackMatcher.sharesArtist("𠮷 太郎", "𠮷"))
+        assertFalse(TrackMatcher.sharesArtist("𠮷野 家", "𠮷野家"))
+        assertTrue(TrackMatcher.parseTitle("Song (𠮷𠮷)").context.isEmpty())
+        // Nor is it Latin: the same album and runtime do not make up for the credit.
+        val row = song("Stay With Me", "𠮷𠮷").copy(albumName = "A", durationText = "3:20")
+        assertNull(TrackMatcher.score(row, TrackMatcher.Target("Stay With Me", "IU", 200, album = "A")))
+    }
+
+    @Test
+    fun marksASpellingCanLeaveOutAreIgnoredAndNoOthers() {
+        for ((a, b) in listOf(
+            "שָׁלוֹם" to "שלום", "Mø" to "Mo", "Sơn" to "Son", "Ǽther" to "Æther", "ΟΔΟΣ" to "Οδός", "1️⃣" to "1", "밤 Café" to "밤 Cafe", "밤+낮" to "밤낮",
+        )) {
+            assertTrue(same(a, b), "$a / $b")
+        }
+        for ((a, b) in listOf("かき" to "がき", "ёлка" to "елка", "दिल" to "दल")) {
+            assertFalse(same(a, b), "$a / $b")
+        }
+        assertTrue(TrackMatcher.sharesArtist("محمّد عبده", "محمد عبده"))
+        assertTrue(TrackMatcher.sharesArtist("D´Angelo", "D'Angelo"))
+        // The engines disagree on which capital sigma ends a word.
+        assertEquals(TrackMatcher.foldLatin("ασ’β"), TrackMatcher.foldLatin("ας’β"))
+    }
 }
