@@ -1768,7 +1768,7 @@ object Downloads {
      * [stream] as something a download can keep, described by its bytes — or
      * null when it can't be kept.
      *
-     * Three things come out of the probe that the source's label couldn't be
+     * Four things come out of the probe that the source's label couldn't be
      * trusted with:
      *
      *  - **The container.** An addon's `aac` or `mp3` used to have no file
@@ -1782,6 +1782,8 @@ object Downloads {
      *    download has to name the file and judge it against YouTube first, so
      *    the codec comes from the bytes and the bitrate from the file's length
      *    over the track's — marked inferred, as an addon's tier-derived 320 is.
+     *  - **A FLAC's resolution.** Qobuz's broker leaves it out, and unstated it
+     *    lost to Tidal's stated 16-bit copy whatever the file held.
      */
     private suspend fun keepable(stream: SourceStream, durationSec: Int?): Kept? {
         val probe = Downloader.probe(stream.url, stream.headers, stream.format.codec)
@@ -1800,16 +1802,13 @@ object Downloads {
                 Kept(stream, probe)
             }
             is Downloader.Probe.File -> {
-                val container = probe.container
                 // MediaStore.Audio refuses audio/webm on affected Android
                 // versions — the same reason YouTube's route pins exports to AAC.
-                if (export && container == Downloader.Container.WEBM) {
+                if (export && probe.container == Downloader.Container.WEBM) {
                     Log.d(TAG, "${stream.format.summary}: WebM can't be exported; passing")
                     return null
                 }
-                val described = stream.format.copy(
-                    codec = container.codec ?: stream.format.codec ?: container.extension,
-                )
+                val described = described(stream.format, probe)
                 val measured = estimatedKbps(probe.totalBytes, stream.durationSec ?: durationSec)
                     ?.takeIf { described.kbps == null && described.isLossless != true }
                 val format = if (measured != null) {
@@ -1821,6 +1820,13 @@ object Downloads {
             }
         }
     }
+
+    /** [stated] with what [file]'s own bytes settle put over the source's word for it. */
+    internal fun described(stated: StreamFormat, file: Downloader.Probe.File): StreamFormat = stated.copy(
+        codec = file.container.codec ?: stated.codec ?: file.container.extension,
+        bitDepth = file.bitDepth ?: stated.bitDepth,
+        sampleRateHz = file.sampleRateHz ?: stated.sampleRateHz,
+    )
 
     /** A file's average bitrate from its size and running time, when both are known. */
     internal fun estimatedKbps(totalBytes: Long?, durationSec: Int?): Int? {

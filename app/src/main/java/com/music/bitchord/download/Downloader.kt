@@ -278,8 +278,16 @@ object Downloader {
 
     /** What [probe] found at the end of a source's URL. */
     internal sealed interface Probe {
-        /** Audio, in [container], [totalBytes] long when the server said. */
-        data class File(val container: Container, val totalBytes: Long?) : Probe
+        /**
+         * Audio, in [container], [totalBytes] long when the server said. A FLAC
+         * opens with its own [bitDepth] and [sampleRateHz].
+         */
+        data class File(
+            val container: Container,
+            val totalBytes: Long?,
+            val bitDepth: Int? = null,
+            val sampleRateHz: Int? = null,
+        ) : Probe
 
         /** An index of the audio rather than the audio — HLS, or DASH when [dash]. */
         data class Manifest(val dash: Boolean) : Probe
@@ -365,7 +373,19 @@ object Downloader {
         val text = String(head, Charsets.ISO_8859_1).removePrefix("ï»¿").trimStart()
         if ("mpegurl" in type || text.startsWith("#EXTM3U")) return Probe.Manifest(dash = false)
         if ("dash+xml" in type || "<MPD" in text) return Probe.Manifest(dash = true)
-        return containerOf(head, statedCodec)?.let { Probe.File(it, totalBytes) }
+        val container = containerOf(head, statedCodec) ?: return null
+        val (sampleRateHz, bitDepth) = flacResolution(head) ?: (null to null)
+        return Probe.File(container, totalBytes, bitDepth, sampleRateHz)
+    }
+
+    /** Sample rate and bit depth off the STREAMINFO block a FLAC opens with, or null for anything else. */
+    private fun flacResolution(head: ByteArray): Pair<Int, Int>? {
+        fun at(offset: Int) = head[offset].toInt() and 0xFF
+        if (head.size < 22 || String(head, 0, 4, Charsets.ISO_8859_1) != "fLaC" || at(4) and 0x7F != 0) return null
+        // After the block's own header and ten bytes of sizes: 20 bits of rate, 3 of channels, 5 of depth.
+        val rate = (at(18) shl 12) or (at(19) shl 4) or (at(20) shr 4)
+        val depth = ((at(20) and 1 shl 4) or (at(21) shr 4)) + 1
+        return (rate to depth).takeIf { rate > 0 }
     }
 
     private fun containerOf(head: ByteArray, statedCodec: String?): Container? {

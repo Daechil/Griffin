@@ -6,6 +6,7 @@ import com.music.bitchord.data.settings.AudioQuality
 import com.music.bitchord.data.settings.DownloadQuality
 import com.music.bitchord.data.sources.SourceResolver
 import com.music.bitchord.data.sources.StreamRequest
+import com.music.bitchord.data.sources.StreamFormat
 import com.music.bitchord.download.DownloadStore
 import com.music.bitchord.download.Downloader
 import com.music.bitchord.download.Downloads
@@ -300,6 +301,37 @@ class DownloadStoreTest {
         assertNull(sniffed(ByteArray(0)))
         // AIFF has no extractor in the player, so a saved one could never play.
         assertNull(sniffed("FORM\u0000\u0000\u0000\u0000AIFFCOMM".toByteArray()))
+    }
+
+    /** The opening of a FLAC: the magic, then a 34-byte STREAMINFO for [rate] and [depth], in stereo. */
+    private fun flacHead(rate: Int, depth: Int) = "fLaC".toByteArray() + bytes(0x80, 0, 0, 34) + ByteArray(10) + bytes(
+        rate shr 12, rate shr 4, (rate and 0xF shl 4) or (1 shl 1) or (depth - 1 shr 4), (depth - 1 and 0xF) shl 4,
+    ) + ByteArray(20)
+
+    /** Qobuz's broker says "flac" and nothing else, which cannot be weighed against a stated 16-bit copy. */
+    @Test
+    fun `a flac's resolution is read from the file, whatever the source said of it`() {
+        val said = StreamFormat(codec = "flac")
+        for ((rate, depth) in listOf(44_100 to 16, 88_200 to 24, 96_000 to 24, 192_000 to 24, 48_000 to 32)) {
+            val file = sniffed(flacHead(rate, depth)) as Downloader.Probe.File
+            val real = StreamFormat(codec = "flac", bitDepth = depth, sampleRateHz = rate)
+            assertEquals(real, Downloads.described(said, file))
+            assertEquals(real, Downloads.described(said.copy(bitDepth = 24, sampleRateHz = 192_000), file))
+        }
+    }
+
+    @Test
+    fun `a file that does not state its resolution keeps what the source said`() {
+        val said = StreamFormat(codec = "flac", bitDepth = 24, sampleRateHz = 96_000)
+        val cutOff = flacHead(44_100, 16).copyOf(20)
+        val otherBlock = flacHead(44_100, 16).also { it[4] = 4 }
+        val empty = flacHead(0, 16)
+        for (head in listOf(cutOff, otherBlock, empty)) {
+            assertEquals(said, Downloads.described(said, sniffed(head) as Downloader.Probe.File))
+        }
+        val aac = StreamFormat(codec = "aac", sampleRateHz = 44_100)
+        val mp4 = sniffed("\u0000\u0000\u0000 ftypM4A ".toByteArray(), stated = "aac") as Downloader.Probe.File
+        assertEquals(aac, Downloads.described(aac, mp4))
     }
 
     /** A file whose source stated no bitrate is judged on its size over its length. */

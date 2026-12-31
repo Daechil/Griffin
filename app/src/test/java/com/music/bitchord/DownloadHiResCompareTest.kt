@@ -147,6 +147,18 @@ class DownloadHiResCompareTest {
         assertEquals(SourceKind.TIDAL, broken.premium?.first?.kind)
     }
 
+    /** Qobuz's broker states no resolution, so the download's own look at the file has to settle it. */
+    @Test
+    fun `what the file turned out to be decides, not what the source left unsaid`() = runBlocking {
+        val unsaid = StreamFormat(codec = "flac")
+        for ((real, expected) in listOf(hiRes to SourceKind.QOBUZ, cd to SourceKind.TIDAL)) {
+            val outcome = resolve(tidal(), qobuz(unsaid, advertised = hiRes)) {
+                if (it.format == unsaid) it.copy(format = real) else it
+            }
+            assertEquals(expected, outcome.premium?.first?.kind)
+        }
+    }
+
     @Test
     fun `running out of time on qobuz costs the comparison and not the download`() = runBlocking {
         val slow = Source(SourceKind.QOBUZ) { delay(60_000); hiRes }
