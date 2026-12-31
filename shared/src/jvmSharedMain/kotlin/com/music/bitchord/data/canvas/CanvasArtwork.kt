@@ -158,7 +158,10 @@ fun sameCanvasName(a: String, b: String): Boolean {
         return printed.isNotEmpty() && printed == normalizeMusicText(b).trim()
     }
     if (x.isEmpty() || y.isEmpty()) return false
-    return x == y || y in translatedTitles(a) || x in translatedTitles(b)
+    val ta = translatedTitles(a)
+    val tb = translatedTitles(b)
+    // Both halves have to agree: "Queencard (퀸카)" is "퀸카 (Queencard)", "사랑 (Love)" is not "이별 (Love)".
+    return x == y || y in ta || x in tb || (ta.isNotEmpty() && ta == tb)
 }
 
 /** Whether one name is part of the other. A name with no letters is part of nothing. */

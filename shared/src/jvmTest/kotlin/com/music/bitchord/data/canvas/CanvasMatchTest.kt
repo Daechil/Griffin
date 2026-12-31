@@ -46,7 +46,7 @@ class CanvasMatchTest {
         val json = assertNotNull(javaClass.getResource("/coverGolden.json")).readText(Charsets.UTF_8)
         val golden = Json.decodeFromString<Golden>(json)
         assertEquals(1, golden.schemaVersion)
-        assertEquals(33, golden.matches.size)
+        assertEquals(35, golden.matches.size)
 
         val wrong = golden.matches.filter { matches(it.found, it.wanted) != it.expectedMatch }.map { it.id }
         assertEquals(emptyList(), wrong, "${wrong.size} of ${golden.matches.size} cover cases answered wrongly")
