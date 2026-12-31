@@ -1013,7 +1013,7 @@ object SourceResolver {
             )?.let { matched -> keep(matched.stream)?.let { matched.copy(stream = it) } }
         val parallelRuns = eligible
             .filterNot { it.kind.isLossless }
-            .associateWith { source -> async { lookUp(source) } }
+            .associateWith { source -> async { attempt(source) { lookUp(source) } } }
         var held: Pair<MusicSource, MatchedStream>? = null
         var bestLossy: Pair<MusicSource, SourceStream>? = null
         try {

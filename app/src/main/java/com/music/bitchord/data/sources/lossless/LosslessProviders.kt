@@ -254,8 +254,12 @@ sealed class LosslessProvider(val id: String, val label: String, appVersion: Str
     /** Drops completed search answers while keeping in-flight lookups shared (manual quality upgrade). */
     internal fun clearCompletedSearchCache() = searchCache.clearCompleted()
 
-    /** Null when the provider has no lossless copy; throws [VerificationRequired] when unverified. */
-    abstract suspend fun stream(trackId: String): LosslessStream?
+    /**
+     * Null when the provider has no lossless copy; throws [VerificationRequired] when unverified.
+     * [advertised] is what the search said of the track, for a broker that leaves the stream's own
+     * resolution out.
+     */
+    abstract suspend fun stream(trackId: String, advertised: StreamFormat? = null): LosslessStream?
 
     /** One-use ticket the broker wants before a stream call, bound to the track being asked for. */
     protected suspend fun ticket(provider: String, resource: String): String {
@@ -320,7 +324,7 @@ sealed class LosslessProvider(val id: String, val label: String, appVersion: Str
         // LOSSLESS (16/44.1). The broker answers with a plain FLAC URL or, more
         // often now, a DASH manifest of FLAC segments, which is saved where
         // ExoPlayer can open it.
-        override suspend fun stream(trackId: String): LosslessStream? {
+        override suspend fun stream(trackId: String, advertised: StreamFormat?): LosslessStream? {
             val startedAt = Instant.now()
             var ticketAt = startedAt
             val payload = session.post(
@@ -394,10 +398,7 @@ sealed class LosslessProvider(val id: String, val label: String, appVersion: Str
                 val version = track.str("version")
                 val album = track["album"] as? JsonObject
                 val maxBitDepth = track["maximum_bit_depth"]?.jsonPrimitive?.intOrNull?.takeIf { it > 0 }
-                val rawRate = track["maximum_sampling_rate"]?.jsonPrimitive?.contentOrNull?.toDoubleOrNull()
-                val maxSampleRateHz = rawRate?.takeIf { it > 0.0 }?.let {
-                    if (it < 1000.0) kotlin.math.round(it * 1000.0).toInt() else it.toInt()
-                }
+                val maxSampleRateHz = hertz(track.str("maximum_sampling_rate"))
                 LosslessTrack(
                     id = track.str("id").ifBlank { return@mapNotNull null },
                     title = track.str("title") + if (version.isNotBlank()) " ($version)" else "",
@@ -413,7 +414,12 @@ sealed class LosslessProvider(val id: String, val label: String, appVersion: Str
             }
         }
 
-        override suspend fun stream(trackId: String): LosslessStream? {
+        /** Qobuz states a rate in kHz in most places and in Hz in some. */
+        private fun hertz(stated: String): Int? = stated.toDoubleOrNull()?.takeIf { it > 0.0 }?.let {
+            if (it < 1000.0) kotlin.math.round(it * 1000.0).toInt() else it.toInt()
+        }
+
+        override suspend fun stream(trackId: String, advertised: StreamFormat?): LosslessStream? {
             val trackUrl = "https://open.qobuz.com/track/$trackId"
             val startedAt = Instant.now()
             var ticketAt = startedAt
@@ -435,13 +441,14 @@ sealed class LosslessProvider(val id: String, val label: String, appVersion: Str
             val url = listOf(payload, nested).firstNotNullOfOrNull { obj ->
                 obj?.let { o -> listOf("download_url", "url", "link").map { o.str(it) }.firstOrNull(String::isNotBlank) }
             } ?: return null
-            val rate = (payload["sampling_rate"] ?: nested?.get("sampling_rate"))?.jsonPrimitive?.contentOrNull?.toDoubleOrNull()
+            fun said(name: String) = payload.str(name).ifBlank { nested?.str(name).orEmpty() }.trim()
             return LosslessStream(
                 url = url,
-                format = StreamFormat(
-                    codec = "flac",
-                    bitDepth = (payload["bit_depth"] ?: nested?.get("bit_depth"))?.jsonPrimitive?.intOrNull,
-                    sampleRateHz = rate?.let { if (it < 1000) (it * 1000).toInt() else it.toInt() },
+                format = qobuzFormat(
+                    label = said("quality_label"),
+                    bitDepth = said("bit_depth").toIntOrNull()?.takeIf { it > 0 },
+                    sampleRateHz = hertz(said("sampling_rate")),
+                    advertised = advertised,
                 ),
             )
         }
@@ -556,6 +563,42 @@ internal fun tidalFormat(manifest: String, sampleRateHz: Int?, bitDepth: Int?): 
         else -> stated.firstOrNull()
     }
     return StreamFormat(codec, sampleRateHz = sampleRateHz, bitDepth = bitDepth.takeIf { codec == "flac" })
+}
+
+/** What a Qobuz format id promises: a depth, and the lowest and highest rate it is used for. */
+private class QobuzTier(val bits: Int, val lowestHz: Int, val highestHz: Int)
+
+private val QOBUZ_TIERS = mapOf(
+    "6" to QobuzTier(16, 44_100, 48_000),
+    "7" to QobuzTier(24, 44_100, 96_000),
+    "27" to QobuzTier(24, 96_000, 192_000),
+)
+
+/**
+ * What a Qobuz stream holds. The broker answers with the format id it served ([label]) and leaves
+ * [bitDepth] and [sampleRateHz] out; stated, they win. The id is a range, so [advertised], the
+ * best the catalogue has of the track, narrows it. Neither may raise the other: a CD copy of a
+ * hi-res track is a CD copy, and an id above what the catalogue has makes nothing 24-bit. Where
+ * they leave a choice the lower figure is claimed, and an id not known here claims nothing.
+ */
+internal fun qobuzFormat(label: String, bitDepth: Int?, sampleRateHz: Int?, advertised: StreamFormat?): StreamFormat {
+    if (label == "5") return StreamFormat(codec = "mp3", kbps = 320, sampleRateHz = sampleRateHz)
+    val tier = QOBUZ_TIERS[label] ?: return StreamFormat("flac", sampleRateHz = sampleRateHz, bitDepth = bitDepth)
+    val mostBits = advertised?.bitDepth ?: tier.bits
+    val mostHz = advertised?.sampleRateHz
+    val bits = minOf(tier.bits, mostBits)
+    val hz = when {
+        mostHz != null && mostBits <= tier.bits && mostHz <= tier.highestHz -> mostHz
+        bits < 24 -> 44_100
+        mostHz == null -> tier.lowestHz
+        // Cut down to fit, a master stays in its own family: 192 kHz to 96, 176.4 to 88.2.
+        else -> generateSequence(mostHz) { it / 2 }.first { it <= tier.highestHz }
+    }
+    return StreamFormat(
+        codec = "flac",
+        sampleRateHz = sampleRateHz ?: hz.takeIf { bitDepth == null || bitDepth == bits },
+        bitDepth = bitDepth ?: bits,
+    )
 }
 
 private val FLAC_TYPE = Regex("""\bmimeType\s*=\s*["']audio/(x-)?flac["']""", RegexOption.IGNORE_CASE)

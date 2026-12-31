@@ -381,11 +381,14 @@ object Downloader {
     /** Sample rate and bit depth off the STREAMINFO block a FLAC opens with, or null for anything else. */
     private fun flacResolution(head: ByteArray): Pair<Int, Int>? {
         fun at(offset: Int) = head[offset].toInt() and 0xFF
-        if (head.size < 22 || String(head, 0, 4, Charsets.ISO_8859_1) != "fLaC" || at(4) and 0x7F != 0) return null
+        if (head.size < 42 || String(head, 0, 4, Charsets.ISO_8859_1) != "fLaC") return null
+        // The first block has to be a STREAMINFO (type 0), and one is always 34 bytes long.
+        if ((at(4) and 0x7F) != 0 || ((at(5) shl 16) or (at(6) shl 8) or at(7)) != 34) return null
         // After the block's own header and ten bytes of sizes: 20 bits of rate, 3 of channels, 5 of depth.
         val rate = (at(18) shl 12) or (at(19) shl 4) or (at(20) shr 4)
-        val depth = ((at(20) and 1 shl 4) or (at(21) shr 4)) + 1
-        return (rate to depth).takeIf { rate > 0 }
+        val depth = (((at(20) and 1) shl 4) or (at(21) shr 4)) + 1
+        // The bounds RFC 9639 sets on both.
+        return (rate to depth).takeIf { rate in 1..655_350 && depth in 4..32 }
     }
 
     private fun containerOf(head: ByteArray, statedCodec: String?): Container? {

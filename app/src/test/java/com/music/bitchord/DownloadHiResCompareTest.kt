@@ -197,6 +197,16 @@ class DownloadHiResCompareTest {
     }
 
     @Test
+    fun `an addon that breaks while its file is checked costs only itself`() = runBlocking {
+        val addon = Source(SourceKind.ADDON) { hiRes }
+        val outcome = resolve(addon, tidal(), keep = { if (it.format == cd) it else error("unreadable") })
+        assertEquals(SourceKind.TIDAL, outcome.premium?.first?.kind)
+
+        val thrown = runCatching { resolve(addon, tidal(), keep = { throw CancellationException("stop") }) }
+        assertTrue(thrown.exceptionOrNull() is CancellationException)
+    }
+
+    @Test
     fun `cancelling during the comparison cancels the download, not just the comparison`() = runBlocking {
         val hung = Source(SourceKind.QOBUZ) { awaitCancellation() }
         val lookup = async { resolve(tidal(), hung) }

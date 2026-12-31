@@ -321,12 +321,27 @@ class DownloadStoreTest {
     }
 
     @Test
+    fun `a flac's resolution is read up to the edges of what the format allows`() {
+        for ((rate, depth) in listOf(1 to 4, 655_350 to 32)) {
+            val head = flacHead(rate, depth)
+            assertEquals("the header and nothing after it", 42, head.size)
+            val file = sniffed(head) as Downloader.Probe.File
+            assertEquals(rate to depth, file.sampleRateHz to file.bitDepth)
+        }
+    }
+
+    @Test
     fun `a file that does not state its resolution keeps what the source said`() {
         val said = StreamFormat(codec = "flac", bitDepth = 24, sampleRateHz = 96_000)
         val cutOff = flacHead(44_100, 16).copyOf(20)
         val otherBlock = flacHead(44_100, 16).also { it[4] = 4 }
         val empty = flacHead(0, 16)
-        for (head in listOf(cutOff, otherBlock, empty)) {
+        val oneByteShort = flacHead(44_100, 16).copyOf(41)
+        val shortBlock = flacHead(44_100, 16).also { it[7] = 33 }
+        val longBlock = flacHead(44_100, 16).also { it[5] = 1 }
+        val tooFast = flacHead(655_351, 16)
+        val tooShallow = flacHead(44_100, 3)
+        for (head in listOf(cutOff, otherBlock, empty, oneByteShort, shortBlock, longBlock, tooFast, tooShallow)) {
             assertEquals(said, Downloads.described(said, sniffed(head) as Downloader.Probe.File))
         }
         val aac = StreamFormat(codec = "aac", sampleRateHz = 44_100)

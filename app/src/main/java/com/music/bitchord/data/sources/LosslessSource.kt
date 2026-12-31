@@ -81,7 +81,7 @@ class LosslessSource(
     override suspend fun stream(trackId: String, request: StreamRequest): SourceStream? {
         if (!provider.session.verified.value || provider.session.isRefused()) return null
         val stream = try {
-            provider.stream(trackId)
+            provider.stream(trackId, advertisedLosslessFormat(trackId))
         } catch (e: VerificationRequired) {
             TrackLog.w(TAG, "${provider.label}: verification ended (run out or broker wants its captcha); verify again on the Sources screen")
             return null
