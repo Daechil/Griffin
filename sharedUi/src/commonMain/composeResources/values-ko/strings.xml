@@ -352,12 +352,12 @@
     <string name="automix_seconds">%1$d초</string>
     <string name="automix_tempo_matched">템포 맞춤</string>
     <string name="lyrics_hint_translate">누르면 번역 · 길게 누르면 다시 번역해요</string>
-    <string name="lyrics_hint_translate_claude">누르면 번역 · 길게 누르면 Claude로 다시 번역해요</string>
+    <string name="lyrics_hint_translate_claude">누르면 번역 · 길게 누르면 AI로 다시 번역해요</string>
     <string name="lyrics_hint_reading">누르면 가사 발음을 보여줘요</string>
-    <string name="lyrics_hint_reading_claude">누르면 발음 · 길게 누르면 Claude 발음을 받아요</string>
+    <string name="lyrics_hint_reading_claude">누르면 발음 · 길게 누르면 AI 발음을 받아요</string>
     <string name="lyrics_hint_furigana">누르면 한자 위에 읽는 법을 달아요</string>
     <string name="lyrics_long_retranslate">다시 번역</string>
-    <string name="lyrics_long_claude_reading">Claude 발음 받기</string>
+    <string name="lyrics_long_claude_reading">AI 발음 받기</string>
     <string name="automix_stopped_karaoke">AutoMix · 노래방을 켜면 잠시 멈춰요</string>
     <string name="automix_waiting_cool">AutoMix · 휴대전화가 식을 때까지 기다려요</string>
     <string name="connect_output_subtitle">호환되는 PC 앱 · 같은 네트워크</string>

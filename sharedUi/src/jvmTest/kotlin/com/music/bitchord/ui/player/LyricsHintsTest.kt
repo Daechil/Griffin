@@ -52,8 +52,8 @@ class LyricsHintsTest {
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
                     listOf(
-                        "누르면 번역 · 길게 누르면 Claude로 다시 번역해요",
-                        "누르면 발음 · 길게 누르면 Claude 발음을 받아요",
+                        "누르면 번역 · 길게 누르면 AI로 다시 번역해요",
+                        "누르면 발음 · 길게 누르면 AI 발음을 받아요",
                         "누르면 한자 위에 읽는 법을 달아요",
                     ).forEach { text ->
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {

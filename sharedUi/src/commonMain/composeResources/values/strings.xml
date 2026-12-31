@@ -381,12 +381,12 @@
     <string name="automix_seconds">%1$d s</string>
     <string name="automix_tempo_matched">tempo matched</string>
     <string name="lyrics_hint_translate">Tap to translate · hold to translate again</string>
-    <string name="lyrics_hint_translate_claude">Tap to translate · hold to translate again with Claude</string>
+    <string name="lyrics_hint_translate_claude">Tap to translate · hold to translate again with AI</string>
     <string name="lyrics_hint_reading">Tap to show how the lyrics are read</string>
-    <string name="lyrics_hint_reading_claude">Tap for the reading · hold to have Claude write it</string>
+    <string name="lyrics_hint_reading_claude">Tap for the reading · hold to have AI write it</string>
     <string name="lyrics_hint_furigana">Tap to put readings over the kanji</string>
     <string name="lyrics_long_retranslate">Translate again</string>
-    <string name="lyrics_long_claude_reading">Reading by Claude</string>
+    <string name="lyrics_long_claude_reading">Reading by AI</string>
     <string name="home_chip_empty">Nothing here for this one right now.</string>
     <string name="pipeline_upgrade_not_used">Not used: %1$s</string>
     <string name="lossless_miss_too_long">Skipped (&gt;15 min track)</string>

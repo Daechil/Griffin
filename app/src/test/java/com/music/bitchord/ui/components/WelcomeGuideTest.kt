@@ -191,8 +191,8 @@ class WelcomeGuideTest {
             "claude_key_guide_faq_cost_a" to listOf("settings", "ko_cat_claude", "ko_group_cost"),
         )
         val expected = mapOf(
-            "values" to listOf("Settings", "Claude translation", "Check the key again", "Cost and log"),
-            "values-ko" to listOf("설정", "Claude 번역", "키 다시 확인", "비용과 기록"),
+            "values" to listOf("Settings", "AI translation", "Check the key again", "Cost and log"),
+            "values-ko" to listOf("설정", "AI 번역", "키 다시 확인", "비용과 기록"),
         )
         for ((locale, labels) in expected) {
             val strings = strings(locale)
