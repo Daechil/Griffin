@@ -3,6 +3,7 @@ package com.music.bitchord.download
 import android.content.Context
 import android.net.Uri
 import com.music.bitchord.data.Http
+import com.music.bitchord.data.sources.lossless.LosslessManifests
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
@@ -81,15 +82,7 @@ internal object OfflineDash {
         root.deleteRecursively()
         if (!root.mkdirs()) error("Could not create offline package")
         try {
-            fun request(target: String) = Request.Builder().url(target).apply {
-                headers.forEach { (name, value) -> header(name, value) }
-            }.build()
-            val manifest = Http.client.newCall(request(url)).execute().use { response ->
-                if (!response.isSuccessful) error("DASH manifest failed (HTTP ${response.code})")
-                response.body.string()
-            }
-            val plan = parse(manifest)
-            val base = url.toHttpUrlOrNull() ?: error("Invalid DASH URL")
+            val plan = planAt(url, headers)
 
             // The initialisation segment is segment-00000 so the numbering
             // matches what OfflineHls produces for the same stream — the
@@ -97,8 +90,7 @@ internal object OfflineDash {
             val remotes = listOf(plan.initialization) + plan.media
             remotes.forEachIndexed { index, remote ->
                 coroutineContext.ensureActive()
-                val target = base.resolve(remote)?.toString() ?: error("Invalid DASH segment")
-                Http.client.newCall(request(target)).execute().use { response ->
+                Http.client.newCall(request(remote, headers)).execute().use { response ->
                     if (!response.isSuccessful) error("DASH segment failed (HTTP ${response.code})")
                     response.body.byteStream().use { input -> File(root, localName(index)).outputStream().use(input::copyTo) }
                 }
@@ -114,6 +106,33 @@ internal object OfflineDash {
             root.deleteRecursively()
             throw e
         }
+    }
+
+    private fun request(target: String, headers: Map<String, String>) = Request.Builder().url(target).apply {
+        headers.forEach { (name, value) -> header(name, value) }
+    }.build()
+
+    /**
+     * What the manifest at [url] says to fetch, every address in it absolute.
+     *
+     * KO: a Tidal manifest is a file [LosslessManifests] saved, which is the
+     * only file read here. It has no address for a segment to be relative to.
+     */
+    internal fun planAt(url: String, headers: Map<String, String>): Plan {
+        val local = url.startsWith("file:")
+        val base = if (local) null else url.toHttpUrlOrNull() ?: error("Invalid DASH URL")
+        val manifest = if (local) {
+            LosslessManifests.read(url)
+        } else {
+            Http.client.newCall(request(url, headers)).execute().use { response ->
+                if (!response.isSuccessful) error("DASH manifest failed (HTTP ${response.code})")
+                response.body.string()
+            }
+        }
+        val plan = parse(manifest)
+        fun resolve(ref: String) =
+            (if (base != null) base.resolve(ref) else ref.toHttpUrlOrNull())?.toString() ?: error("Invalid DASH segment")
+        return plan.copy(initialization = resolve(plan.initialization), media = plan.media.map(::resolve))
     }
 
     private fun localName(index: Int) = "segment-${index.toString().padStart(5, '0')}.m4s"

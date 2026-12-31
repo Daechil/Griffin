@@ -5,6 +5,7 @@ import com.music.bitchord.data.Http
 import com.music.bitchord.data.runCatchingCancellable
 import com.music.bitchord.data.innertube.PlayerClient
 import com.music.bitchord.data.innertube.StreamResolver
+import com.music.bitchord.data.sources.lossless.LosslessManifests
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -305,6 +306,12 @@ object Downloader {
         statedCodec: String? = null,
     ): Probe? = withContext(Dispatchers.IO) {
         runCatchingCancellable {
+            // KO: Tidal's manifests arrive as text and are kept in a file, so
+            // there is nothing to ask the network for. Refused here, every track
+            // only Tidal had was saved from YouTube instead. No other file is read.
+            if (url.startsWith("file:")) {
+                return@runCatchingCancellable sniff(LosslessManifests.read(url).toByteArray(), "", statedCodec, null)
+            }
             val request = Request.Builder().url(url)
                 .header("Range", "bytes=0-${PROBE_BYTES - 1}")
                 .apply { headers.forEach { (name, value) -> header(name, value) } }
