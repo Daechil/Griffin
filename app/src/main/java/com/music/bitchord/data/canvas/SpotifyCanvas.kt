@@ -215,7 +215,7 @@ object SpotifyCanvas {
             val artists = track["artists"]?.jsonArray
                 ?.mapNotNull { it.jsonObject["name"]?.jsonPrimitive?.contentOrNull }
                 .orEmpty()
-            if (!isMatch(trackTitle, artists, title, artist)) continue
+            if (!canvasMatches(trackTitle, artists, title, artist)) continue
 
             val uri = track["uri"]?.jsonPrimitive?.contentOrNull ?: continue
             val albumName = track["album"]?.jsonObject?.get("name")?.jsonPrimitive?.contentOrNull
@@ -254,7 +254,7 @@ object SpotifyCanvas {
             val artists = record["artists"]?.jsonArray
                 ?.mapNotNull { it.jsonObject["name"]?.jsonPrimitive?.contentOrNull }
                 .orEmpty()
-            if (!isMatch(recordTitle, artists, album, artist)) continue
+            if (!canvasMatches(recordTitle, artists, album, artist)) continue
 
             val albumId = record["id"]?.jsonPrimitive?.contentOrNull ?: continue
             val trackUri = firstTrackUri(albumId, token) ?: continue
@@ -300,14 +300,6 @@ object SpotifyCanvas {
         val headers = mutableMapOf("Authorization" to "Bearer $token", "User-Agent" to CANVAS_UA)
         if (!disabled()) SpotifyToken.clientToken()?.let { headers["Client-Token"] = it }
         return headers
-    }
-
-    private fun isMatch(gotName: String, gotArtists: List<String>, wantName: String, wantArtist: String): Boolean {
-        if (gotName.normalizeForMatch() != wantName.normalizeForMatch()) return false
-        val wanted = splitArtists(wantArtist)
-        val credited = gotArtists.map { it.normalizeForMatch() }.filter { it.isNotBlank() }
-        if (wanted.isEmpty() || credited.isEmpty()) return false
-        return wanted.all { want -> credited.any { it == want } }
     }
 
     // ---- Pathfinder: the `canvas` GraphQL query ------------------------

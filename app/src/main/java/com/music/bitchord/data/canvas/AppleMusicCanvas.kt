@@ -170,14 +170,14 @@ object AppleMusicCanvas {
      * reach 25, so this only ever admits a result that matched on both, or one
      * that matched the artist plus a fuzzy title and the right album.
      */
-    private const val MIN_SCORE = 12
+    internal const val MIN_SCORE = 12
 
     /**
      * How well a search hit lines up with what's playing, or null to reject it
      * outright. Artist is a gate rather than a score: a clip credited to
      * someone else is never the right one, however well the title reads.
      */
-    private fun score(
+    internal fun score(
         song: JsonObject,
         title: String,
         artist: String,
@@ -196,29 +196,23 @@ object AppleMusicCanvas {
 
         if (isCompilation(hitName) || isCompilation(hitAlbum)) return null
 
-        val wanted = splitArtists(artist)
-        val credited = splitArtists(hitArtist)
-        if (wanted.isEmpty() || credited.isEmpty()) return null
-        if (!wanted.all { want -> credited.any { it == want } }) return null
+        // KO: the same rules as [CanvasArtwork.matches], or a translated title would be dropped before it gets there
+        if (!canvasArtistsMatch(artist, hitArtist)) return null
 
         var score = 10
 
-        val wantTitle = title.normalizeForMatch()
-        val hitTitle = hitName.normalizeForMatch()
         score += when {
-            hitTitle == wantTitle -> 15
-            hitTitle.contains(wantTitle) || wantTitle.contains(hitTitle) -> 7
+            sameCanvasName(hitName, title) -> 15
+            canvasNamesOverlap(hitName, title) -> 7
             // Same artist, different song. Apple returns these freely and
             // they are exactly the mismatch that has to be kept out.
             else -> -10
         }
 
         if (!album.isNullOrBlank() && hitAlbum.isNotBlank()) {
-            val wantAlbum = album.normalizeForMatch()
-            val gotAlbum = hitAlbum.normalizeForMatch()
             score += when {
-                gotAlbum == wantAlbum -> 20
-                gotAlbum.contains(wantAlbum) || wantAlbum.contains(gotAlbum) -> 10
+                sameCanvasName(hitAlbum, album) -> 20
+                canvasNamesOverlap(hitAlbum, album) -> 10
                 else -> 0
             }
         }

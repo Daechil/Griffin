@@ -69,7 +69,7 @@ class ArtistNameMatchTest {
     @Test
     fun `punctuation is not folded away`() {
         // Deliberately the opposite of the canvas matcher, which turns every
-        // non-alphanumeric character into a space. That is how `AC/DC` and
+        // character that is not a letter or a digit into a space. That is how `AC/DC` and
         // `AC DC` come to mean one thing there; here they stay two, because the
         // cost of a false match is opening somebody else's page. Trimming is
         // enough for the trailing punctuation a name actually turns up with.
@@ -142,15 +142,30 @@ class ArtistNameMatchTest {
     }
 
     @Test
-    fun `a name in a script the canvas matcher cannot read is still readable here`() {
-        // The reason this has its own folding rather than reusing the canvas
-        // matcher's. That one reduces everything outside a-z0-9 to a space, so
-        // all four of these fold to the same empty string, and an exact-name
-        // check built on it would accept any of them for any of the others.
-        val empty = ""
-        for (name in listOf("Мата", "Мета", "中島美嘉", "माता")) {
-            assertEquals("$name folds to nothing there", empty, name.normalizeForMatch())
+    fun `a name in any script is readable here and to the canvas matcher`() {
+        // KO: the canvas matcher used to reduce everything outside a-z0-9 to a
+        // space, so all of these folded to the same empty string and a cover of
+        // any one of them passed for any other. It keeps every script now.
+        for ((name, folded) in listOf(
+            "Мата" to "мата",
+            "Мета" to "мета",
+            "中島美嘉" to "中島美嘉",
+            "माता" to "माता",
+            "아이유(IU)" to "아이유 iu",
+            "밤편지" to "밤편지",
+            "Beyoncé" to "beyonce",
+            "MØ" to "mo",
+            "Song™" to "song",
+            "사랑 \u2764\uFE0F" to "사랑",
+        )) {
+            assertEquals("$name is kept there", folded, name.normalizeForMatch())
         }
+        // Only a name with no letter or digit at all is empty.
+        assertEquals("", "?".normalizeForMatch())
+
+        // It still folds punctuation away, which is why the name rule is its own.
+        assertEquals("Jay-Z".normalizeForMatch(), "Jay Z".normalizeForMatch())
+        assertNotEquals(normalizedArtistName("Jay-Z"), normalizedArtistName("Jay Z"))
 
         assertNotEquals(normalizedArtistName("Мата"), normalizedArtistName("Мета"))
         assertNotEquals(normalizedArtistName("中島美嘉"), normalizedArtistName("椎名林檎"))

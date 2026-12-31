@@ -1,7 +1,9 @@
 package com.music.bitchord.data.canvas
 
-import java.text.Normalizer
-import java.util.Locale
+import com.music.bitchord.data.foldLatin
+import com.music.bitchord.data.normalizeMusicText
+import com.music.bitchord.data.sources.TrackMatcher
+import com.music.bitchord.data.strip
 
 /**
  * Which provider a clip came from — read in one place, by
@@ -41,29 +43,23 @@ data class CanvasArtwork(
      * Whether this clip really belongs to the track we asked about.
      *
      * Title and artists must match exactly once punctuation, case and accents
-     * are stripped — a near miss here is a different song by the same artist,
-     * which is the one failure mode users notice. The album is only held to
-     * that standard when both sides know it: BitChord resolves a track's album
+     * are stripped, in any script — a near miss here is a different song by the
+     * same artist, which is the one failure mode users notice. The album is only
+     * held to that standard when both sides know it: BitChord resolves a track's album
      * asynchronously after the player opens, and a track queued from search
      * may never get one, so requiring it outright would mean no canvas at all
      * for most of a session.
      */
     fun matches(wantTitle: String, wantArtist: String, wantAlbum: String?): Boolean {
-        val titleOk = title == null || wantTitle.isBlank() ||
-            title.normalizeForMatch() == wantTitle.normalizeForMatch()
-
-        val titleArtists = splitArtists(wantArtist)
-        val ourArtists = splitArtists(artist.orEmpty())
-        val artistOk = artist == null || wantArtist.isBlank() ||
-            (titleArtists.isNotEmpty() && ourArtists.isNotEmpty() &&
-                titleArtists.all { want -> ourArtists.any { it == want } })
-
-        val albumOk = album.isNullOrBlank() || wantAlbum.isNullOrBlank() ||
-            album.normalizeForMatch() == wantAlbum.normalizeForMatch()
-
+        val titleOk = title == null || wantTitle.isBlank() || sameCanvasName(title, wantTitle)
+        val artistOk = artist == null || wantArtist.isBlank() || canvasArtistsMatch(wantArtist, artist)
+        val albumOk = album.isNullOrBlank() || wantAlbum.isNullOrBlank() || sameCanvasName(album, wantAlbum)
         return titleOk && artistOk && albumOk
     }
 }
+
+// KO: from here on, names are compared in every script, as on the desktop (coverGolden.json)
+private val NOT_IN_NAMES = Regex("""[^\p{L}\p{N}\p{Mn}\p{Mc}]+""")
 
 /**
  * Case, accents and punctuation all differ between YouTube Music, Apple and
@@ -71,24 +67,111 @@ data class CanvasArtwork(
  * "Beyonce Crazy in Love feat Jay Z". Fold all three away before comparing.
  */
 fun String.normalizeForMatch(): String =
-    Normalizer.normalize(this, Normalizer.Form.NFD)
-        .replace(Regex("\\p{InCombiningDiacriticalMarks}+"), "")
-        .lowercase(Locale.ROOT)
-        .replace(Regex("[^a-z0-9\\s]"), " ")
-        .replace(Regex("\\s+"), " ")
-        .trim()
+    foldLatin(normalizeMusicText(this))
+        .replace(NOT_IN_NAMES, " ")
+        .split(' ')
+        .map(::strip)
+        .filter { it.isNotEmpty() }
+        .joinToString(" ")
+
+private const val CJK = """[\u3040-\u30FF\u4E00-\u9FFF\uAC00-\uD7AF]"""
+
+/**
+ * On normalized text. An "x" with no spaces around it only joins two CJK names
+ * ("소유X정기고"), and one ahead of another separator ends a name ("Lil Nas X & …").
+ */
+private val ARTIST_SEPARATORS = Regex(
+    """[,、&]|\s+[×x]\s+(?!\s|[,、&]|(?:feat|ft|featuring|with)(?![a-z0-9_]))|(?<=$CJK)[×x](?=$CJK)""" +
+        """|(?<![a-z0-9_])(?:feat|ft|featuring|with)(?![a-z0-9_])\.?""",
+)
+
+private fun creditsOf(raw: String): List<String> =
+    normalizeMusicText(raw).trim().split(ARTIST_SEPARATORS).filter { it.normalizeForMatch().isNotEmpty() }
 
 /**
  * One credit string into its individual artists. Every service picks its own
  * separator — commas, ampersands, "feat.", a bare "x" between collaborators —
  * so comparing the joined strings would fail on formatting alone.
  */
-fun splitArtists(raw: String): List<String> =
-    raw.split(ARTIST_SEPARATORS)
-        .map { it.normalizeForMatch() }
-        .filter { it.isNotBlank() }
+fun splitArtists(raw: String): List<String> = creditsOf(raw).map { it.normalizeForMatch() }
 
-private val ARTIST_SEPARATORS = Regex(
-    "(?:\\s*,\\s*|\\s*&\\s*|\\s+×\\s+|\\s+x\\s+|\\bfeat\\.?\\b|\\bft\\.?\\b|\\bfeaturing\\b|\\bwith\\b)",
-    RegexOption.IGNORE_CASE,
-)
+private val BRACKETED = Regex("""[(\[][^()\[\]]*[)\]]""")
+
+private fun withoutAsides(raw: String): String =
+    normalizeMusicText(raw).replace(BRACKETED, " ").normalizeForMatch()
+
+private val LATIN_WORD = Regex("[a-z0-9]+")
+private val LATIN_LETTER = Regex("[a-z]")
+private val NOT_LATIN = Regex("[^a-z0-9]")
+
+/**
+ * The Latin and the other half of a normalized name printed in two scripts
+ * ("아이유 iu"). None when a single word mixes them: "mc몽" is one name.
+ */
+private fun scriptHalves(name: String): List<String> {
+    val words = name.split(' ')
+    if (words.any { LATIN_LETTER.containsMatchIn(it) && NOT_LATIN.containsMatchIn(it) }) return emptyList()
+    val latin = words.filter { LATIN_WORD.matches(it) }.joinToString(" ")
+    val native = words.filterNot { LATIN_WORD.matches(it) }.joinToString(" ")
+    return if (LATIN_LETTER.containsMatchIn(latin) && native.isNotEmpty()) listOf(latin, native) else emptyList()
+}
+
+/** Every way one artist is written: in full, without the aside, and in either script. */
+private fun creditForms(raw: String): List<String> {
+    val full = raw.normalizeForMatch()
+    return (listOf(full, withoutAsides(raw)) + scriptHalves(full)).filter { it.isNotEmpty() }
+}
+
+/** Whether every artist of [want] is credited in [found], or both lines are the same name: "Earth, Wind & Fire". */
+fun canvasArtistsMatch(want: String, found: String): Boolean {
+    val credited = (listOf(found) + creditsOf(found)).flatMapTo(mutableSetOf(), ::creditForms)
+    val wanted = creditsOf(want)
+    if (wanted.isNotEmpty() && wanted.all { artist -> creditForms(artist).any { it in credited } }) return true
+    val whole = want.normalizeForMatch()
+    return whole.isNotEmpty() && whole == found.normalizeForMatch()
+}
+
+private val EDITION_ASIDES =
+    setOf("deluxe", "expanded", "remastered", "remaster", "edition", "repackage", "bonus", "single", "ep", "ost")
+
+/**
+ * Both titles of "밤편지 (Through the Night)": an aside in another script than
+ * the title is its translation, unless it names a take, a singer or an edition.
+ */
+private fun translatedTitles(raw: String): List<String> {
+    val outside = withoutAsides(raw)
+    val full = raw.normalizeForMatch()
+    if (outside == full) return emptyList()
+    val parts = TrackMatcher.parseTitle(raw)
+    if (parts.versions.isNotEmpty() || parts.voices.isNotEmpty() || full.split(' ').any { it in EDITION_ASIDES }) {
+        return emptyList()
+    }
+    return scriptHalves(full).takeIf { outside in it }.orEmpty()
+}
+
+/** Whether two titles, or two albums, are the same. One made of symbols only has to be printed the same: "?" is not "=". */
+fun sameCanvasName(a: String, b: String): Boolean {
+    val x = a.normalizeForMatch()
+    val y = b.normalizeForMatch()
+    if (x.isEmpty() && y.isEmpty()) {
+        val printed = normalizeMusicText(a).trim()
+        return printed.isNotEmpty() && printed == normalizeMusicText(b).trim()
+    }
+    if (x.isEmpty() || y.isEmpty()) return false
+    return x == y || y in translatedTitles(a) || x in translatedTitles(b)
+}
+
+/** Whether one name is part of the other. A name with no letters is part of nothing. */
+fun canvasNamesOverlap(a: String, b: String): Boolean {
+    val x = a.normalizeForMatch()
+    val y = b.normalizeForMatch()
+    return x.isNotEmpty() && y.isNotEmpty() && (x in y || y in x)
+}
+
+/**
+ * Whether a search row is the track or release asked for, for the services that
+ * name both (Spotify, Tidal). Unlike [CanvasArtwork.matches], a name missing on
+ * either side is a refusal: there are more rows to look at.
+ */
+fun canvasMatches(foundName: String, foundArtists: List<String>, wantName: String, wantArtist: String): Boolean =
+    sameCanvasName(foundName, wantName) && canvasArtistsMatch(wantArtist, foundArtists.joinToString(", "))
