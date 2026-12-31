@@ -254,7 +254,7 @@ internal fun targetRouteFor(shortcut: GuideShortcut): AppRoute = when (shortcut)
     GuideShortcut.ACCOUNT_INTEGRATIONS -> AppRoute.AccountScrobbling
 }
 
-/** Where a target not on the page (a row shown only with a Claude key, say) lands instead. */
+/** Where a target not on the page (a row shown only with an AI key, say) lands instead. */
 internal fun fallbackFor(focus: SettingsFocus): SettingsFocus? = when (focus) {
     SettingsFocus.QUEUE_TIDY_AUTO -> SettingsFocus.QUEUE_GROUP
     SettingsFocus.LYRICS_SOURCES -> SettingsFocus.LYRICS_DISPLAY_GROUP

@@ -77,7 +77,7 @@ YouTube Music을 바탕으로, 가사를 자연스럽게 번역하고 FLAC으로
 | ✅ **조용한 자동 인증** | 인증이 끝나면 화면 없이 먼저 다시 인증해 보고, 확인(캡차)이 꼭 필요할 때만 인증 화면을 열어요. |
 | ⏭ **다음 곡도 처음부터 FLAC** | 지금 곡이 나오는 동안 다음 곡의 무손실 음원을 미리 받아 둬서, 곡 중간에 음질이 바뀌며 끊기는 일이 줄어요. |
 | 🧪 **무손실 재생 설정** | 설정 › 재생 › 무손실 재생에서 미리 받을 곡 수(최대 3곡)와 시점, 모바일 데이터 제한, 무손실 기다리기를 고를 수 있어요. 미리 받은 곡은 대기열에 **FLAC** 표시가 붙어요. |
-| 🌐 **가사 자동 번역** | 설정 › 가사 › 앱 밖에서 보는 가사에서 스위치를 켜고, 번역 방법(Claude만 / 안 되면 Google)을 골라요. 앱을 안 보고 있어도 곡이 바뀌면 번역해서, 플로팅 가사에도 바로 나와요. |
+| 🌐 **가사 자동 번역** | 설정 › 가사 › 앱 밖에서 보는 가사에서 스위치를 켜고, 번역 방법(AI만 / 안 되면 Google)을 골라요. 앱을 안 보고 있어도 곡이 바뀌면 번역해서, 플로팅 가사에도 바로 나와요. |
 | 🏠 **홈 화면 섹션 편집** | 홈 섹션을 켜고 끄고 순서를 바꿔요. 내 플레이리스트를 고정하고, 팟캐스트도 볼 수 있어요. |
 | 🌍 **나라별 차트** | 둘러보기에서 60여 나라의 YouTube Music 차트를 봐요. 초성(ㅁㄱ → 미국)으로도 찾아요. |
 | 👥 **공동 작업 재생목록** | 곡마다 추가한 사람이 보이고, ▲/▼ 투표와 투표순 정렬을 할 수 있어요. |
@@ -89,13 +89,13 @@ YouTube Music을 바탕으로, 가사를 자연스럽게 번역하고 FLAC으로
 
 ## 기능 한눈에
 
-이 포크에서 추가한 설정은 기능별 자리(재생, 가사, Claude 번역, 플레이어, 홈 화면)에 있고 **Griffin** 표시가 붙어 있어요. 설정 검색에 "Griffin"을 치면 모아 볼 수 있어요.
+이 포크에서 추가한 설정은 기능별 자리(재생, 가사, AI 번역, 플레이어, 홈 화면)에 있고 **Griffin** 표시가 붙어 있어요. 설정 검색에 "Griffin"을 치면 모아 볼 수 있어요.
 
 | 분야 | 기능 |
 |---|---|
 | 🎧 **무손실 재생** | Tidal·Qobuz FLAC(Qobuz 하이레조), 자동 인증·연장, 다음 곡 미리 받기, 무손실 기다리기 |
 | 🌐 **가사 번역** | Claude 번역(Haiku / Sonnet), 말투·방식 선택, 번역 지시문, 번역 보기 유지 |
-| 🔤 **발음 표기** | 무료 한글 발음, Claude 발음, 발음과 번역 함께 보기, 일본어 후리가나 |
+| 🔤 **발음 표기** | 무료 한글 발음, AI 발음, 발음과 번역 함께 보기, 일본어 후리가나 |
 | 📖 **노래 이해** | 노래 해석, 곡 배경 웹 검색(나무위키·위키백과·VocaDB), 한국 제목 그대로 옮기기 |
 | 📦 **미리 번역** | 재생목록·앨범을 반값(Batch)으로 한 번에 번역, 새 곡 자동 번역, 다운로드 곡 번역 보관 |
 | 💰 **비용 관리** | 사용량, 월·하루 한도, 원화 표시, 경고 알림, 프롬프트 캐싱, 진단 기록 |
@@ -159,9 +159,10 @@ YouTube Music을 바탕으로, 가사를 자연스럽게 번역하고 FLAC으로
   - 이 재시도는 설정에서 끌 수 있어요.
 - **번역 보기 유지**: 번역을 켜 두면 다음 곡에서도 켜진 채로 나와요. 이때는 이미 저장된 번역만 보여 주기 때문에 **새로 요금이 나가지 않아요**.
 - **가사 자동 번역** (설정 › 가사 › 앱 밖에서 보는 가사): 스위치를 켜면 새 곡이 나올 때 알아서 번역해요. 앱을 안 보고 있어도 돼요.
-  - **번역 방법**: **Claude만** (Claude를 쓸 수 있을 때만) / **안 되면 Google** (Claude가 안 되면 무료 Google로) 중에 골라요.
+  - **번역 방법**: **AI만** (AI를 쓸 수 있을 때만) / **안 되면 Google** (AI가 안 되면 무료 Google로) 중에 골라요.
   - 같은 언어인 곡은 건너뛰고, 한 곡은 한 번만 번역해요.
 - 키가 없거나 Claude 번역을 끄면 원래 앱처럼 Google 번역을 써요.
+- Claude 대신 **Gemini**를 골라 쓸 수도 있어요. [Gemini로 쓰기](#5-gemini로-쓰기)를 보세요.
 
 </details>
 
@@ -175,11 +176,11 @@ YouTube Music을 바탕으로, 가사를 자연스럽게 번역하고 FLAC으로
 | 방식 | 내용 | 요금 |
 |---|---|---|
 | **무료 한글 발음** (기본) | Google 로마자를 폰에서 한글로 바꿔요. 예: `aishiteru → 아이시테루`. 일본어·중국어를 지원해요. | 없음 |
-| **Claude 발음** | 한자 읽는 법까지 가장 정확해요. 번역 언어의 글자로 적어 줘요. | 번역 한 번 정도 |
+| **AI 발음** | 한자 읽는 법까지 가장 정확해요. 번역 언어의 글자로 적어 줘요. | 번역 한 번 정도 |
 | **로마자 그대로** | Google 로마자를 그대로 보여 줘요. | 없음 |
 
-- **발음 버튼을 길게 누르면** 어떤 방식을 골랐든 그 곡만 Claude 발음을 받아요.
-- Claude 발음은 한 번 받으면 저장돼요. 같은 곡을 다시 볼 때는 요금이 들지 않아요.
+- **발음 버튼을 길게 누르면** 어떤 방식을 골랐든 그 곡만 AI 발음을 받아요.
+- AI 발음은 한 번 받으면 저장돼요. 같은 곡을 다시 볼 때는 요금이 들지 않아요.
 - 설정 › 모양 › **번역·발음 글자 크기**에서 크기를 작게 / 보통 / 크게 중에서 골라요.
 
 - **일본어 후리가나**: 가나와 한자가 있는 일본어 곡에서는 발음 버튼 옆에 **ふ 버튼**이 생겨요. 누르면 한자 위에 작은 글씨로 읽는 법이 나와요.
@@ -248,7 +249,7 @@ YouTube Music을 바탕으로, 가사를 자연스럽게 번역하고 FLAC으로
 
 <br/>
 
-- **Claude 번역 항상 보관** (기본 켜짐): 요금을 내고 받은 번역은 캐시가 아니라 지워지지 않는 보관함에 저장해요.
+- **AI 번역 항상 보관** (기본 켜짐): 요금을 내고 받은 번역은 캐시가 아니라 지워지지 않는 보관함에 저장해요.
 - **번역 상태**
   - 곡 메뉴에서 보면 Claude 번역됨, 다른 설정으로 번역됨, Google 번역만, 번역 없음 중 어디에 해당하는지 알려 줘요.
   - 재생목록·앨범 메뉴에서는 곡별 상태를 보고, **번역 안 된 곡만 미리 번역**을 보낼 수 있어요.
@@ -296,7 +297,7 @@ YouTube Music을 바탕으로, 가사를 자연스럽게 번역하고 FLAC으로
 <br/>
 
 - **새 곡 위주 라디오** (기본 꺼짐): 라디오와 자동 재생에서 최근 7·30·90일 안에 들은 곡을 뒤로 미뤄요. 아예 빼도록 할 수도 있어요. 새 곡이 너무 적으면 들은 곡도 섞어요.
-- **Spotify 곡을 Claude로 찾기** (기본 켜짐, Claude 키가 있을 때): Spotify 재생목록을 열면 곡마다 YouTube Music 버전을 찾아요.
+- **Spotify 곡 찾기에 AI 쓰기** (기본 켜짐, AI 키가 있을 때): Spotify 재생목록을 열면 곡마다 YouTube Music 버전을 찾아요.
   - 규칙으로 확실히 같은 곡(같은 가수, 같은 버전)이 나오면 그대로 써요. 비용이 없어요.
   - 다른 가수의 커버나 다른 버전만 나오면 Claude(Haiku)가 검색 결과 중에서 **같은 녹음**을 골라요. 곡당 약 0.1~0.3원이에요.
   - 길이가 12초 넘게 다르면 받아들이지 않아요. 고른 결과는 기억해서 다시 열 때는 묻지 않아요.
@@ -359,8 +360,8 @@ YouTube Music을 바탕으로, 가사를 자연스럽게 번역하고 FLAC으로
 
 ### 2. 앱에 넣기
 
-설정 › Claude 번역 › **Claude AI** › **AI 가사 번역(Claude)** 을 열고 키를 붙여 넣은 뒤 켜요.
-키를 넣으면 KO 기능 화면에 아래 다섯 칸이 나타나요.
+설정 › AI 번역 › **Claude AI** › **AI 가사 번역(Claude)** 을 열고 키를 붙여 넣은 뒤 켜요.
+키를 넣으면 AI 번역 화면에 아래 다섯 칸이 나타나요.
 
 | 칸 | 들어 있는 것 |
 |---|---|
@@ -392,6 +393,14 @@ YouTube Music을 바탕으로, 가사를 자연스럽게 번역하고 FLAC으로
 - **Anthropic에 보내는 것**: 번역하거나 발음을 적을 가사, 곡 제목·아티스트·앨범, 다음 곡 목록의 제목·길이만 보내요.
 - **키 보관**: 키는 **이 기기에만, 암호화해서** 저장돼요. 설정 내보내기, 번역 백업, Android 자동 백업, Google Drive 백업 어디에도 들어가지 않아요.
 - **중간 서버 없음**: 요청은 앱에서 Anthropic API로 바로 가요.
+
+### 5. Gemini로 쓰기
+
+설정 › AI 번역 › **AI 제공자**에서 Gemini를 고르고, [Google AI Studio](https://aistudio.google.com)에서 만든 키를 넣어요. 두 키는 따로 보관되고, 고른 AI 하나만 써요.
+
+- **되는 것**: 번역, 발음, 후리가나, 노래 해석, 곡 배경, 겹친 곡 정리, Spotify 곡 찾기. 반값 미리 번역(Batch)은 Claude에서만 돼요.
+- **무료 티어** (기본): 하루 요청 한도 안에서 무료예요. 보낸 내용이 Google 서비스 개선에 쓰일 수 있어요. 기본 모델로는 곡 배경 검색을 할 수 없어요.
+- **유료 티어**: 요금은 내 Google 계정에 청구돼요. 앱에서 **Gemini 무료 티어 사용 중**을 꺼야 요금을 계산해요. 월·하루 한도와 한도 알림은 Claude와 합치지 않고 따로 계산해요.
 
 ---
 
@@ -454,11 +463,12 @@ It installs **alongside** the official app (package `com.griffin.music`). It shi
 
 Since 2.0.0 Griffin has its own version numbers: stable builds are `X.Y.Z` (e.g. `2.0.0`), beta builds `X.Y.Z-beta.N`, published as GitHub pre-releases and offered only when **Settings › About and updates › Get beta versions** is on.
 
-Additions sit with the settings they belong to (Playback, Lyrics, Claude translation, Player, Home), each marked with a **Griffin** tag; search Settings for "Griffin" to list them:
+Additions sit with the settings they belong to (Playback, Lyrics, AI translation, Player, Home), each marked with a **Griffin** tag; search Settings for "Griffin" to list them:
 
 - **Lossless playback from Tidal and Qobuz** (FLAC, Qobuz hi-res) after a one-time check, renewed automatically. The next track's lossless copy is read ahead so it starts lossless; read-ahead depth, timing and a wait-for-lossless option are in Settings › Playback › Lossless playback. Tracks start immediately in Opus and switch to FLAC once ready, which may cause a brief hiccup during the handoff; enabling read-ahead or wait-for-lossless reduces it.
 - **Home section editor**, **country charts**, podcasts, **collaborative playlist votes** and a Seoul **Listen Together** server.
 - **Claude lyric translation** with your own Anthropic API key, using Haiku 5.5 or Sonnet 5.6.
+  - **Gemini** can be chosen instead, with your own Google AI Studio key (free or paid tier). Half-price batches are Claude only.
   - You choose the speech level and style, and can add your own instructions.
   - If Haiku declines a song, it retries once with Sonnet and falls back to Google Translate.
 - **Pronunciation**: free on-device Hangul readings or Claude readings, shown together with the translation.

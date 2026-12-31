@@ -2,6 +2,7 @@ package com.music.bitchord.ui.screens
 
 import com.music.bitchord.ui.icons.BitChordIcons
 import com.music.bitchord.ui.icons.SfIcons
+import com.music.bitchord.data.lyrics.AiProviderId
 import com.music.bitchord.wear.WatchInstaller
 import android.content.Context
 import androidx.annotation.StringRes
@@ -346,6 +347,7 @@ fun SettingsScreen(
     val aiProvider by AppSettings.aiProvider.collectAsStateWithLifecycle()
     val claudeApiKey by AppSettings.claudeApiKey.collectAsStateWithLifecycle()
     val geminiApiKey by AppSettings.geminiApiKey.collectAsStateWithLifecycle()
+    val activeApiKey = activeAiKey(aiProvider, claudeApiKey, geminiApiKey)
     val geminiModel by AppSettings.geminiModel.collectAsStateWithLifecycle()
     val geminiFreeTier by AppSettings.geminiFreeTier.collectAsStateWithLifecycle()
     val geminiUsage by AppSettings.geminiUsage.collectAsStateWithLifecycle()
@@ -1384,13 +1386,14 @@ fun SettingsScreen(
                 row(radioFreshTitle, "radio", "autoplay", "new", "heard", "라디오", "자동 재생", "새 곡", "들은 곡", focus = SettingsFocus.RADIO_FRESH) {
                     com.music.bitchord.ui.components.RadioFreshRows(radioFreshTitle)
                 }
-                if (claudeApiKey.isNotBlank()) {
+                // Both ask whichever AI is chosen, so its key is the one that counts.
+                if (activeApiKey.isNotBlank()) {
                     val spotifyMatchTitle = stringResource(R.string.spotify_claude_match)
-                    row(spotifyMatchTitle, "claude", "spotify", "match", "스포티파이", "찾기", "매칭") {
+                    row(spotifyMatchTitle, "claude", "gemini", "spotify", "match", "스포티파이", "찾기", "매칭") {
                         com.music.bitchord.ui.components.SpotifyClaudeMatchRow(spotifyMatchTitle)
                     }
                     val queueTidyTitle = stringResource(R.string.queue_tidy_auto)
-                    row(queueTidyTitle, "claude", "queue", "radio", "duplicate", "다음 곡", "라디오", "중복", "겹친", "정리", focus = SettingsFocus.QUEUE_TIDY_AUTO) {
+                    row(queueTidyTitle, "claude", "gemini", "queue", "radio", "duplicate", "다음 곡", "라디오", "중복", "겹친", "정리", focus = SettingsFocus.QUEUE_TIDY_AUTO) {
                         com.music.bitchord.ui.components.QueueTidyAutoRow(queueTidyTitle)
                     }
                 }
@@ -1601,7 +1604,6 @@ fun SettingsScreen(
 
         // The AI lyrics page: single-choice provider (Claude or Gemini), keeping both API keys independently.
         val isGeminiProvider = aiProvider == com.music.bitchord.data.lyrics.AiProviderId.GEMINI
-        val activeApiKey = if (isGeminiProvider) geminiApiKey else claudeApiKey
         if (shows(SettingsCategory.KO_FEATURES)) SearchableSettingsGroup(
             search,
             header = stringResource(if (isGeminiProvider) R.string.ko_features_gemini else R.string.ko_features_claude),
@@ -3520,6 +3522,12 @@ fun SettingsScreen(
             },
         )
     }
+}
+
+/** The key of the AI chosen in Settings; the other one's, if any, is not used. */
+internal fun activeAiKey(provider: AiProviderId, claudeApiKey: String, geminiApiKey: String): String = when (provider) {
+    AiProviderId.CLAUDE -> claudeApiKey
+    AiProviderId.GEMINI -> geminiApiKey
 }
 
 /** "3 months of listening" — the unit a backup is actually measured in. */
