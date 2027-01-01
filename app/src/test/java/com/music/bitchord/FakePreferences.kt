@@ -5,10 +5,12 @@ import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Preferences for plain JVM tests: [values] is the file. Each write is listed in [writes] with the thread
- * that made it, and [onOpen] runs before the first read, where a slow disk would be.
+ * that made it, and [onOpen] runs before the first read, where a slow disk would be. A commit holds its
+ * caller for [diskMs]; an apply doesn't.
  */
 class FakePreferences(
     initial: Map<String, Any?> = emptyMap(),
+    private val diskMs: Long = 0L,
     private val onOpen: () -> Unit = {},
 ) : SharedPreferences {
     class Write(val values: Map<String, Any?>, val thread: Thread)
@@ -46,15 +48,18 @@ class FakePreferences(
         override fun remove(key: String?) = put(key, null)
         override fun clear() = apply { wipe = true }
         override fun commit(): Boolean {
+            Thread.sleep(diskMs)
+            store()
+            return true
+        }
+
+        override fun apply() = store()
+
+        private fun store() {
             opened
             if (wipe) values.clear()
             changed.forEach { (k, v) -> if (v == null) values.remove(k) else values[k] = v }
             writes += Write(HashMap(changed), Thread.currentThread())
-            return true
-        }
-
-        override fun apply() {
-            commit()
         }
     }
 }

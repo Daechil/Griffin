@@ -79,10 +79,21 @@ object OfflinePlaylists {
     /** The [Song.localUri]s in [LIKED_ID], for a heart to be drawn without a scan. */
     val liked: StateFlow<Set<String>> = _liked.asStateFlow()
 
+    /** As in [com.music.bitchord.data.spotify.LocalPlaylistStore]: read in the background, and waited for. */
+    private val gate = StoreGate()
+    private var begun = false
+
     fun init(context: Context, likedTitle: String) {
-        if (this::prefs.isInitialized) return
+        if (begun) return
+        begun = true
         this.likedTitle = likedTitle
-        prefs = context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+        publish(emptyList())
+        val app = context.applicationContext
+        open { app.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE) }
+    }
+
+    internal fun open(store: () -> SharedPreferences) = gate.load("offline-playlists") {
+        prefs = store()
         publish(load())
         // Everything after what was just read, however soon it comes: a like
         // made before this collector is up is still the newest state when it is.
@@ -98,10 +109,15 @@ object OfflinePlaylists {
 
     fun get(browseId: String?): OfflinePlaylist? {
         val id = browseId?.takeIf { it.startsWith(PREFIX) }?.removePrefix(PREFIX) ?: return null
+        gate.await()
         return _playlists.value.firstOrNull { it.id == id }
     }
 
-    fun isLiked(song: Song): Boolean = song.localUri?.let { it in _liked.value } == true
+    fun isLiked(song: Song): Boolean {
+        val uri = song.localUri ?: return false
+        gate.await()
+        return uri in _liked.value
+    }
 
     /** Likes or unlikes a device file; returns whether it is liked now. */
     fun toggleLike(song: Song): Boolean {
@@ -178,6 +194,7 @@ object OfflinePlaylists {
     }
 
     private inline fun mutate(change: (List<OfflinePlaylist>) -> List<OfflinePlaylist>) {
+        gate.await()
         synchronized(lock) { publish(change(_playlists.value)) }
     }
 

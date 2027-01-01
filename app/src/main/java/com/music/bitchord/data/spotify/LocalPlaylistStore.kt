@@ -2,6 +2,7 @@ package com.music.bitchord.data.spotify
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.music.bitchord.data.StoreGate
 import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.runCatchingCancellable
 import kotlinx.coroutines.CoroutineScope
@@ -51,8 +52,16 @@ object LocalPlaylistStore {
     private var persistPending = false
     private var persistJob: Job? = null
 
+    /** Read in the background; an edit or a look-up made before it is in waits for it, so none is made to an empty list. */
+    private val gate = StoreGate()
+
     fun init(context: Context) {
-        prefs = context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+        val app = context.applicationContext
+        open { app.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE) }
+    }
+
+    internal fun open(store: () -> SharedPreferences) = gate.load("local-playlists") {
+        prefs = store()
         load()
     }
 
@@ -158,6 +167,7 @@ object LocalPlaylistStore {
     fun savePlaylist(title: String, songs: List<Song>): LocalPlaylist {
         val id = nextPlaylistId()
         val playlist = LocalPlaylist(id = id, title = title, songs = songs)
+        gate.await()
         _playlists.update { current -> listOf(playlist) + current.filterNot { it.id == id } }
         schedulePersist()
         return playlist
@@ -165,6 +175,7 @@ object LocalPlaylistStore {
 
     fun deletePlaylist(id: String) {
         val cleanId = id.removePrefix("local:playlist:")
+        gate.await()
         _playlists.update { current ->
             current.filterNot { it.id == id || it.browseId == id || it.id == cleanId }
         }
@@ -173,6 +184,7 @@ object LocalPlaylistStore {
 
     fun renamePlaylist(id: String, newTitle: String) {
         val cleanId = id.removePrefix("local:playlist:").removePrefix("VL")
+        gate.await()
         _playlists.update { current ->
             current.map {
                 if (it.id == cleanId || it.id == id || it.browseId == id) {
@@ -191,6 +203,7 @@ object LocalPlaylistStore {
      * to say which copy was picked, and they play the same either way.
      */
     fun removeSong(browseId: String, song: Song) {
+        gate.await()
         _playlists.update { current ->
             current.map { playlist ->
                 if (playlist.browseId != browseId) return@map playlist
@@ -204,6 +217,7 @@ object LocalPlaylistStore {
     /** Puts [song] at the end of the playlist at [browseId], unless it is there already. */
     fun addSong(browseId: String, song: Song) {
         val target = getPlaylist(browseId)?.id ?: return
+        gate.await()
         _playlists.update { current ->
             current.map { playlist ->
                 if (playlist.id != target || playlist.songs.any { it.videoId == song.videoId }) {
@@ -217,6 +231,7 @@ object LocalPlaylistStore {
     }
 
     fun getPlaylist(id: String): LocalPlaylist? {
+        gate.await()
         val cleanId = id.removePrefix("local:playlist:").removePrefix("VL")
         return _playlists.value.firstOrNull { it.id == cleanId || it.id == id || it.browseId == id }
     }
