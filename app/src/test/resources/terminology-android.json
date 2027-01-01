@@ -1,0 +1,94 @@
+{
+  "about": [
+    "안드로이드만의 목록이에요. 낱말은 terminology-map.json이 정하고, 그 파일은 PC 저장소의 shared/src/griffin/terminologyMap.json과 같은 사본이에요.",
+    "allowKeys의 문구는 적힌 번호의 통일안만 건너뛰어요.",
+    "names는 통일안의 이름을 그대로 써야 하는 문구예요. 값은 terminology-map.json의 ko·en 또는 PC의 이름이에요."
+  ],
+  "allowKeys": {
+    "shelf_party": { "ids": ["1"], "why": "분위기 이름" },
+    "mood_party": { "ids": ["1"], "why": "분위기 이름" },
+    "proxy_host": { "ids": ["1"], "why": "프록시 서버의 주소" },
+    "proxy_invalid_host": { "ids": ["1"], "why": "프록시 서버의 주소" },
+    "proxy_host_required": { "ids": ["1"], "why": "프록시 서버의 주소" },
+    "replay_period_monthly": { "ids": ["29"], "why": "리플레이의 기간" },
+    "karaoke_enable_warning": { "ids": ["29"], "why": "영어 budget은 저가형 휴대폰이라는 뜻" }
+  },
+  "names": {
+    "1": {
+      "listen_together_code": { "ko": "방 코드", "en": "Party code" },
+      "listen_together_host": { "ko": "방장", "en": "Host" }
+    },
+    "2": { "library": { "ko": "보관함", "en": "Library" } },
+    "3": {
+      "queue": { "ko": "다음 곡 목록", "en": "Up Next" },
+      "ko_group_queue": { "ko": "다음 곡 목록", "en": "Up Next" },
+      "add_to_queue": { "ko": "다음 곡 목록에 추가", "en": "Add to Up Next" }
+    },
+    "4": { "lyrics_offset": { "ko": "가사 시간 맞추기", "en": "Adjust lyrics timing" } },
+    "5": { "sleep_timer": { "ko": "취침 타이머", "en": "Sleep timer" } },
+    "6": {
+      "lyrics_sources": { "ko": "가사 소스", "en": "Lyrics sources" },
+      "choose_lyrics_provider": { "ko": "가사 소스", "en": "Lyrics sources" }
+    },
+    "7": {
+      "source": { "ko": "음원 소스", "en": "Music sources" },
+      "sources": { "ko": "음원 소스", "en": "Music sources" },
+      "add_addon": { "ko": "애드온 추가", "en": "Add an Addon" }
+    },
+    "8": { "upgrade_quality": { "ko": "음질 업그레이드", "en": "Upgrade quality" } },
+    "9": {
+      "convert_to_video": { "ko": "동영상으로 전환", "en": "Switch to video" },
+      "convert_to_audio": { "ko": "오디오로 전환", "en": "Switch to audio" }
+    },
+    "10": {
+      "animated_cover_art": { "ko": "움직이는 커버", "en": "Animated cover art" },
+      "lock_screen_animated_artwork": { "ko": "움직이는 커버", "en": "Animated cover art" }
+    },
+    "11": {
+      "artist_signatures": { "ko": "아티스트 사인", "en": "Artist signatures" },
+      "artist_signatures_url": { "ko": "사인 API URL", "en": "Signature API URL" }
+    },
+    "12": {
+      "translation_kind_meaning": { "ko": "노래 해석", "en": "Song meaning" },
+      "claude_purpose_meaning": { "ko": "노래 해석", "en": "Song meaning" },
+      "song_meaning": { "ko": "노래 해석", "en": "Song meaning" }
+    },
+    "13": {
+      "karaoke_start": { "ko": "노래방: 보컬 소리 줄이기", "en": "Karaoke: turn the vocals down" },
+      "karaoke_setting": { "ko": "노래방", "en": "Karaoke" }
+    },
+    "14": { "connect_to_pc": { "ko": "PC 연결", "en": "Connect to PC" } },
+    "15": { "playlists": { "ko": "재생목록", "en": "Playlists" } },
+    "16": { "widget_artwork": { "ko": "커버", "en": "Cover art" } },
+    "17": {
+      "audio_quality": { "ko": "음질", "en": "Audio quality" },
+      "video_quality": { "ko": "동영상 화질", "en": "Video quality" }
+    },
+    "18": { "lyrics_share_video": { "ko": "동영상", "en": "Video" } },
+    "20": { "pipeline_track_info": { "ko": "곡 정보", "en": "Song info" } },
+    "22": {
+      "retry": { "ko": "다시 시도", "en": "Try again" },
+      "song_info_retry": { "ko": "다시 시도", "en": "Try again" }
+    },
+    "23": { "remove_from_history": { "ko": "재생 기록에서 제거", "en": "Remove from history" } },
+    "24": { "history": { "ko": "재생 기록", "en": "History" } },
+    "25": { "loudness_normalization": { "ko": "음량 고르게", "en": "Even out loudness" } },
+    "26": {
+      "claude_translation": { "ko": "AI 번역", "en": "AI translation" },
+      "gemini_translation": { "ko": "AI 번역", "en": "AI translation" }
+    },
+    "27": { "ai_provider": { "ko": "AI 제공자", "en": "AI provider" } },
+    "28": { "gemini_free_tier": { "ko": "Gemini 무료 등급 사용 중", "en": "Using the Gemini free tier" } },
+    "29": { "claude_monthly_cap": { "ko": "월 한도", "en": "Monthly limit" } },
+    "30": { "auto_translation": { "ko": "가사 자동 번역", "en": "Auto-translate lyrics" } },
+    "31": {
+      "whats_new": { "ko": "새 기능", "en": "What’s new" },
+      "whats_new_title": { "ko": "새 기능", "en": "What’s new" }
+    },
+    "32": { "appearance": { "ko": "화면과 모양", "en": "Appearance" } },
+    "33": { "scrobbling": { "ko": "들은 곡 기록 보내기 (스크로블)", "en": "Scrobbling" } },
+    "S1": { "prioritize_syllable_lyrics": { "ko": "글자마다 따라가는 가사 먼저 찾기", "en": "Prefer word-by-word lyrics" } },
+    "S2": { "direct_source_stream": { "ko": "처음부터 고음질로 시작하기", "en": "Start in best quality" } },
+    "S4": { "claude_api_key": { "ko": "Claude API 키", "en": "Claude API key" } }
+  }
+}

@@ -645,7 +645,7 @@ fun SettingsScreen(
                 // What the row opens is the scrobbling screen, so the services it
                 // signs into are worth typing at this field even though none of
                 // them is named on the row itself.
-                row(accountTitle, "scrobbling", "last.fm", "listenbrainz") {
+                row(accountTitle, "scrobbling", "last.fm", "listenbrainz", "로그인", "보관함", "재생목록", "좋아요", "재생 기록", "기록 보내기") {
                     val avatarUrl = account?.thumbnailUrl?.takeIf { signedIn }
                     SettingsRow(
                         icon = SfIcons.Person,
@@ -669,7 +669,7 @@ fun SettingsScreen(
                 // five signed-in people, and being signed in is the whole of what
                 // the row needs before it will do anything.
                 val listenTogetherTitle = stringResource(R.string.listen_together)
-                row(listenTogetherTitle, "jam", "party", "sync", "friends") {
+                row(listenTogetherTitle, "jam", "party", "sync", "friends", "방", "방 코드", "방장", "친구", "초대") {
                     SettingsRow(
                         icon = SfIcons.Groups,
                         title = listenTogetherTitle,
@@ -683,7 +683,7 @@ fun SettingsScreen(
                 // The other way to play with another device: your own PC, on
                 // the same network, as Spotify Connect does it.
                 val connectTitle = stringResource(R.string.connect_to_pc)
-                row(connectTitle, "pc", "desktop", "computer", "laptop", "devices", "connect", "transfer") {
+                row(connectTitle, "pc", "desktop", "computer", "laptop", "devices", "connect", "transfer", "휴대폰 연결", "휴대폰과 PC 연결", "기기", "페어링") {
                     ConnectSettingsRow(onClick = onConnect)
                 }
             }
@@ -697,7 +697,7 @@ fun SettingsScreen(
             SearchableSettingsGroup(search, header = stringResource(R.string.audio_quality)) {
                 val sourceTitle = stringResource(R.string.source)
                 val sourceSubtitle = stringResource(R.string.sources_subtitle)
-                row(sourceTitle, sourceSubtitle, "addon", "lossless") {
+                row(sourceTitle, sourceSubtitle, "addon", "lossless", "애드온", "무손실", "음질 업그레이드", "tidal", "qobuz") {
                     SettingsRow(
                         icon = SfIcons.Extension,
                         title = sourceTitle,
@@ -709,7 +709,7 @@ fun SettingsScreen(
                 // being a setting of its own, so it reads as part of Sources.
                 val directSourceTitle = stringResource(R.string.direct_source_stream)
                 // Drawn like the animated-cover cellular line: no icon, no divider.
-                row(directSourceTitle, "addon", "direct", "prefetch", "read-ahead", divided = false) {
+                row(directSourceTitle, "고음질", "무손실", "addon", "direct", "prefetch", "read-ahead", divided = false) {
                     // Off for the length of a party: holding every fetch until a
                     // track is about to play would leave this phone behind the
                     // others at each sync — see [DirectSourceGate.isActive].
@@ -902,7 +902,7 @@ fun SettingsScreen(
                 }
             }
             val loudnessTitle = stringResource(R.string.loudness_normalization)
-            row(loudnessTitle, "loudness", "volume", "normalize", "replaygain", "lufs") {
+            row(loudnessTitle, "음량", "loudness", "volume", "normalize", "replaygain", "lufs") {
                 BypassedByBitPerfect(bitPerfectReady) {
                     SettingsRow(
                         icon = SfIcons.VolumeUp,
@@ -1008,7 +1008,7 @@ fun SettingsScreen(
             // finds the vocals alone), and it runs hot doing it. Turning it on says so
             // first; turning it off needs no warning.
             val karaokeTitle = stringResource(R.string.karaoke_setting)
-            row(karaokeTitle, "karaoke", "sing", "stems", "vocals", "beta") {
+            row(karaokeTitle, "보컬 소리 줄이기", "karaoke", "sing", "stems", "vocals", "beta") {
                 val karaokeFeature by AppSettings.karaokeFeature.collectAsStateWithLifecycle()
                 val karaokeUnsupported by com.music.bitchord.playback.karaoke.KaraokeDevice.unsupported
                     .collectAsStateWithLifecycle()
@@ -1186,7 +1186,7 @@ fun SettingsScreen(
                 )
             }
             val sleepTimerFadeOutTitle = stringResource(R.string.sleep_timer_fade_out)
-            row(sleepTimerFadeOutTitle, "sleep", "timer", "fade") {
+            row(sleepTimerFadeOutTitle, "취침 타이머", "sleep", "timer", "fade") {
                 SettingsRow(
                     icon = SfIcons.SleepTimer,
                     title = sleepTimerFadeOutTitle,
@@ -1316,7 +1316,7 @@ fun SettingsScreen(
                 )
             }
             val playNextOnSwipeTitle = stringResource(R.string.play_next_on_swipe)
-            row(playNextOnSwipeTitle, "swipe", "queue") {
+            row(playNextOnSwipeTitle, "swipe", "queue", "다음 곡 목록") {
                 SettingsRow(
                     icon = SfIcons.PlaylistPlay,
                     title = playNextOnSwipeTitle,
@@ -1400,7 +1400,7 @@ fun SettingsScreen(
                         com.music.bitchord.ui.components.SpotifyClaudeMatchRow(spotifyMatchTitle)
                     }
                     val queueTidyTitle = stringResource(R.string.queue_tidy_auto)
-                    row(queueTidyTitle, "claude", "gemini", "queue", "radio", "duplicate", "다음 곡", "라디오", "중복", "겹친", "정리", focus = SettingsFocus.QUEUE_TIDY_AUTO) {
+                    row(queueTidyTitle, "claude", "gemini", "queue", "radio", "duplicate", "다음 곡 목록", "라디오", "중복", "겹친", "정리", focus = SettingsFocus.QUEUE_TIDY_AUTO) {
                         com.music.bitchord.ui.components.QueueTidyAutoRow(queueTidyTitle)
                     }
                 }
@@ -1464,7 +1464,7 @@ fun SettingsScreen(
                     }
                 }
                 val lyricsSourcesTitle = stringResource(R.string.lyrics_sources)
-                row(lyricsSourcesTitle, "lyrics", "lrclib", focus = SettingsFocus.LYRICS_SOURCES) {
+                row(lyricsSourcesTitle, "가사와 AI 번역", "글자마다", "lyrics", "lrclib", focus = SettingsFocus.LYRICS_SOURCES) {
                     SettingsRow(
                         icon = SfIcons.Language,
                         title = lyricsSourcesTitle,
@@ -1554,7 +1554,7 @@ fun SettingsScreen(
                     row(
                         floatingSettingsTitle, "lyrics", "floating", "size", "font", "opacity", "background", "translation",
                         "outline", "shadow", "color", "sync", "offset", "position", "next line",
-                        "플로팅", "글자", "크기", "투명", "배경", "번역", "테두리", "그림자", "색", "싱크", "위치", "다음 줄",
+                        "플로팅", "가사 시간 맞추기", "글자", "크기", "투명", "배경", "번역", "테두리", "그림자", "색", "싱크", "위치", "다음 줄",
                     ) {
                         SettingsRow(
                             icon = SfIcons.Translate,
@@ -1619,7 +1619,7 @@ fun SettingsScreen(
         ) {
             griffin {
                 val aiProviderTitle = stringResource(R.string.ai_provider)
-                row(aiProviderTitle, "ai", "provider", "claude", "gemini", "제공자", "번역") {
+                row(aiProviderTitle, "노래 해석", "API 키", "ai", "provider", "claude", "gemini", "제공자", "번역") {
                     com.music.bitchord.ui.components.AiProviderSelectorRow(aiProviderTitle)
                 }
 
@@ -1750,7 +1750,7 @@ fun SettingsScreen(
                     }
                     if (!isGeminiProvider) {
                         val claudeSonnetStandInTitle = stringResource(R.string.claude_sonnet_stand_in)
-                        row(claudeSonnetStandInTitle, "claude", "sonnet", "haiku", "refusal", "거절", "재시도") {
+                        row(claudeSonnetStandInTitle, "claude", "sonnet", "haiku", "refusal", "거절", "다시 시도") {
                             SettingsRow(
                                 icon = SfIcons.AutoAwesome,
                                 title = claudeSonnetStandInTitle,
@@ -1901,7 +1901,7 @@ fun SettingsScreen(
             if (!isGeminiProvider || !geminiFreeTier) {
                 griffin {
                     val claudeMonthlyCapTitle = stringResource(R.string.claude_monthly_cap)
-                    row(claudeMonthlyCapTitle, "claude", "gemini", "limit", "budget", "cost", "한도", "요금", "비용") {
+                    row(claudeMonthlyCapTitle, "월 한도", "claude", "gemini", "limit", "budget", "cost", "한도", "요금", "비용") {
                         SettingsRow(
                             icon = SfIcons.Warning,
                             title = claudeMonthlyCapTitle,
@@ -2168,7 +2168,7 @@ fun SettingsScreen(
                 )
             }
             val disableArtistVideoTitle = stringResource(R.string.disable_artist_video)
-            row(disableArtistVideoTitle, "artist", "video", "motion") {
+            row(disableArtistVideoTitle, "아티스트 사진", "artist", "video", "motion") {
                 SettingsRow(
                     icon = SfIcons.Video,
                     title = disableArtistVideoTitle,
@@ -2286,7 +2286,7 @@ fun SettingsScreen(
                 )
             }
             val squareVideoThumbnailsTitle = stringResource(R.string.square_video_thumbnails)
-            row(squareVideoThumbnailsTitle, "video", "thumbnail", "cover", "artwork", "player") {
+            row(squareVideoThumbnailsTitle, "화질", "뮤직비디오", "video", "thumbnail", "cover", "artwork", "player") {
                 SettingsRow(
                     icon = SfIcons.Apps,
                     title = squareVideoThumbnailsTitle,
@@ -2453,12 +2453,12 @@ fun SettingsScreen(
             griffin {
                 // KO: Home's sections, shown, hidden, reordered, and pinned playlists.
                 val homeSectionsTitle = stringResource(R.string.ko_home_sections)
-                row(homeSectionsTitle, "home", "sections", "layout", "playlist", "홈", "섹션", "순서", "플레이리스트", "고정") {
+                row(homeSectionsTitle, "home", "sections", "layout", "playlist", "홈", "섹션", "순서", "재생목록", "고정") {
                     com.music.bitchord.ui.components.HomeSectionsRow(homeSectionsTitle)
                 }
             }
             val hideRecentsTitle = stringResource(R.string.hide_recents)
-            row(hideRecentsTitle, "recents", "recent", "history", "feed", "home") {
+            row(hideRecentsTitle, "재생 기록", "recents", "recent", "history", "feed", "home") {
                 SettingsRow(
                     icon = SfIcons.VisibilityOff,
                     title = hideRecentsTitle,
@@ -2547,7 +2547,7 @@ fun SettingsScreen(
             }
 
             val preferMusicOnlyTitle = stringResource(R.string.prefer_music_only)
-            row(preferMusicOnlyTitle, "video", "audio", "music video", "convert", "song") {
+            row(preferMusicOnlyTitle, "동영상으로 전환", "곡", "video", "audio", "music video", "convert", "song") {
                 SettingsRow(
                     icon = SfIcons.Video,
                     title = preferMusicOnlyTitle,
@@ -2567,7 +2567,7 @@ fun SettingsScreen(
         if (shows(SettingsCategory.APPEARANCE)) SearchableSettingsGroup(search, header = stringResource(R.string.appearance)) {
 
             val themeTitle = stringResource(R.string.theme)
-            row(themeTitle, "dark mode", "light mode") {
+            row(themeTitle, "dark mode", "light mode", "화면과 모양", "어두운 모드", "밝은 모드") {
                 SettingsRow(icon = Icons.Rounded.Brightness4, title = themeTitle)
                 SegmentedControl(
                     options = ThemeMode.entries.map { it.localizedLabel() },
@@ -3208,7 +3208,7 @@ fun SettingsScreen(
         if (shows(SettingsCategory.YOUR_DATA)) SearchableSettingsGroup(search, header = stringResource(R.string.your_data)) {
 
             val replayTitle = stringResource(R.string.replay)
-            row(replayTitle, "stats", "history", "wrapped") {
+            row(replayTitle, "재생 기록", "stats", "history", "wrapped") {
                 SettingsRow(
                     icon = SfIcons.BarChart,
                     title = replayTitle,
@@ -3288,7 +3288,7 @@ fun SettingsScreen(
             }
             val collabProbeTitle = stringResource(R.string.ko_collab_probe)
             griffin {
-                row(collabProbeTitle, "collaborative", "playlist", "diagnostic", "공동", "플레이리스트", "진단", "확인") {
+                row(collabProbeTitle, "collaborative", "playlist", "diagnostic", "공동", "재생목록", "진단", "확인") {
                     com.music.bitchord.ui.components.CollabProbeRow(collabProbeTitle)
                 }
             }
@@ -3871,21 +3871,19 @@ internal val TEXT_INSET = ROW_INSET + ICON_SIZE + ICON_GAP
  * rather than remembered.
  */
 private class SettingsSearch(
-    query: String,
+    // Trimmed where it is matched, because a trailing space is a typo rather than a
+    // search for something ending in one — and on a phone keyboard it is one keystroke
+    // away from every word typed.
+    private val query: String,
     /** Drawing one category's page rather than the main one: its top bar names it. */
     val inPage: Boolean = false,
 ) {
-    // Trimmed, because a trailing space is a typo rather than a search for
-    // something ending in one — and on a phone keyboard it is one keystroke
-    // away from every word typed.
-    private val needle = query.trim()
-
     var anyMatch = false
         private set
 
     fun matches(vararg keywords: String?): Boolean {
-        val hit = needle.isEmpty() ||
-            keywords.any { it?.contains(needle, ignoreCase = true) == true }
+        // KO: by a setting's old name too; see SettingsWords.
+        val hit = SettingsWords.matches(query, keywords.asList())
         if (hit) anyMatch = true
         return hit
     }

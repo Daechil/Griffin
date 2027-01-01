@@ -1,0 +1,366 @@
+{
+  "search_addons_none": {
+    "from": "No addons are enabled. Add one in Settings → Sources.",
+    "to": "No addons are enabled. Add one in Settings → Music sources."
+  },
+  "retry": {
+    "from": "Retry",
+    "to": "Try again"
+  },
+  "lyrics_offset": {
+    "from": "Lyrics offset",
+    "to": "Adjust lyrics timing"
+  },
+  "track_count_plural": {
+    "from": "\n        <item quantity=\"one\">%1$d track</item>\n        <item quantity=\"other\">%1$d tracks</item>\n    ",
+    "to": "\n        <item quantity=\"one\">%1$d song</item>\n        <item quantity=\"other\">%1$d songs</item>\n    "
+  },
+  "no_album_metadata": {
+    "from": "None of these tracks say what album they are from.",
+    "to": "None of these songs say what album they are from."
+  },
+  "source": {
+    "from": "Sources",
+    "to": "Music sources"
+  },
+  "direct_source_stream": {
+    "from": "Direct Source Stream",
+    "to": "Start in best quality"
+  },
+  "spotify_empty_tracks": {
+    "from": "This playlist has no tracks",
+    "to": "This playlist has no songs"
+  },
+  "queue": {
+    "from": "Queue",
+    "to": "Up Next"
+  },
+  "widget_square_description": {
+    "from": "Album art with playback controls, in a square.",
+    "to": "Cover art with playback controls, in a square."
+  },
+  "widget_wide_description": {
+    "from": "Album art with the track and playback controls, full width.",
+    "to": "Cover art with the song and playback controls, full width."
+  },
+  "widget_artwork": {
+    "from": "Album art",
+    "to": "Cover art"
+  },
+  "widget_pill_description": {
+    "from": "The track with Like, Shuffle and playback controls, in a single row.",
+    "to": "The song with Like, Shuffle and playback controls, in a single row."
+  },
+  "convert_to_audio": {
+    "from": "Convert to audio",
+    "to": "Switch to audio"
+  },
+  "convert_to_video": {
+    "from": "Convert to video",
+    "to": "Switch to video"
+  },
+  "converting_to_audio": {
+    "from": "Converting to audio…",
+    "to": "Switching to audio…"
+  },
+  "spatial_audio_subtitle": {
+    "from": "Widens stereo tracks for a more immersive feel",
+    "to": "Widens stereo songs for a more immersive feel"
+  },
+  "spatial_audio_atmos_subtitle": {
+    "from": "Paused for this track — Dolby Atmos is already spatial",
+    "to": "Paused for this song — Dolby Atmos is already spatial"
+  },
+  "animated_cover_cellular": {
+    "from": "Play animated cover over cellular",
+    "to": "Play animated cover art over cellular"
+  },
+  "crossfade_subtitle": {
+    "from": "Blends one track into the next",
+    "to": "Blends one song into the next"
+  },
+  "automix_art_transition_subtitle": {
+    "from": "Smoothly blends cover art between tracks during AutoMix.",
+    "to": "Smoothly blends cover art between songs during AutoMix."
+  },
+  "automix_mini_art_transition_subtitle": {
+    "from": "Shows artwork transitions in the mini-player during AutoMix.",
+    "to": "Shows cover art transitions in the mini-player during AutoMix."
+  },
+  "automix_same_album": {
+    "from": "Mix album tracks",
+    "to": "Mix album songs"
+  },
+  "automix_performance_warning": {
+    "from": "Higher performance analyses tracks faster, but can use more battery and make the phone warmer.",
+    "to": "Higher performance analyses songs faster, but can use more battery and make the phone warmer."
+  },
+  "haptic_feedback_subtitle": {
+    "from": "Vibrates on controls and when playback pauses, resumes or changes track, on this phone and a paired watch.",
+    "to": "Vibrates on controls and when playback pauses, resumes or changes song, on this phone and a paired watch."
+  },
+  "smart_track_buffering": {
+    "from": "Smart track buffering",
+    "to": "Smart song buffering"
+  },
+  "smart_track_buffering_subtitle": {
+    "from": "Stores the full track temporarily to prevent playback interruptions. Uses extra storage and data",
+    "to": "Stores the full song temporarily to prevent playback interruptions. Uses extra storage and data"
+  },
+  "hide_recents": {
+    "from": "Hide Recents",
+    "to": "Hide History from Home"
+  },
+  "prefer_music_only": {
+    "from": "Replace music videos with tracks",
+    "to": "Replace music videos with songs"
+  },
+  "prefer_music_only_subtitle": {
+    "from": "Play the audio track instead of the video. Installed addons are tried first, then the YouTube Music audio version; the next queue track is prepared ahead of time.",
+    "to": "Play the song instead of the video. Installed addons are tried first, then the YouTube Music audio version; the next song is prepared ahead of time."
+  },
+  "equalizer_bitstream_subtitle": {
+    "from": "This track is sent to the output undecoded",
+    "to": "This song is sent to the output undecoded"
+  },
+  "equalizer_bitstream_footer": {
+    "from": "The equaliser works on decoded audio. This track is passed through as a bitstream for your device to decode, so there are no samples here to filter.",
+    "to": "The equaliser works on decoded audio. This song is passed through as a bitstream for your device to decode, so there are no samples here to filter."
+  },
+  "show_best_part_subtitle": {
+    "from": "A button on the artwork that skips to the part of the song people replay most",
+    "to": "A button on the cover art that skips to the part of the song people replay most"
+  },
+  "show_listen_together_button_subtitle": {
+    "from": "Off, the player shows only the audio output button between lyrics and the queue",
+    "to": "Off, the player shows only the audio output button between lyrics and Up Next"
+  },
+  "disable_blend_effects_subtitle": {
+    "from": "Shows player icons, text and dark menus in plain white instead of tinting them with the artwork",
+    "to": "Shows player icons, text and dark menus in plain white instead of tinting them with the cover art"
+  },
+  "lock_screen_clock_subtitle": {
+    "from": "A compact line beside the date, or the large clock above the artwork",
+    "to": "A compact line beside the date, or the large clock above the cover art"
+  },
+  "lock_screen_animated_artwork": {
+    "from": "Animated artwork",
+    "to": "Animated cover art"
+  },
+  "lock_screen_tall_artwork": {
+    "from": "Tall artwork",
+    "to": "Tall cover art"
+  },
+  "clear_image_cache_subtitle": {
+    "from": "Frees space used by album artwork",
+    "to": "Frees space used by cover art"
+  },
+  "show_queue_history": {
+    "from": "Show queue history",
+    "to": "Show played songs in Up Next"
+  },
+  "show_queue_history_subtitle": {
+    "from": "Show up to 25 previously played songs above Now playing in the queue",
+    "to": "Show up to 25 previously played songs above Now playing in Up Next"
+  },
+  "download_quality_subtitle": {
+    "from": "%1$s per track, whatever the connection",
+    "to": "%1$s per song, whatever the connection"
+  },
+  "add_addon": {
+    "from": "Add an addon",
+    "to": "Add an Addon"
+  },
+  "add_to_queue": {
+    "from": "Add to queue",
+    "to": "Add to Up Next"
+  },
+  "discord_button_variables": {
+    "from": "{song_name}, {artist_name} and {album_name} are replaced with the current track.",
+    "to": "{song_name}, {artist_name} and {album_name} are replaced with the current song."
+  },
+  "discord_buttons_footer": {
+    "from": "{song_name}, {artist_name} and {album_name} are replaced with the track. The first button opens the song on YouTube Music and the second opens this project.",
+    "to": "{song_name}, {artist_name} and {album_name} are replaced with the song. The first button opens the song on YouTube Music and the second opens this project."
+  },
+  "discord_presence_footer": {
+    "from": "The card updates when the track, position or playback state changes. It clears when playback stops.",
+    "to": "The card updates when the song, position or playback state changes. It clears when playback stops."
+  },
+  "cast_track_unsupported": {
+    "from": "This track can\\'t be cast",
+    "to": "This song can\\'t be cast"
+  },
+  "pipeline_track_info": {
+    "from": "Track Info",
+    "to": "Song info"
+  },
+  "sources": {
+    "from": "Sources",
+    "to": "Music sources"
+  },
+  "couldnt_load_tracks": {
+    "from": "Could not load these tracks",
+    "to": "Could not load these songs"
+  },
+  "songs_added_to_queue": {
+    "from": "\n        <item quantity=\"one\">Added %1$d song to the queue</item>\n        <item quantity=\"other\">Added %1$d songs to the queue</item>\n    ",
+    "to": "\n        <item quantity=\"one\">Added %1$d song to Up Next</item>\n        <item quantity=\"other\">Added %1$d songs to Up Next</item>\n    "
+  },
+  "song_added_to_queue": {
+    "from": "Song added to queue",
+    "to": "Song added to Up Next"
+  },
+  "party_queue_full": {
+    "from": "Queue is full (maximum %d songs in party)",
+    "to": "Up Next is full (maximum %d songs in party)"
+  },
+  "scrobble_primary_artist_only_subtitle": {
+    "from": "Use the first artist when a track credits multiple artists",
+    "to": "Use the first artist when a song credits multiple artists"
+  },
+  "lyrics_sources_order": {
+    "from": "Sources are tried in this order. Drag to reorder them. The first source with lyrics wins unless syllable lyrics are prioritized.",
+    "to": "Sources are tried in this order. Drag to reorder them. The first source with lyrics wins unless Prefer word-by-word lyrics is on."
+  },
+  "addon_url_description": {
+    "from": "Paste the addon’s URL — either its root or its manifest.json. BitChord reads what it can search and stream, then asks it for tracks over plain HTTP.",
+    "to": "Paste the addon’s URL — either its root or its manifest.json. BitChord reads what it can search and stream, then asks it for songs over plain HTTP."
+  },
+  "no_tracks_here": {
+    "from": "No tracks here",
+    "to": "No songs here"
+  },
+  "prioritize_syllable_lyrics": {
+    "from": "Prioritize syllable lyrics",
+    "to": "Prefer word-by-word lyrics"
+  },
+  "quality_per_track": {
+    "from": "%1$s · %2$s per track",
+    "to": "%1$s · %2$s per song"
+  },
+  "resonance_threshold_subtitle": {
+    "from": "Scrobble once this much of the track has played",
+    "to": "Scrobble once this much of the song has played"
+  },
+  "scrobble_tracks": {
+    "from": "Scrobble tracks",
+    "to": "Scrobble songs"
+  },
+  "sources_order_footer": {
+    "from": "If a source does not have a track or cannot be reached, BitChord tries the next one. Sources above YouTube can replace its recording when they return a better version.",
+    "to": "If a source does not have a song or cannot be reached, BitChord tries the next one. Sources above YouTube can replace its recording when they return a better version."
+  },
+  "sources_order_header": {
+    "from": "Sources, tried in this order",
+    "to": "Music sources, tried in this order"
+  },
+  "upgrade_length_slack": {
+    "from": "Track length tolerance",
+    "to": "Song length tolerance"
+  },
+  "disable_spotify_canvas_subtitle": {
+    "from": "Never use Spotify Canvas. Animated artwork comes from the other sources instead",
+    "to": "Never use Spotify Canvas. Animated cover art comes from the other sources instead"
+  },
+  "webdav_not_configured": {
+    "from": "Connect a server under Sources",
+    "to": "Connect a server under Music sources"
+  },
+  "smb_not_configured": {
+    "from": "Connect a share under Sources",
+    "to": "Connect a share under Music sources"
+  },
+  "smb_empty": {
+    "from": "No audio files found on the SMB share. Check the server in Sources.",
+    "to": "No audio files found on the SMB share. Check the server in Music sources."
+  },
+  "automix_enabled_subtitle": {
+    "from": "Times and blends every transition from the tracks themselves. Turn it off if the phone gets hot or playback stutters.",
+    "to": "Times and blends every transition from the songs themselves. Turn it off if the phone gets hot or playback stutters."
+  },
+  "automix_models_failed": {
+    "from": "Couldn\\'t download the models. Check your connection and retry.",
+    "to": "Couldn\\'t download the models. Check your connection and try again."
+  },
+  "swipe_adds_to_queue": {
+    "from": "When disabled, swiping adds the song to the end of the queue",
+    "to": "When disabled, swiping adds the song to the end of Up Next"
+  },
+  "listen_together_activity_seeked": {
+    "from": "Sought in the track",
+    "to": "Sought in the song"
+  },
+  "listen_together_activity_added": {
+    "from": "Added to the queue",
+    "to": "Added to Up Next"
+  },
+  "listen_together_activity_removed_track": {
+    "from": "Removed a queued track",
+    "to": "Removed a song from Up Next"
+  },
+  "listen_together_activity_cleared": {
+    "from": "Cleared upcoming tracks",
+    "to": "Cleared Up Next"
+  },
+  "listen_together_activity_reordered": {
+    "from": "Reordered the queue",
+    "to": "Reordered Up Next"
+  },
+  "bit_perfect_sheet_warning": {
+    "from": "Sends the track to the DAC unchanged. The equalizer, loudness normalization, crossfade, Automix, playback speed and BitChord\\'s volume are bypassed.",
+    "to": "Sends the song to the DAC unchanged. The equalizer, evening out loudness, crossfade, Automix, playback speed and BitChord\\'s volume are bypassed."
+  },
+  "bit_perfect_mode_usb_android_subtitle": {
+    "from": "Android 14 opens the DAC at each track\\'s own rate and bit depth, without mixing or resampling.",
+    "to": "Android 14 opens the DAC at each song\\'s own rate and bit depth, without mixing or resampling."
+  },
+  "bit_perfect_mode_dap_exclusive_subtitle": {
+    "from": "For music players with their own DAC. Opens the headphone or line output exclusively at each track\\'s own rate. Not every device grants exclusive mode.",
+    "to": "For music players with their own DAC. Opens the headphone or line output exclusively at each song\\'s own rate. Not every device grants exclusive mode."
+  },
+  "convert_for_limited_dac_subtitle": {
+    "from": "Converts tracks above your DAC\\'s limit to its highest format. Tracks may take longer to start and won\\'t be bit-perfect to the original.",
+    "to": "Converts songs above your DAC\\'s limit to its highest format. Songs may take longer to start and won\\'t be bit-perfect to the original."
+  },
+  "bit_perfect_status_dac_limited": {
+    "from": "%1$s · %2$s kHz · %3$d-bit · DAC max, converted from this track\\'s format",
+    "to": "%1$s · %2$s kHz · %3$d-bit · DAC max, converted from this song\\'s format"
+  },
+  "bit_perfect_status_waiting": {
+    "from": "Waiting for a lossless track on a supported output",
+    "to": "Waiting for a lossless song on a supported output"
+  },
+  "bit_perfect_status_unavailable": {
+    "from": "Not available for this track (%1$s)",
+    "to": "Not available for this song (%1$s)"
+  },
+  "loudness_normalization": {
+    "from": "Loudness normalization",
+    "to": "Even out loudness"
+  },
+  "loudness_normalization_subtitle": {
+    "from": "Levels every track to the same loudness",
+    "to": "Levels every song to the same loudness"
+  },
+  "shelf_recents": {
+    "from": "Recents",
+    "to": "History"
+  },
+  "song_info_retry": {
+    "from": "Retry",
+    "to": "Try again"
+  },
+  "queue_cleared": {
+    "from": "Queue cleared",
+    "to": "Up Next cleared"
+  },
+  "connect_track_not_portable": {
+    "from": "This track can\\'t play on %1$s",
+    "to": "This song can\\'t play on %1$s"
+  },
+  "connect_how_to_pair": {
+    "from": "On your PC, open BitChord → Devices → Pair a phone, then accept the code here.",
+    "to": "On your PC, click the Devices button in BitChord. When both screens show the same code, choose Pair."
+  }
+}

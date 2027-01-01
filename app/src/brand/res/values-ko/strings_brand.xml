@@ -22,15 +22,15 @@
     <string name="addon_url_description">애드온의 루트 경로나 manifest.json으로 가는 URL을 붙여 넣어 주세요. Griffin에서 애드온이 검색하고 스트리밍할 수 있는 항목을 읽은 뒤, 평문으로 음악을 요청해요.</string>
     <string name="default_replay_holder">Griffin 감상자</string>
     <string name="lyrics_share_show_logo">Griffin 로고 표시</string>
-    <string name="replay_empty_description">조금 더 감상하시면 Griffin에서 기록을 리플레이로 만들어 드려요.</string>
+    <string name="replay_empty_description">조금 더 감상하시면 Griffin에서 재생 기록을 리플레이로 만들어 드려요.</string>
     <string name="webdav_description">WebDAV 음악 폴더를 Griffin에 연결해 보세요 — Nextcloud 음악 경로나 WebDAV를 응답하는 아무 서버나 연결할 수 있어요.</string>
     <string name="smb_description">공유 음악 폴더를 Griffin에 연결해 보세요 — NAS 또는 SMB를 응답하는 Windows 공유 폴더나 연결할 수 있어요.</string>
     <string name="counted_on_device_with_bitchord">Griffin이 이 기기에서 집계</string>
-    <string name="listen_together_share_text">Griffin에서 함께 들어요 — 파티 코드 %1$s</string>
+    <string name="listen_together_share_text">Griffin에서 함께 들어요 — 방 코드 %1$s</string>
     <string name="onboarding_title">수많은 곡들을, Griffin에서 스트리밍</string>
-    <string name="bit_perfect_sheet_warning">트랙을 변경 없이 DAC로 보내요. 이퀄라이저, 체감 음량 평준화, 크로스페이드, AutoMix, 재생 속도, Griffin 음량은 우회돼요.</string>
+    <string name="bit_perfect_sheet_warning">곡을 변경 없이 DAC로 보내요. 이퀄라이저, 음량 고르게, 크로스페이드, AutoMix, 재생 속도, Griffin 볼륨은 우회돼요.</string>
     <string name="bit_perfect_mode_off_subtitle">오디오가 Android 믹서와 Griffin 효과를 거쳐요.</string>
-    <string name="usb_allow_fixed_volume_confirm_message">Griffin에서 이 유형의 DAC 음량을 설정할 수 없어 최대 레벨로 재생되며, DAC 자체의 노브가 있는 경우에만 음량을 조절할 수 있어요. 민감한 헤드폰에서는 위험할 정도로 크게 들릴 수 있어요.</string>
+    <string name="usb_allow_fixed_volume_confirm_message">Griffin에서 이 유형의 DAC 볼륨을 설정할 수 없어 최대 레벨로 재생되며, DAC 자체의 노브가 있는 경우에만 볼륨을 조절할 수 있어요. 민감한 헤드폰에서는 위험할 정도로 크게 들릴 수 있어요.</string>
     <string name="replay_year_opener_start">Griffin에서 보낸</string>
     <string name="connect_download_pc">PC용 Griffin 다운로드</string>
 </resources>

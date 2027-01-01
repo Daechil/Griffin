@@ -2,6 +2,9 @@ package com.music.bitchord
 
 import java.io.File
 import javax.xml.parsers.DocumentBuilderFactory
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -22,7 +25,27 @@ class BrandStringsTest {
         "wear_os_not_installed",
         "wear_os_installing",
         "about_griffin_subtitle",
+        "upstream_project_row",
+        "upstream_project_subtitle",
     )
+
+    /**
+     * English where the two Griffin apps agreed on another word (tools/ko_terms.json): name to
+     * upstream's text and ours, both as written in the XML.
+     */
+    private val terms: Map<String, Pair<String, String>> by lazy {
+        Json.parseToJsonElement(File(app.parentFile, "tools/ko_terms.json").readText()).jsonObject.mapValues { (_, v) ->
+            v.jsonObject.getValue("from").jsonPrimitive.content to v.jsonObject.getValue("to").jsonPrimitive.content
+        }
+    }
+
+    /** The body of a string or plural exactly as it stands in the XML. */
+    private fun raw(file: File, name: String): String? =
+        Regex("<(string|plurals)\\s+name=\"$name\"[^>]*>(.*?)</\\1>", RegexOption.DOT_MATCHES_ALL)
+            .find(file.readText().replace("\r\n", "\n"))?.groupValues?.get(2)
+
+    private fun renamed(text: String) = text.replace("Music/BitChord", "Music/Griffin")
+        .replace(Regex("\\bbitchord\\b"), "Griffin").replace("BitChord", "Griffin")
 
     /** This fork's own strings that credit what it is built on. */
     private val credits = setOf("about_griffin_subtitle", "upstream_project_row", "upstream_project_subtitle")
@@ -55,14 +78,25 @@ class BrandStringsTest {
                 assertFalse("${folder.name}/$name still says BitChord", renamed!!.contains("bitchord", ignoreCase = true))
                 // Outside Korean and Turkish (whose particles and suffixes change) the copy is
                 // exactly upstream's text renamed, so an upstream edit is not hidden behind a stale copy.
-                if (folder.name != "values-ko" && folder.name != "values-tr") {
-                    val expected = text.replace("Music/BitChord", "Music/Griffin")
-                        .replace(Regex("\\bbitchord\\b"), "Griffin").replace("BitChord", "Griffin")
-                    assertEquals("${folder.name}/$name is stale: run tools/ko_brand.py", expected, renamed)
+                // English with another word agreed on is checked against that word below.
+                if (folder.name != "values-ko" && folder.name != "values-tr" && !(folder.name == "values" && name in terms)) {
+                    assertEquals("${folder.name}/$name is stale: run tools/ko_brand.py", renamed(text), renamed)
                 }
             }
         }
         assertTrue(checked > 100)
+    }
+
+    @Test
+    fun `English words the two apps agreed on are written over upstream's`() {
+        val upstream = File(app, "src/main/res/values/strings.xml")
+        val brand = File(app, "src/brand/res/values/strings_brand.xml")
+        assertTrue(terms.size > 50)
+        for ((name, change) in terms) {
+            val (from, to) = change
+            assertEquals("$name: upstream's English changed, look at tools/ko_terms.json again", from, raw(upstream, name))
+            assertEquals("$name is stale: run tools/ko_brand.py", renamed(to), raw(brand, name))
+        }
     }
 
     @Test

@@ -25,7 +25,7 @@ import java.net.URI
 
 /** The home feed's known sections, matched by their titles in English and Korean. */
 enum class HomeSection(val english: String, val korean: String, vararg aliases: String) {
-    RECENTS("Recents", "최근 재생", "Recently played", "최근", "최근에 재생한 음악"),
+    RECENTS("History", "재생 기록", "Recents", "최근 재생", "Recently played", "최근", "최근에 재생한 음악"),
     FOR_YOU("For you", "나를 위한 추천", "Recommended for you"),
     ALBUMS("Albums & singles", "앨범 및 싱글", "Albums and singles", "New albums & singles", "New albums and singles", "최신 앨범 및 싱글"),
     POPULAR("Trending", "인기", "인기 급상승", "Popular"),
@@ -42,7 +42,7 @@ enum class HomeSection(val english: String, val korean: String, vararg aliases: 
     FEATURED_PLAYLISTS("Featured playlists for you", "나를 위한 추천 재생목록", "Recommended playlists for you"),
     MIXES("Mixed for you", "맞춤 믹스", "나만의 믹스", "Mixes for you"),
     DISCOVERY("Today's discoveries", "오늘의 발견", "Today's discovery", "Discoveries for today"),
-    MY_PLAYLIST("My playlists", "내 플레이리스트"),
+    MY_PLAYLIST("My playlists", "내 재생목록"),
     PODCAST_CONTINUE("Continue listening", "이어 듣기"),
     PODCAST_SUBSCRIBED("Your podcasts", "구독한 팟캐스트"),
     PODCAST_POPULAR("Recommended podcasts", "추천 팟캐스트");

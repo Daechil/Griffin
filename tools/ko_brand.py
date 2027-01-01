@@ -13,14 +13,23 @@ Run it again after merging a new upstream (BrandStringsTest fails until then):
 Strings that mean upstream itself keep its name: the official BitChord server,
 the BitChord watch app, BitChord's testers. Korean particles follow the new
 name's final consonant (BitChord를 -> 그리핀을).
+
+English carries one thing more: where the two Griffin apps agreed on another word
+("Queue" is "Up Next"), tools/ko_terms.json holds upstream's text ("from") and ours
+("to"), and the copy written here is ours. An upstream edit of such a string stops
+the tool until "from" and "to" are looked at again. Korean needs no such list:
+values-ko/strings.xml is this fork's own wording already, and is edited in place.
 """
 import glob
+import json
 import os
 import re
+import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MAIN = os.path.join(ROOT, "app/src/main/res")
 BRAND = os.path.join(ROOT, "app/src/brand/res")
+TERMS = os.path.join(ROOT, "tools/ko_terms.json")
 OLD = "BitChord"
 NEW = "Griffin"
 NEW_KO = NEW  # read 그리핀: particles still follow its final consonant (Griffin을)
@@ -32,7 +41,9 @@ KEEP = {
     "wear_os_section",  # the watch app is BitChord's
     "wear_os_not_installed",
     "wear_os_installing",
-    "about_griffin_subtitle",  # this fork's own credit: "built on BitChord"
+    "about_griffin_subtitle",  # this fork's own credits: "built on BitChord"
+    "upstream_project_row",
+    "upstream_project_subtitle",
 }
 
 # 그리핀 ends in a consonant: the particles that change after one. Longer forms first.
@@ -76,23 +87,34 @@ def names_app(body):
 
 
 STRING = re.compile(r'(<string\s+name="([^"]+)"[^>]*>)(.*?)(</string>)', re.S)
+PLURALS = re.compile(r'(<plurals\s+name="([^"]+)"[^>]*>)(.*?)(</plurals>)', re.S)
 
 
-def overrides(path, korean, turkish):
-    out = []
-    for m in STRING.finditer(open(path, encoding="utf-8").read()):
-        name, body = m.group(2), m.group(3)
-        if names_app(body) and name not in KEEP:
-            out.append(f"    {m.group(1)}{rename(body, korean, turkish)}{m.group(4)}")
+def overrides(path, korean, turkish, terms):
+    out, text, left = [], open(path, encoding="utf-8").read(), dict(terms)
+    for pattern in (STRING, PLURALS):
+        for m in pattern.finditer(text):
+            name, body = m.group(2), m.group(3)
+            term = left.pop(name, None)
+            if term:
+                if term["from"] != body:
+                    sys.exit(f"{name}: upstream's English changed; update tools/ko_terms.json\n  {body}")
+                body = term["to"]
+            if term or (names_app(body) and name not in KEEP):
+                out.append(f"    {m.group(1)}{rename(body, korean, turkish) if name not in KEEP else body}{m.group(4)}")
+    if left:
+        sys.exit(f"upstream dropped {sorted(left)}: take them out of tools/ko_terms.json")
     return out
 
 
 def write_brand():
     written = set()
+    with open(TERMS, encoding="utf-8") as f:
+        terms = json.load(f)
     for path in sorted(glob.glob(os.path.join(MAIN, "values*", "strings.xml"))):
         folder = os.path.basename(os.path.dirname(path))
         korean = folder == "values-ko"
-        lines = overrides(path, korean, folder == "values-tr")
+        lines = overrides(path, korean, folder == "values-tr", terms if folder == "values" else {})
         if not lines:
             continue
         os.makedirs(os.path.join(BRAND, folder), exist_ok=True)
