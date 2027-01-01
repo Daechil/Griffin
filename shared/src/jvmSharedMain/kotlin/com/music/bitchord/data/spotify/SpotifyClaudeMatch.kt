@@ -25,8 +25,7 @@ import kotlin.math.abs
  * rules have none.
  *
  * [SpotifyImporter.matchTrack] takes the rules' best candidate and otherwise
- * the search's first row, which is often another song, and finds nothing at
- * all when the search comes back empty — a title Spotify lists in English or
+ * finds nothing, as when the search comes back empty — a title Spotify lists in English or
  * romaji while YouTube Music has it in its own script, an extra "- Remastered".
  * Here the rules still go first and cost nothing; only when they find no match
  * does Claude (Haiku) look at the candidates — from the title and artist, and
@@ -123,8 +122,9 @@ object SpotifyClaudeMatch {
         if (ruled != null && plainlySame(track, ruled)) return Outcome(ruled, How.RULES, 0, first.size)
         fun unfound() = Miss(if (refused > 0) MissKind.UNREACHABLE else MissKind.NO_RESULTS)
         if (!useClaude) {
-            val song = ruled ?: first.firstOrNull()
-            return Outcome(song, How.NONE, 0, first.size, settled = refused == 0, miss = if (song == null) unfound() else null)
+            // Never the search's first row instead: that is another song, and it went into saved playlists.
+            val miss = if (ruled != null) null else if (first.isEmpty()) unfound() else Miss(MissKind.NOT_THERE)
+            return Outcome(ruled, How.NONE, 0, first.size, settled = refused == 0, miss = miss)
         }
 
         val titleOnly = searched(plainTitle(track.title))

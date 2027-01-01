@@ -102,6 +102,17 @@ class SpotifyClaudeMatchTest {
     }
 
     @Test
+    fun `without Claude another song is not taken for the track`() = kotlinx.coroutines.runBlocking {
+        val outcome = match(track("Rockstar", "LISA", 138), useClaude = false, search = { listOf(song("Sweat", "LISA", "3:10")) })
+        assertNull(outcome.song)
+        assertTrue(outcome.settled)
+        assertEquals(SpotifyClaudeMatch.MissKind.NOT_THERE, outcome.miss?.kind)
+        // Below another song, the track itself is still found.
+        val found = match(track("Rockstar", "LISA", 138), useClaude = false, search = { listOf(song("Sweat", "LISA", "3:10"), song("Rockstar", "LISA", "2:18")) })
+        assertEquals("Rockstar", found.song?.title)
+    }
+
+    @Test
     fun `a grey row says why`() {
         val track = track("Hibana", "DECO*27", 200)
         val songs = listOf(song("ヒバナ", "DECO*27", "4:00"), song("Hibana (Live)", "DECO*27", "3:21"))

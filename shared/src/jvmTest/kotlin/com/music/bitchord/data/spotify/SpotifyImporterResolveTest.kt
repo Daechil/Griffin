@@ -246,6 +246,50 @@ class SpotifyImporterResolveTest {
         assertFalse(finished)
     }
 
+    // ---- Only other songs come back ----
+
+    private fun other(title: String, artist: String) =
+        Song(videoId = "other-$title", title = title, artist = artist, thumbnailUrl = null)
+
+    /** Spotify's track, and the search's first row that an import once saved in its place. */
+    private val onceMistaken = listOf(
+        SpotifyImportTrack("Now or Never", "CRAVITY") to other("Gravity", "Chase Atlantic"),
+        SpotifyImportTrack("UNDEAD", "YOASOBI") to other("群青", "YOASOBI"),
+        SpotifyImportTrack("Rockstar", "LISA") to other("Sweat", "LISA"),
+        SpotifyImportTrack("海の幽霊", "Kenshi Yonezu") to other("馬と鹿", "Kenshi Yonezu"),
+    )
+
+    @Test
+    fun `a search that brings back only other songs is not found`() = runBlocking {
+        val report = resolve(onceMistaken.map { it.first }) { q ->
+            onceMistaken.filter { query(it.first) == q }.map { it.second }
+        }
+        assertEquals(emptyList(), report.found)
+        assertEquals(onceMistaken.map { it.first }, report.notFound)
+        assertEquals(Stop.NONE, report.stop)
+    }
+
+    @Test
+    fun `a song below another one is still found, in the playlist's order`() = runBlocking {
+        val tracks = onceMistaken.map { it.first }
+        val report = resolve(tracks) { q ->
+            onceMistaken.filter { query(it.first) == q }.flatMap { (track, mistaken) -> listOf(mistaken, song(track)) }
+        }
+        assertEquals(tracks.map(::song), report.found)
+        assertEquals(emptyList(), report.notFound)
+    }
+
+    @Test
+    fun `with a language asked for, another song is not found either`() = runBlocking {
+        val track = SpotifyImportTrack("Rockstar", "LISA")
+        val report = SpotifyImporter.resolveToSongs(
+            listOf(track), language = "English", search = { listOf(other("Sweat", "LISA")) },
+            isSignedIn = { false }, pause = {}, onProgress = { _, _ -> },
+        )
+        assertEquals(emptyList(), report.found)
+        assertEquals(listOf(track), report.notFound)
+    }
+
     // ---- With Claude choosing ----
 
     private suspend fun resolveWithClaude(

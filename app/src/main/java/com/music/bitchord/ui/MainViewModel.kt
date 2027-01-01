@@ -1306,6 +1306,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** KO: what a page opened right after its playlist was saved shows until YouTube lists it. */
+    private val justSavedPlaylists = JustSavedPlaylists()
+
     fun createPlaylistWithVideoIds(
         title: String,
         privacy: PlaylistPrivacy,
@@ -1327,7 +1330,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     videoIds = batches.firstOrNull().orEmpty(),
                 ).fold(
                     onSuccess = { playlistId ->
-                        val failed = addPlaylistBatches(batches.drop(1), PORT_RETRY_MS) {
+                        val added = batches.firstOrNull().orEmpty().toMutableSet()
+                        val failed = addPlaylistBatches(batches.drop(1), PORT_RETRY_MS, { added += it }) {
                             YtMusicRepository.addToPlaylist(playlistId, it).isSuccess
                         }
                         val saved = batches.sumOf { it.size } - failed
@@ -1338,6 +1342,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                             title = name,
                             subtitle = "$saved songs",
                             thumbnailUrl = null,
+                        )
+                        justSavedPlaylists.saved(
+                            created.browseId,
+                            songs.filter { it.videoId in added }.distinctBy { it.videoId },
                         )
                         _playlists.value = listOf(created) +
                             _playlists.value.filterNot { it.playlistId == created.playlistId }
@@ -3188,8 +3196,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             // tracks already on the device, and showed an error with no
             // connection at all. Its downloaded copy goes up first; the
             // online listing replaces it if and when that arrives.
+            // KO: a playlist saved a moment ago likewise, from the songs it was saved with.
+            val justSaved = justSavedPlaylists.songsOf(browseId)
             val onDevice = if (localPlaylist == null && remote == null && !browseId.startsWith("local:")) {
-                downloadedCopyOf(browseId)
+                justSaved.ifEmpty { downloadedCopyOf(browseId) }
             } else {
                 emptyList()
             }
@@ -3239,8 +3249,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     )
                 }
                 else -> {
-                    YtMusicRepository.browseSongs(browseId).fold(
+                    listingOfSaved(
+                        expected = justSaved.size,
+                        waitsMs = SAVED_LISTING_WAITS_MS,
+                        wanted = { _detailStack.value.any { it.browseId == browseId } },
+                    ) { YtMusicRepository.browseSongs(browseId) }.fold(
                         onSuccess = { page ->
+                            if (justSaved.isNotEmpty() && page.holds(justSaved.size)) justSavedPlaylists.listed(browseId)
                             // Free here — the page that returned these rows is
                             // the one thing that states who made the playlist,
                             // so its own menu never has to go and ask. Recorded
@@ -3279,12 +3294,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
             // Update by id — the user may have pushed another page meanwhile.
-            // A page showing its downloaded copy takes only a real listing: a
-            // failed or empty fetch leaves the downloaded tracks up.
             _detailStack.value = _detailStack.value.map {
-                if (it.browseId == browseId &&
-                    (it.songs is UiState.Loading || (onDevice.isNotEmpty() && state is UiState.Success))
-                ) {
+                if (it.browseId == browseId && takesListing(it.songs, onDevice.isNotEmpty(), state)) {
                     it.copy(
                         songs = state,
                         sections = sections,
@@ -4570,6 +4581,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
 /** Waits before each retry of a page's fill-in, as the service's own loader waits. */
 private val FILL_IN_RETRIES_MS = longArrayOf(2_000L, 5_000L, 15_000L)
+
+/** KO: waits before asking again for a just-saved playlist YouTube does not list yet. */
+private val SAVED_LISTING_WAITS_MS = longArrayOf(1_000L, 2_000L, 5_000L)
 
 /** [attempt], then again after each of [waitsMs] while it answers null; null if it never answers. */
 internal suspend fun <T : Any> retryingOrNull(waitsMs: LongArray, attempt: suspend () -> T?): T? {

@@ -60,7 +60,7 @@ object SpotifyMatchMemory {
             val o = JSONObject(raw)
             // A song picked by hand ("m") is the listener's answer, and kept for good.
             if (!o.optBoolean("m", false) && expired(o.optLong("at", 0L), now, FOUND_TTL_MS)) return null
-            // KO: the first search result, taken with no Claude key: looked for again once
+            // KO: the rules' unsure pick, taken with no Claude key: looked for again once
             // Claude can check it, so adding a key later is not undone by a month-old guess.
             if (o.optBoolean("g", false) && com.music.bitchord.data.settings.AppSettings.spotifyClaudeMatch.value &&
                 com.music.bitchord.data.lyrics.LyricsTranslation.aiKeyUsable) return null

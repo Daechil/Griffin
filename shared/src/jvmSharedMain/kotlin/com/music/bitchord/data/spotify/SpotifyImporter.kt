@@ -194,8 +194,8 @@ object SpotifyImporter {
 
     /**
      * The YouTube Music song that is [track], or null if there is none: the
-     * best candidate by title, artist, length and album, and failing that the
-     * search's first hit.
+     * best candidate by title, artist, length and album. KO: never the search's
+     * first hit in its place, which is another song.
      */
     suspend fun matchTrack(track: SpotifyTrack): Song? {
         val query = listOf(track.title, track.artist).filter { it.isNotBlank() }.joinToString(" ")
@@ -211,7 +211,7 @@ object SpotifyImporter {
                 durationSec = track.durationMs.takeIf { it > 0 }?.div(1000),
                 album = track.album,
             ),
-        ) ?: candidates.firstOrNull()
+        )
     }
 
     /** Tracks the embed page lists before it cuts off. */
@@ -374,10 +374,13 @@ object SpotifyImporter {
         )
     }
 
-    /** The candidate that is [track]: the rules' best, one not plainly in another language when [language] is asked for. */
+    /**
+     * The candidate that is [track]: the rules' best, one not plainly in another language when [language] is
+     * asked for. KO: null when the rules take none of them, so the track is told as not found.
+     */
     private fun pick(track: SpotifyImportTrack, candidates: List<Song>, language: String?): Song? {
         val target = TrackMatcher.Target(title = track.title, artist = track.artist)
-        val bestMatch = TrackMatcher.best(candidates, target) ?: candidates.firstOrNull()
+        val bestMatch = TrackMatcher.best(candidates, target)
         if (language == null) return bestMatch
         val conflictingLangs = KNOWN_LANGUAGES.filter { !it.equals(language, ignoreCase = true) }
         val nonConflictingCandidates = candidates.filter { candidate ->
@@ -388,9 +391,7 @@ object SpotifyImporter {
                 meta.contains("${it.lowercase()} song")
             }
         }
-        return TrackMatcher.best(nonConflictingCandidates, target)
-            ?: nonConflictingCandidates.firstOrNull()
-            ?: bestMatch
+        return TrackMatcher.best(nonConflictingCandidates, target) ?: bestMatch
     }
 
     private suspend fun searchSongs(query: String): List<Song> =
