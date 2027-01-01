@@ -42,7 +42,9 @@ func NewHub() *Hub {
 	}
 }
 
-func (h *Hub) Attach(code, memberId string, conn *websocket.Conn) *SafeConn {
+// Attach makes conn the member's connection and hands back the one it replaces, if any. Closing that one is
+// left to the caller, who may hold the party's lock here: a close can wait on a slow client.
+func (h *Hub) Attach(code, memberId string, conn *websocket.Conn) (current, previous *SafeConn) {
 	sc := NewSafeConn(conn)
 	h.mu.Lock()
 	room, ok := h.sockets[code]
@@ -50,31 +52,26 @@ func (h *Hub) Attach(code, memberId string, conn *websocket.Conn) *SafeConn {
 		room = make(map[string]*SafeConn)
 		h.sockets[code] = room
 	}
-	prev := room[memberId]
+	previous = room[memberId]
 	room[memberId] = sc
 	h.mu.Unlock()
-
-	// Close previous connection outside lock so it doesn't stall other parties
-	if prev != nil && prev != sc {
-		_ = prev.Close()
-	}
-	return sc
+	return sc, previous
 }
 
-func (h *Hub) Detach(code, memberId string, sc *SafeConn) {
+// Detach reports whether sc was still the member's connection: false once a newer one has taken its place.
+func (h *Hub) Detach(code, memberId string, sc *SafeConn) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
 	room, ok := h.sockets[code]
-	if !ok {
-		return
+	if !ok || room[memberId] != sc {
+		return false
 	}
-	if room[memberId] == sc {
-		delete(room, memberId)
-	}
+	delete(room, memberId)
 	if len(room) == 0 {
 		delete(h.sockets, code)
 	}
+	return true
 }
 
 func (h *Hub) DropParty(code string) {

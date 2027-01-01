@@ -981,14 +981,17 @@ func handleWebSocket(w http.ResponseWriter, r *http.Request) {
 	conn.SetReadLimit(config.WebSocketMaxBytes)
 	_ = conn.SetReadDeadline(time.Now().Add(time.Duration(config.ConnectionIdleMs) * time.Millisecond))
 
+	// Attaching and marking go together under the party's lock, here and when it ends, so what the party
+	// says of a member always matches the connection they have. Always the party's lock before the hub's.
 	p.Lock()
+	if p.Members[member.MemberId] != member {
+		// Left or removed while this connection was being set up.
+		p.Unlock()
+		_ = conn.Close()
+		return
+	}
+	sc, previous := hubInst.Attach(p.Code, member.MemberId, conn)
 	p.MarkConnected(member, true)
-	p.Unlock()
-
-	sc := hubInst.Attach(p.Code, member.MemberId, conn)
-
-	// Send welcome frame
-	p.Lock()
 	welcome := map[string]interface{}{
 		"type":     protocol.FrameWelcome,
 		"you":      member.ToWire(),
@@ -998,18 +1001,26 @@ func handleWebSocket(w http.ResponseWriter, r *http.Request) {
 	membersF := membersFrame(p)
 	p.Unlock()
 
+	if previous != nil {
+		_ = previous.Close()
+	}
 	_ = sc.WriteJSON(welcome)
 	hubInst.Broadcast(p.Code, membersF, "")
 
 	// Read loop
 	defer func() {
-		hubInst.Detach(p.Code, member.MemberId, sc)
-		_ = sc.Close()
-
 		p.Lock()
-		p.MarkConnected(member, false)
+		current := hubInst.Detach(p.Code, member.MemberId, sc)
+		if current {
+			p.MarkConnected(member, false)
+		}
 		mFrame := membersFrame(p)
 		p.Unlock()
+		_ = sc.Close()
+		if !current {
+			// Replaced by a newer connection of theirs, which is still there.
+			return
+		}
 
 		hubInst.Broadcast(p.Code, mFrame, "")
 	}()

@@ -3,7 +3,9 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -15,12 +17,15 @@ import (
 
 	"github.com/KabirSinghBhatia/BitChord/backend/clock"
 	"github.com/KabirSinghBhatia/BitChord/backend/config"
+	"github.com/KabirSinghBhatia/BitChord/backend/party"
 	"github.com/KabirSinghBhatia/BitChord/backend/presence"
 	"github.com/KabirSinghBhatia/BitChord/backend/protocol"
 )
 
 func setupTestServer() *httptest.Server {
-	// Each test server starts with its own party-creation allowance.
+	// Each test server starts with its own party-creation allowance, and no parties: repeated runs
+	// (-count) would otherwise fill the store up to its limit.
+	store = party.NewPartyStore()
 	createLimiter = newIPRateLimiter(time.Minute, config.CreateRatePerMinute, config.RateLimitMaxEntries)
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", handleRoot)
@@ -627,5 +632,164 @@ func TestLeavingEndsTheSocketsControl(t *testing.T) {
 	defer p.Unlock()
 	if p.Playback.Seq != seqBefore {
 		t.Fatalf("a member who left still paused the party")
+	}
+}
+
+// reconnectHost makes a party with only its host in it, and a way to connect as them.
+func reconnectHost(t *testing.T, ts *httptest.Server) (*party.Party, *party.Member, func() *websocket.Conn) {
+	t.Helper()
+	res, err := http.Post(ts.URL+"/api/parties", "application/json",
+		strings.NewReader(`{"userId":"u1","deviceId":"d1","displayName":"Host"}`))
+	if err != nil || res.StatusCode != http.StatusCreated {
+		t.Fatalf("create: %v %v", res, err)
+	}
+	defer res.Body.Close()
+	var made struct{ Code, Token string }
+	_ = json.NewDecoder(res.Body).Decode(&made)
+	p, err := store.Get(made.Code)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Lock()
+	host, err := p.Authenticate(made.Token)
+	p.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	address := "ws" + strings.TrimPrefix(ts.URL, "http") + "/ws/parties/" + made.Code
+	return p, host, func() *websocket.Conn {
+		ws, _, err := websocket.DefaultDialer.Dial(address, http.Header{"Authorization": {"Bearer " + made.Token}})
+		if err != nil {
+			t.Errorf("connect: %v", err)
+			return nil
+		}
+		return ws
+	}
+}
+
+func partyView(p *party.Party, m *party.Member) (connected, emptying bool) {
+	p.Lock()
+	defer p.Unlock()
+	return m.Connected, p.EmptySinceMs != nil
+}
+
+// readUntilClosed reports whether the server closed ws within the time given.
+func readUntilClosed(ws *websocket.Conn, within time.Duration) bool {
+	_ = ws.SetReadDeadline(time.Now().Add(within))
+	for {
+		if _, _, err := ws.ReadMessage(); err != nil {
+			var late net.Error
+			return !(errors.As(err, &late) && late.Timeout())
+		}
+	}
+}
+
+func TestQuickReconnectStaysConnected(t *testing.T) {
+	ts := setupTestServer()
+	defer ts.Close()
+	p, host, connect := reconnectHost(t, ts)
+
+	old := connect()
+	defer old.Close()
+	fresh := connect()
+	defer fresh.Close()
+	if !readUntilClosed(old, 2*time.Second) {
+		t.Fatal("the replaced connection was left open")
+	}
+	// The old connection's clean-up runs on the server after that close.
+	for until := time.Now().Add(200 * time.Millisecond); time.Now().Before(until); time.Sleep(5 * time.Millisecond) {
+		if connected, emptying := partyView(p, host); !connected || emptying {
+			t.Fatalf("connected=%v emptying=%v with a live connection", connected, emptying)
+		}
+	}
+	// The host alone in a party: still there once the empty-party time has passed.
+	p.Lock()
+	later := clock.NowMs() + config.EmptyPartyTTLMs + 1000
+	expired, gone := p.IsExpired(later), len(p.ExpiredMembers(later))
+	p.Unlock()
+	if expired || gone != 0 {
+		t.Fatalf("expired=%v, members given up on=%d after two minutes", expired, gone)
+	}
+}
+
+func TestRealDisconnectIsSeen(t *testing.T) {
+	ts := setupTestServer()
+	defer ts.Close()
+	p, host, connect := reconnectHost(t, ts)
+	ws := connect()
+	if readUntilClosed(ws, 50*time.Millisecond) {
+		t.Fatal("closed on its own")
+	}
+	_ = ws.Close()
+	for until := time.Now().Add(2 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+		if connected, emptying := partyView(p, host); !connected && emptying {
+			break
+		}
+		if time.Now().After(until) {
+			t.Fatal("still shown as connected")
+		}
+	}
+	if online := hubInst.MembersOnline(p.Code); len(online) != 0 {
+		t.Fatalf("still attached: %v", online)
+	}
+}
+
+// Someone who leaves while their connection is still being set up.
+func TestLeftMemberCannotAttach(t *testing.T) {
+	ts := setupTestServer()
+	defer ts.Close()
+	p, host, connect := reconnectHost(t, ts)
+	check := upgrader.CheckOrigin
+	defer func() { upgrader.CheckOrigin = check }()
+	upgrader.CheckOrigin = func(r *http.Request) bool {
+		p.Lock()
+		p.Remove(host.MemberId)
+		p.Unlock()
+		return true
+	}
+	ws := connect()
+	defer ws.Close()
+	if !readUntilClosed(ws, time.Second) {
+		t.Fatal("a member who left is still connected")
+	}
+	if online := hubInst.MembersOnline(p.Code); len(online) != 0 {
+		t.Fatalf("attached after leaving: %v", online)
+	}
+	if connected, _ := partyView(p, host); connected {
+		t.Fatal("marked connected after leaving")
+	}
+}
+
+func TestManyReconnectsAtOnceLeaveOne(t *testing.T) {
+	ts := setupTestServer()
+	defer ts.Close()
+	p, host, connect := reconnectHost(t, ts)
+	const times = 20
+	open := make(chan bool, times)
+	for i := 0; i < times; i++ {
+		go func() {
+			ws := connect()
+			if ws == nil {
+				open <- false
+				return
+			}
+			t.Cleanup(func() { _ = ws.Close() })
+			open <- !readUntilClosed(ws, 700*time.Millisecond)
+		}()
+	}
+	left := 0
+	for i := 0; i < times; i++ {
+		if <-open {
+			left++
+		}
+	}
+	if left != 1 {
+		t.Fatalf("%d connections left open, want 1", left)
+	}
+	if online := hubInst.MembersOnline(p.Code); len(online) != 1 {
+		t.Fatalf("attached: %v", online)
+	}
+	if connected, emptying := partyView(p, host); !connected || emptying {
+		t.Fatalf("connected=%v emptying=%v with one live connection", connected, emptying)
 	}
 }
