@@ -738,13 +738,14 @@ object AudioCache {
                         val meta = cache.getContentMetadata(key)
                         if (meta.get(META_ORIGIN, null as String?) == null) return@runCatching
                         if (meta.get(META_TITLE, null as String?) != null &&
-                            meta.get(META_ART, null as String?) != null
+                            meta.get(META_ART, null as String?) != null &&
+                            explicitTag(song.isExplicit, meta.get(META_EXPLICIT, null as String?)) == null
                         ) {
                             return@runCatching
                         }
                         cache.applyContentMetadataMutations(
                             key,
-                            ContentMetadataMutations().also { describe(it, song, null) },
+                            ContentMetadataMutations().also { describe(it, song, null, meta) },
                         )
                     }
                 }
@@ -821,7 +822,8 @@ object AudioCache {
                 has(META_PLAYED) == played
             // Every re-open — a seek, a continuation fetch — passes through
             // here. Only write when something would actually change.
-            if (tagged && (song == null || has(META_TITLE))) return
+            val explicit = explicitTag(explicitOf(song, spec.uri), meta.get(META_EXPLICIT, null as String?))
+            if (tagged && (song == null || has(META_TITLE)) && explicit == null) return
             cache.applyContentMetadataMutations(
                 key,
                 ContentMetadataMutations().also { mutations ->
@@ -829,7 +831,7 @@ object AudioCache {
                     mutations.set(META_MEDIA_ID, mediaId)
                     if (usedByPlayback) mutations.set(META_PLAYBACK, "1") else mutations.set(META_ANALYSIS, "1")
                     if (played) mutations.set(META_PLAYED, "1")
-                    describe(mutations, song, spec.uri)
+                    describe(mutations, song, spec.uri, meta)
                 },
             )
         }.onFailure {
@@ -850,7 +852,7 @@ object AudioCache {
     }
 
     /** Writes what the folder shows about a track into [mutations]. */
-    private fun describe(mutations: ContentMetadataMutations, song: Song?, uri: Uri?) {
+    private fun describe(mutations: ContentMetadataMutations, song: Song?, uri: Uri?, stored: ContentMetadata) {
         val title = song?.title?.takeIf { it.isNotBlank() } ?: uri?.getQueryParameter("n")
         val artist = song?.artist?.takeIf { it.isNotBlank() } ?: uri?.getQueryParameter("a")
         val album = song?.albumName?.takeIf { it.isNotBlank() } ?: uri?.getQueryParameter("l")
@@ -861,7 +863,12 @@ object AudioCache {
         album?.takeIf { it.isNotBlank() }?.let { mutations.set(META_ALBUM, it) }
         duration?.takeIf { it.isNotBlank() }?.let { mutations.set(META_DURATION, it) }
         song?.thumbnailUrl?.takeIf { it.isNotBlank() }?.let { mutations.set(META_ART, it) }
+        explicitTag(explicitOf(song, uri), stored.get(META_EXPLICIT, null as String?))
+            ?.let { mutations.set(META_EXPLICIT, it) }
     }
+
+    private fun explicitOf(song: Song?, uri: Uri?): Boolean? =
+        song?.isExplicit ?: parseExplicitFlag(uri?.getQueryParameter("e"))
 
     /**
      * Every track the player has played from YouTube audio that is
@@ -917,6 +924,7 @@ object AudioCache {
                     thumbnailUrl = art,
                     durationText = field(META_DURATION) ?: noted?.durationText,
                     albumName = field(META_ALBUM) ?: noted?.albumName,
+                    isExplicit = parseExplicitFlag(field(META_EXPLICIT)) ?: noted?.isExplicit,
                     // The row's second line: where the copy came from, what
                     // it costs on disk, and — when only part of it is there —
                     // that it will need a connection to play to the end.
@@ -1176,6 +1184,18 @@ object AudioCache {
     private const val META_ALBUM = "bc_album"
     private const val META_DURATION = "bc_duration"
     private const val META_ART = "bc_art"
+    private const val META_EXPLICIT = "bc_explicit"
+
+    /** The `1`/`0` the playback URI and the cache's own metadata both carry; anything else is unknown. */
+    internal fun parseExplicitFlag(raw: String?): Boolean? = when (raw) {
+        "1" -> true
+        "0" -> false
+        else -> null
+    }
+
+    /** What to write for a track known to be [explicit], null when there is nothing to add to [stored]. */
+    internal fun explicitTag(explicit: Boolean?, stored: String?): String? =
+        explicit?.takeIf { stored == null }?.let { if (it) "1" else "0" }
 
     /** Set once a non-analysis request — the player or its read-ahead — has read this entry. */
     private const val META_PLAYBACK = "bc_playback"

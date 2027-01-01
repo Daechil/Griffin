@@ -632,6 +632,28 @@ object Downloads {
             )
             current + (target.id to record)
         }
+        backfillExplicit(songs)
+    }
+
+    /** The explicit flags known for downloaded files, by uri, for the rows Local Music reads off the device. */
+    internal fun savedExplicitByUri(
+        metadata: Map<String, SavedSongMetadata> = _savedMetadata.value,
+    ): Map<String, Boolean> = buildMap {
+        metadata.values.forEach { saved -> saved.isExplicit?.let { put(saved.uri, it) } }
+    }
+
+    /**
+     * Fills in the explicit flag of downloads recorded without one, from rows that know it.
+     *
+     * Called on the main thread as each track becomes current, so looking and writing both happen off it:
+     * a write holds every record there is.
+     */
+    internal fun backfillExplicit(songs: Collection<Song>) {
+        if (songs.none { it.isExplicit != null }) return
+        enqueueScope.launch {
+            if (backfillExplicitMetadata(_savedMetadata.value, songs) == null) return@launch
+            record(saved = { it }, meta = { current -> backfillExplicitMetadata(current, songs) ?: current })
+        }
     }
 
     /** Replace a collection's remote artwork URL with its durable local copy. */
@@ -844,6 +866,8 @@ object Downloads {
         // is both, and an album page's rows are neither.
         val album = fetched.albumName?.takeIf { it.isNotBlank() }
             ?: asked.albumName?.takeIf { it.isNotBlank() }
+        val explicit = fetched.isExplicit ?: asked.isExplicit
+            ?: ids.firstNotNullOfOrNull { _savedMetadata.value[it]?.isExplicit }
         val metaAsked = SavedSongMetadata(
             videoId = asked.videoId,
             title = asked.title,
@@ -854,6 +878,7 @@ object Downloads {
             uri = uri.toString(),
             downloadFormat = downloadFormat,
             dateAddedSeconds = dateAddedSeconds,
+            isExplicit = explicit,
         )
         val metaFetched = SavedSongMetadata(
             videoId = fetched.videoId,
@@ -865,6 +890,7 @@ object Downloads {
             uri = uri.toString(),
             downloadFormat = downloadFormat,
             dateAddedSeconds = dateAddedSeconds,
+            isExplicit = explicit,
         )
         record(
             saved = { it + ids.associateWith { id -> uri.toString() } },
@@ -936,17 +962,10 @@ object Downloads {
                         migratedFormatByUri[meta.uri] = it
                     }
                 result.add(
-                    Song(
-                        videoId = meta.videoId,
-                        title = meta.title,
-                        artist = meta.artist,
-                        thumbnailUrl = meta.thumbnailUrl,
-                        durationText = meta.durationText,
-                        albumName = meta.albumName,
-                        localUri = meta.uri,
+                    meta.toSong(
                         downloadFormat = downloadFormat,
-                        localDateAddedSeconds = dateAddedSeconds,
-                        localDateModifiedSeconds = dateModifiedSeconds,
+                        dateAddedSeconds = dateAddedSeconds,
+                        dateModifiedSeconds = dateModifiedSeconds,
                     )
                 )
             } else {
@@ -1015,17 +1034,12 @@ object Downloads {
                     persistedAddedSeconds = meta.dateAddedSeconds,
                     fileModifiedMillis = fileModifiedMillis,
                 )
-                Song(
+                meta.toSong(
                     videoId = videoId,
-                    title = meta.title,
-                    artist = meta.artist,
-                    thumbnailUrl = meta.thumbnailUrl,
-                    durationText = meta.durationText,
-                    albumName = meta.albumName,
                     localUri = uriString,
                     downloadFormat = meta.downloadFormat ?: legacyYoutubeDownloadBadge(context, uri),
-                    localDateAddedSeconds = dateAddedSeconds,
-                    localDateModifiedSeconds = dateModifiedSeconds,
+                    dateAddedSeconds = dateAddedSeconds,
+                    dateModifiedSeconds = dateModifiedSeconds,
                 )
             }
         }
@@ -1995,7 +2009,49 @@ internal data class SavedSongMetadata(
     val downloadFormat: String? = null,
     /** Stable creation time for downloads that MediaStore does not index. */
     val dateAddedSeconds: Long? = null,
-)
+    /** As the row said when it was downloaded, null where nobody did. Defaulted for the records before it. */
+    val isExplicit: Boolean? = null,
+) {
+    internal fun toSong(
+        videoId: String = this.videoId,
+        localUri: String = this.uri,
+        downloadFormat: String? = this.downloadFormat,
+        dateAddedSeconds: Long? = this.dateAddedSeconds,
+        dateModifiedSeconds: Long? = null,
+    ): Song = Song(
+        videoId = videoId,
+        title = title,
+        artist = artist,
+        thumbnailUrl = thumbnailUrl,
+        durationText = durationText,
+        albumName = albumName,
+        localUri = localUri,
+        downloadFormat = downloadFormat,
+        localDateAddedSeconds = dateAddedSeconds,
+        localDateModifiedSeconds = dateModifiedSeconds,
+        isExplicit = isExplicit,
+    )
+}
+
+/**
+ * The records with the explicit flags [songs] know and they don't, for every id that shares the file; null
+ * when that changes nothing. A flag already recorded is never replaced.
+ */
+internal fun backfillExplicitMetadata(
+    current: Map<String, SavedSongMetadata>,
+    songs: Collection<Song>,
+): Map<String, SavedSongMetadata>? {
+    val learned = HashMap<String, Boolean>()
+    for (song in songs) {
+        val explicit = song.isExplicit ?: continue
+        val existing = current[song.videoId] ?: continue
+        if (existing.isExplicit == null) learned.putIfAbsent(existing.uri, explicit)
+    }
+    if (learned.isEmpty()) return null
+    return current.mapValues { (_, saved) ->
+        if (saved.isExplicit != null) saved else saved.copy(isExplicit = learned[saved.uri])
+    }
+}
 
 /**
  * Dates for a downloaded file-backed row.

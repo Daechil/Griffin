@@ -12,8 +12,17 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.launch
-import org.json.JSONArray
-import org.json.JSONObject
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
 
 /**
  * A playlist of files on this device, made in the Local Music folder's
@@ -199,67 +208,69 @@ object OfflinePlaylists {
         localDateAddedSeconds = localDateAddedSeconds,
         localDateModifiedSeconds = localDateModifiedSeconds,
         trackNumber = trackNumber,
+        isExplicit = isExplicit,
     )
 
     private fun load(): List<OfflinePlaylist> {
         val raw = prefs.getString(KEY_PLAYLISTS, null) ?: return emptyList()
-        return runCatching {
-            val array = JSONArray(raw)
-            (0 until array.length()).map { i ->
-                val obj = array.getJSONObject(i)
-                val songs = obj.getJSONArray("songs")
-                OfflinePlaylist(
-                    id = obj.getString("id"),
-                    title = obj.optString("title"),
-                    songs = (0 until songs.length()).mapNotNull { songFrom(songs.getJSONObject(it)) },
-                )
-            }
-        }.getOrElse {
+        return runCatching { parse(raw) }.getOrElse {
             DebugLog.w("BitChord", "Offline playlists unreadable: ${it.message}")
             emptyList()
         }
     }
 
     private fun persist(list: List<OfflinePlaylist>) {
-        runCatching {
-            val array = JSONArray()
-            list.forEach { playlist ->
-                val songs = JSONArray()
-                playlist.songs.forEach { songs.put(it.toJson()) }
-                array.put(
-                    JSONObject()
-                        .put("id", playlist.id)
-                        .put("title", playlist.title)
-                        .put("songs", songs),
-                )
-            }
-            prefs.edit().putString(KEY_PLAYLISTS, array.toString()).apply()
-        }.onFailure { DebugLog.w("BitChord", "Offline playlists not saved: ${it.message}") }
+        runCatching { prefs.edit().putString(KEY_PLAYLISTS, serialize(list)).apply() }
+            .onFailure { DebugLog.w("BitChord", "Offline playlists not saved: ${it.message}") }
     }
 
-    private fun Song.toJson(): JSONObject = JSONObject().apply {
+    internal fun parse(raw: String): List<OfflinePlaylist> = Json.parseToJsonElement(raw).jsonArray.map { element ->
+        val obj = element.jsonObject
+        OfflinePlaylist(
+            id = obj.getValue("id").jsonPrimitive.content,
+            title = obj.text("title").orEmpty(),
+            songs = obj.getValue("songs").jsonArray.mapNotNull { songFrom(it.jsonObject) },
+        )
+    }
+
+    internal fun serialize(list: List<OfflinePlaylist>): String = buildJsonArray {
+        list.forEach { playlist ->
+            add(
+                buildJsonObject {
+                    put("id", playlist.id)
+                    put("title", playlist.title)
+                    put("songs", buildJsonArray { playlist.songs.forEach { add(it.toJson()) } })
+                },
+            )
+        }
+    }.toString()
+
+    private fun Song.toJson(): JsonObject = buildJsonObject {
         put("videoId", videoId)
         put("title", title)
         put("artist", artist)
-        putOpt("thumbnailUrl", thumbnailUrl)
-        putOpt("durationText", durationText)
-        putOpt("artistId", artistId)
-        putOpt("albumId", albumId)
-        putOpt("albumName", albumName)
-        putOpt("localUri", localUri)
-        putOpt("localPath", localPath)
+        thumbnailUrl?.let { put("thumbnailUrl", it) }
+        durationText?.let { put("durationText", it) }
+        artistId?.let { put("artistId", it) }
+        albumId?.let { put("albumId", it) }
+        albumName?.let { put("albumName", it) }
+        localUri?.let { put("localUri", it) }
+        localPath?.let { put("localPath", it) }
         localDateAddedSeconds?.let { put("added", it) }
         localDateModifiedSeconds?.let { put("modified", it) }
         trackNumber?.let { put("track", it) }
+        isExplicit?.let { put("explicit", it) }
     }
 
-    private fun songFrom(obj: JSONObject): Song? {
-        fun JSONObject.text(key: String): String? = if (isNull(key)) null else optString(key).takeIf { it.isNotEmpty() }
+    private fun JsonObject.text(key: String): String? =
+        (this[key] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotEmpty() }
+
+    private fun songFrom(obj: JsonObject): Song? {
         val uri = obj.text("localUri") ?: return null
         return Song(
             videoId = obj.text("videoId") ?: uri,
-            title = obj.optString("title"),
-            artist = obj.optString("artist"),
+            title = obj.text("title").orEmpty(),
+            artist = obj.text("artist").orEmpty(),
             thumbnailUrl = obj.text("thumbnailUrl"),
             durationText = obj.text("durationText"),
             artistId = obj.text("artistId"),
@@ -267,9 +278,10 @@ object OfflinePlaylists {
             albumName = obj.text("albumName"),
             localUri = uri,
             localPath = obj.text("localPath"),
-            localDateAddedSeconds = if (obj.has("added")) obj.getLong("added") else null,
-            localDateModifiedSeconds = if (obj.has("modified")) obj.getLong("modified") else null,
-            trackNumber = if (obj.has("track")) obj.getInt("track") else null,
+            localDateAddedSeconds = obj.text("added")?.toLongOrNull(),
+            localDateModifiedSeconds = obj.text("modified")?.toLongOrNull(),
+            trackNumber = obj.text("track")?.toIntOrNull(),
+            isExplicit = (obj["explicit"] as? JsonPrimitive)?.booleanOrNull,
         )
     }
 }

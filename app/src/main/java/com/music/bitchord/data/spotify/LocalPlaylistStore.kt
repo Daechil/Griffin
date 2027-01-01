@@ -95,6 +95,7 @@ object LocalPlaylistStore {
                         albumId = sObj.optNullableString("albumId"),
                         albumName = sObj.optNullableString("albumName"),
                         isVideo = sObj.optBoolean("isVideo"),
+                        isExplicit = (sObj["isExplicit"] as? JsonPrimitive)?.booleanOrNull,
                     ),
                 )
             }
@@ -125,6 +126,7 @@ object LocalPlaylistStore {
                                             song.albumId?.let { put("albumId", it) }
                                             song.albumName?.let { put("albumName", it) }
                                             put("isVideo", song.isVideo)
+                                            song.isExplicit?.let { put("isExplicit", it) }
                                         },
                                     )
                                 }
