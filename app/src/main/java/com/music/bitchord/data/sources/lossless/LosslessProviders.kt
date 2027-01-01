@@ -53,6 +53,7 @@ data class LosslessTrack(
     val explicit: Boolean,
     val maxBitDepth: Int? = null,
     val maxSampleRateHz: Int? = null,
+    val isrc: String? = null,
 )
 
 /** [transport] is `dash` when [url] is a manifest rather than the file itself. */
@@ -317,6 +318,7 @@ sealed class LosslessProvider(val id: String, val label: String, appVersion: Str
                     coverUrl = track["album"]?.jsonObject?.str("cover")?.takeIf { it.isNotBlank() }
                         ?.let { "https://resources.tidal.com/images/${it.replace('-', '/')}/640x640.jpg" },
                     explicit = track["explicit"]?.jsonPrimitive?.contentOrNull == "true",
+                    isrc = track.str("isrc").ifBlank { null },
                 )
             }
         }
@@ -410,6 +412,7 @@ sealed class LosslessProvider(val id: String, val label: String, appVersion: Str
                     explicit = track["parental_warning"]?.jsonPrimitive?.contentOrNull == "true",
                     maxBitDepth = maxBitDepth,
                     maxSampleRateHz = maxSampleRateHz,
+                    isrc = track.str("isrc").ifBlank { null },
                 )
             }
         }

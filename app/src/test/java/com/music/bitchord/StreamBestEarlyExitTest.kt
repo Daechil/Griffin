@@ -131,6 +131,7 @@ class StreamBestEarlyExitTest {
                         "duration": 243,
                         "streamable": true,
                         "maximum_bit_depth": 24,
+                        "isrc": "USAAA1300001",
                         "maximum_sampling_rate": 96
                       },
                       {
@@ -161,6 +162,7 @@ class StreamBestEarlyExitTest {
         assertFalse(songs[0].sourceHiRes)
         assertFalse(songs[1].sourceHiRes)
         assertFalse(songs[2].sourceHiRes)
+        assertEquals(listOf(null, "USAAA1300001", null), songs.map { it.sourceIsrc })
         assertEquals(StreamFormat(codec = "flac", bitDepth = 16, sampleRateHz = 44_100), source.advertisedLosslessFormat("101"))
         assertEquals(StreamFormat(codec = "flac", bitDepth = 24, sampleRateHz = 96_000), source.advertisedLosslessFormat("102"))
         assertNull(source.advertisedLosslessFormat("103"))
@@ -195,6 +197,54 @@ class StreamBestEarlyExitTest {
         val result = SourceResolver.bestAcross(listOf(tidal, qobuz), movie, StreamRequest.Lossless, waitForAll = true)
         assertEquals(listOf("title", "peer"), qobuz.openedTrackIds)
         assertEquals("t", result?.second?.url)
+    }
+
+    private val lucky = TrackMatcher.Target("Get Lucky", "Daft Punk, Pharrell Williams, Nile Rodgers", durationSec = 369)
+    private fun lucky(id: String, artist: String, isrc: String?) =
+        peerSong(id).copy(title = "Get Lucky", artist = artist, durationText = "6:09", albumName = "RAM", sourceIsrc = isrc)
+
+    @Test
+    fun `tidal search carries the recording number`() = runBlocking {
+        verifySession(LosslessProvider.Tidal, "zarz_session_tidal-web")
+        LosslessProvider.httpForTest = { url, _, _, _ ->
+            200 to (
+                if ("oauth2" in url) """{"access_token":"t","expires_in":3600}"""
+                else """{"items":[{"id":1,"title":"Get Lucky","artists":[{"name":"Daft Punk"}],"isrc":"USAAA1300001"},
+                    {"id":2,"title":"Get Lucky","artists":[{"name":"Daft Punk"}]}]}"""
+            )
+        }
+        val songs = LosslessSource(SourceConfig(id = "tidal", kind = SourceKind.TIDAL)).search("Get Lucky", 10)
+        assertEquals(listOf("USAAA1300001", null), songs.map { it.sourceIsrc })
+    }
+
+    @Test
+    fun `the same recording number takes the 24-bit copy whoever it is credited to`() = runBlocking {
+        suspend fun pick(tidalIsrc: String?, qobuzIsrc: String?, qobuzFirst: Boolean): String? {
+            val tidal = catalogue(SourceKind.TIDAL, lucky("t", lucky.artist, tidalIsrc) to cd)
+            val qobuz = catalogue(SourceKind.QOBUZ, lucky("q", "Daft Punk", qobuzIsrc) to hd)
+            val sources = if (qobuzFirst) listOf(qobuz, tidal) else listOf(tidal, qobuz)
+            return SourceResolver.bestAcross(sources, lucky, StreamRequest.Lossless, waitForAll = true)?.second?.url
+        }
+        for (qobuzFirst in listOf(false, true)) {
+            assertEquals("same, qobuzFirst=$qobuzFirst", "q", pick("USAAA1300001", "us-aaa-13-00001", qobuzFirst))
+            assertEquals("none, qobuzFirst=$qobuzFirst", "t", pick(null, null, qobuzFirst))
+            assertEquals("one side, qobuzFirst=$qobuzFirst", "t", pick("USAAA1300001", null, qobuzFirst))
+            assertEquals("other, qobuzFirst=$qobuzFirst", "t", pick("USAAA1300001", "USAAA1300002", qobuzFirst))
+        }
+    }
+
+    @Test
+    fun `the same recording number reorders rows within one catalogue only when they are comparable`() = runBlocking {
+        suspend fun pick(vararg rows: Pair<Song, StreamFormat>) = SourceResolver.bestAcross(
+            listOf(catalogue(SourceKind.QOBUZ, *rows)), lucky, StreamRequest.Lossless, waitForAll = true,
+        )?.second?.url
+        val full = lucky("full", lucky.artist, "USAAA1300001") to cd
+        val same = lucky("same", "Daft Punk", "USAAA1300001") to hd
+        val other = lucky("other", "Daft Punk", "USAAA1300002") to hd
+        assertEquals("same", pick(full, other, same))
+        assertEquals("same", pick(same, other, full))
+        assertEquals("full", pick(full, other))
+        assertEquals("full", pick(other, full))
     }
 
     @Test

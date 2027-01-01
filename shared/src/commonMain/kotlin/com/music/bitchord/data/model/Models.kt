@@ -133,6 +133,8 @@ data class Song(
      * ranks on [sourceQuality], where 16-bit and 24-bit are one tier.
      */
     val sourceHiRes: Boolean = false,
+    /** KO: the recording's ISRC as a catalogue states it, used only to compare quality. Null when it says nothing. */
+    val sourceIsrc: String? = null,
     /** Explicit-content state from the catalogue; null when that source does not say. */
     val isExplicit: Boolean? = null,
     /**

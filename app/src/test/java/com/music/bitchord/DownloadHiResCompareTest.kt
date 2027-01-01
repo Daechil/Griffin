@@ -48,6 +48,8 @@ class DownloadHiResCompareTest {
     private class Source(
         override val kind: SourceKind,
         private val advertised: StreamFormat? = null,
+        private val artist: String = "M83",
+        private val isrc: String? = null,
         private val stream: (suspend () -> StreamFormat?)?,
     ) : MusicSource {
         override val configId = kind.name
@@ -73,10 +75,11 @@ class DownloadHiResCompareTest {
                 Song(
                     videoId = "$configId-track",
                     title = "Midnight City",
-                    artist = "M83",
+                    artist = artist,
                     thumbnailUrl = null,
                     durationText = "4:03",
                     sourceQuality = "LOSSLESS",
+                    sourceIsrc = isrc,
                 ),
             )
         }
@@ -109,6 +112,17 @@ class DownloadHiResCompareTest {
         // The same depth at a higher rate is a higher resolution too.
         val cd48 = cd.copy(sampleRateHz = 48_000)
         assertEquals(SourceKind.QOBUZ to cd48, winner(tidal(), qobuz(cd48)))
+    }
+
+    @Test
+    fun `a higher resolution under another credit is taken only with the same recording number`() = runBlocking {
+        fun rows(tidalIsrc: String?, qobuzIsrc: String?) = arrayOf<MusicSource>(
+            Source(SourceKind.TIDAL, isrc = tidalIsrc) { cd },
+            Source(SourceKind.QOBUZ, hiRes, artist = "M83, Anthony Gonzalez", isrc = qobuzIsrc) { hiRes },
+        )
+        assertEquals(SourceKind.QOBUZ to hiRes, winner(*rows("USAAA1100001", "USAAA1100001")))
+        assertEquals(SourceKind.TIDAL to cd, winner(*rows(null, null)))
+        assertEquals(SourceKind.TIDAL to cd, winner(*rows("USAAA1100001", "USAAA1100002")))
     }
 
     @Test

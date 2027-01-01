@@ -218,6 +218,13 @@ object TrackMatcher {
     fun ranked(candidates: List<Song>, target: Target): List<Song> =
         rankedScored(candidates, target).map { it.song }
 
+    /** KO: [raw] as twelve plain characters, or null when it is not an ISRC. */
+    fun normalizedIsrc(raw: String?): String? =
+        raw?.replace(ISRC_SEPARATORS, "")?.uppercase(Locale.ROOT)?.takeIf { ISRC.matches(it) }
+
+    private val ISRC_SEPARATORS = Regex("[ -]")
+    private val ISRC = Regex("[A-Z]{2}[A-Z0-9]{3}[0-9]{7}")
+
     enum class IdentityTier { WAIVED, UNKNOWN, EXTRA_ARTIST, SHARED_CREDIT, EXACT_CREDIT, EXACT_ALL }
 
     data class ScoredMatch(
@@ -233,13 +240,17 @@ object TrackMatcher {
         /** Always compare against the strongest row, never a succession of near-ties. */
         fun canCompareQualityWith(top: ScoredMatch): Boolean {
             if (this === top) return true
-            if (identityTier != top.identityTier || abs(identityScore - top.identityScore) > 10) return false
+            // KO: one ISRC is one recording, whoever each catalogue credits. Only the credit is taken on
+            // its word: a clean version, another length or another release is still not compared.
+            val isrc = normalizedIsrc(song.sourceIsrc)
+            val sameRecording = isrc != null && isrc == normalizedIsrc(top.song.sourceIsrc)
+            if (!sameRecording && (identityTier != top.identityTier || abs(identityScore - top.identityScore) > 10)) return false
             if (explicitScore(song.isExplicit, top.song.isExplicit) == null) return false
             if (!albumEligible || !top.albumEligible || closeDuration != top.closeDuration) return false
             val release = albumKey(song.albumName)
             val other = albumKey(top.song.albumName)
             if (release != null && other != null && release != other) return false
-            return identityTier >= IdentityTier.EXACT_CREDIT ||
+            return sameRecording || identityTier >= IdentityTier.EXACT_CREDIT ||
                 (identityTier == IdentityTier.SHARED_CREDIT && artistNames(song.artist) == artistNames(top.song.artist))
         }
     }

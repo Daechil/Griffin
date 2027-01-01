@@ -74,6 +74,7 @@ class LosslessSource(
                 durationText = track.durationSec?.let { "${it / 60}:${(it % 60).toString().padStart(2, '0')}" },
                 sourceQuality = "LOSSLESS",
                 isExplicit = track.explicit,
+                sourceIsrc = track.isrc,
             )
         }
     }

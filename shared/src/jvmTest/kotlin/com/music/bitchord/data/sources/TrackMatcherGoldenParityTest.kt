@@ -33,6 +33,7 @@ class TrackMatcherGoldenParityTest {
         val identityTiers: List<IdentityTierCase>,
         val preferred: List<PreferredCase>,
         val bestAvailable: List<BestAvailableCase>,
+        val qualityCompareIsrc: List<QualityCompareIsrcCase>,
         val unnamedGuard: List<UnnamedGuardCase>,
         val translationMatch: List<TranslationMatchCase>,
         val foldLatinDistinct: List<FoldLatinDistinctCase>,
@@ -59,6 +60,7 @@ class TrackMatcherGoldenParityTest {
         val explicit: Boolean? = null,
         val audioQuality: String? = null,
         val isHiRes: Boolean = false,
+        val isrc: String? = null,
     )
 
     @Serializable
@@ -177,6 +179,16 @@ class TrackMatcherGoldenParityTest {
     )
 
     @Serializable
+    private data class QualityCompareIsrcCase(
+        val id: String,
+        val name: String,
+        val target: TargetDto,
+        val a: CandidateDto,
+        val b: CandidateDto,
+        val expected: Boolean,
+    )
+
+    @Serializable
     private data class UnnamedGuardCase(
         val id: String,
         val artist: String,
@@ -241,6 +253,7 @@ class TrackMatcherGoldenParityTest {
         albumName = album,
         sourceQuality = audioQuality,
         sourceHiRes = isHiRes,
+        sourceIsrc = isrc,
         isExplicit = explicit,
     )
 
@@ -405,6 +418,17 @@ class TrackMatcherGoldenParityTest {
                 "[${tc.id}] reversed: ${tc.name}",
             )
         }
+    }
+
+    @Test
+    fun goldenQualityCompareIsrcParity() {
+        assertEquals(8, fixture.qualityCompareIsrc.size)
+        val wrong = fixture.qualityCompareIsrc.flatMap { tc ->
+            val (a, b) = listOf(tc.a, tc.b).map { TrackMatcher.rankedScored(listOf(it.toSong()), tc.target.toTarget()).single() }
+            listOf("a->b" to a.canCompareQualityWith(b), "b->a" to b.canCompareQualityWith(a))
+                .filter { it.second != tc.expected }.map { "[${tc.id}] ${it.first}" }
+        }
+        assertEquals(emptyList(), wrong)
     }
 
     @Test
