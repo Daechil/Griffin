@@ -7,7 +7,10 @@ import com.music.bitchord.data.settings.AppSettings
 import com.google.protobuf.CodedInputStream
 import com.google.protobuf.CodedOutputStream
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
@@ -117,7 +120,8 @@ object SpotifyCanvas {
      * than re-checking it.
      *
      * KO: unless [checked]: then the first track whose `name` and `artists` are those asked
-     * for, and none when the response doesn't say, which leaves it to [searchViaRest].
+     * for, returned under its own names and album so [CanvasArtwork.matches] has those to
+     * check, and none when the response doesn't say, which leaves it to [searchViaRest].
      */
     private suspend fun searchViaPathfinder(
         title: String,
@@ -169,33 +173,39 @@ object SpotifyCanvas {
             Log.w(TAG, "pathfinder search failed, http $code")
             return null
         }
-        val root = runCatching { json.parseToJsonElement(body).jsonObject }.getOrNull()
-        val firstItem = root?.get("data")?.jsonObject
-            ?.get("searchV2")?.jsonObject
-            ?.get("tracksV2")?.jsonObject
-            ?.get("items")?.jsonArray
-            ?.asSequence()
-            ?.map { it.jsonObject["item"]?.jsonObject?.get("data")?.jsonObject }
-            ?.firstOrNull { !checked || (it != null && namesTrack(it, title, artist)) }
+        val root = runCatching { json.parseToJsonElement(body) }.getOrNull()
+        val tracks = (root["data"]["searchV2"]["tracksV2"]["items"] as? JsonArray)
+            ?.map { it["item"]["data"] as? JsonObject }
+        val firstItem = if (checked) {
+            tracks?.firstOrNull { it != null && canvasMatches(it["name"].text().orEmpty(), artistsOf(it), title, artist) }
+        } else {
+            tracks?.firstOrNull()
+        }
         if (firstItem == null) {
             Log.w(TAG, "pathfinder response had no hit (http $code): ${body.take(200)}")
             return null
         }
-        val uri = firstItem["uri"]?.jsonPrimitive?.contentOrNull
-            ?: firstItem["id"]?.jsonPrimitive?.contentOrNull?.let { "spotify:track:$it" }
+        val uri = firstItem["uri"].text() ?: firstItem["id"].text()?.let { "spotify:track:$it" }
         if (uri == null) {
             Log.w(TAG, "pathfinder hit had neither uri nor id")
             return null
         }
-        return TrackHit(uri, title, artist, album)
+        if (!checked) return TrackHit(uri, title, artist, album)
+        return TrackHit(
+            uri,
+            title = firstItem["name"].text() ?: title,
+            artist = artistsOf(firstItem).joinToString(", ").ifBlank { artist },
+            album = firstItem["albumOfTrack"]["name"].text(),
+        )
     }
 
-    private fun namesTrack(track: JsonObject, title: String, artist: String): Boolean = runCatching {
-        val artists = track.getValue("artists").jsonObject.getValue("items").jsonArray.mapNotNull {
-            it.jsonObject["profile"]?.jsonObject?.get("name")?.jsonPrimitive?.contentOrNull
-        }
-        canvasMatches(track.getValue("name").jsonPrimitive.content, artists, title, artist)
-    }.getOrDefault(false)
+    private fun artistsOf(track: JsonObject): List<String> =
+        (track["artists"]["items"] as? JsonArray).orEmpty().mapNotNull { it["profile"]["name"].text() }
+
+    /** KO: a field, or null where there is no object to have it: Pathfinder's shape is not published. */
+    private operator fun JsonElement?.get(field: String): JsonElement? = (this as? JsonObject)?.get(field)
+
+    private fun JsonElement?.text(): String? = (this as? JsonPrimitive)?.contentOrNull
 
     private suspend fun searchViaRest(title: String, artist: String, album: String?, token: String): TrackHit? {
         if (disabled()) return null

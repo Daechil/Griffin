@@ -2,13 +2,16 @@ package com.music.bitchord.data.lyrics
 
 import com.music.bitchord.data.innertube.Innertube
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.JsonObject
 import okhttp3.mockwebserver.MockWebServer
 import java.io.File
+import java.io.IOException
 import java.nio.file.Files
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFails
 import kotlin.test.assertNull
 
 /** KO: the name an animated cover is looked up by again, out of what is already kept on disk. */
@@ -25,6 +28,7 @@ class ArtworkNameTest {
     private val keepBefore = LyricsTranslation.keepDir
     private val enabledBefore = LyricsTranslation.claudeEnabled
     private val keyBefore = LyricsTranslation.claudeApiKey
+    private val queueBefore = OriginalNames.englishQueue
 
     @BeforeTest
     fun setUp() {
@@ -39,6 +43,7 @@ class ArtworkNameTest {
 
     @AfterTest
     fun tearDown() {
+        OriginalNames.englishQueue = queueBefore
         LyricsTranslation.claudeApiBaseUrlOverride = null
         LyricsTranslation.claudeApiKey = keyBefore
         LyricsTranslation.claudeEnabled = enabledBefore
@@ -84,6 +89,19 @@ class ArtworkNameTest {
     fun `no English name ends it there, with Claude and the search's find left alone`() {
         kept(null)
         assertNull(name())
+        assertEquals(0, claude.requestCount)
+    }
+
+    @Test
+    fun `a lookup that failed is told apart from no English name, and only the latter is kept`() {
+        entries.set(OriginalNames, null)
+        var asked = 0
+        OriginalNames.englishQueue = { if (++asked <= 2) throw IOException("offline") else JsonObject(emptyMap()) }
+        assertFails { name() }
+        assertNull(runBlocking { OriginalNames.fromYouTubeMusicInEnglish(video, "레몬", "요네즈 켄시") })
+        assertNull(name())
+        assertNull(name())
+        assertEquals(3, asked)
         assertEquals(0, claude.requestCount)
     }
 

@@ -14,6 +14,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import java.io.IOException
 
 /**
  * Finds the looping video that belongs behind a track's or a release's cover
@@ -57,7 +58,7 @@ object CanvasRepository {
     /** KO: what a catalogue is asked for, and what its answer is held to. */
     private data class Asked(val title: String, val artist: String, val album: String?)
 
-    /** KO: the song's English name, out of the free lookup and its disk cache; a seam for JVM unit tests. */
+    /** KO: the song's English name, out of the free lookup and its disk cache; throws when that failed. A seam for JVM unit tests. */
     internal var originalName: suspend (Song) -> OriginalNames.Name? =
         { OriginalNames.forArtwork(it.videoId, it.title, it.artist) }
 
@@ -124,7 +125,9 @@ object CanvasRepository {
             val asked = Asked(title, artist, album)
             val outcome = searchSong(asked, spotifyFirst)
             if (outcome is LookupResult.Hit) return@resolve outcome
-            val english = englishOf(song, asked) ?: return@resolve outcome
+            // A name that couldn't be looked up leaves the miss unsettled too.
+            val english = runCatchingCancellable { englishOf(song, asked) }
+                .getOrElse { return@resolve LookupResult.DirtyMiss } ?: return@resolve outcome
             val second = searchSong(english, spotifyFirst, checked = true)
             // A source that failed under either name leaves the miss unsettled.
             if (second is LookupResult.Hit || outcome is LookupResult.CleanMiss) second else outcome
@@ -155,11 +158,12 @@ object CanvasRepository {
      * KO: [asked] as the catalogues file it, for a song written in another script ("레몬 · 요네즈 켄시"
      * is "Lemon · Kenshi Yonezu"). Null when there is no other name to try. An album in that script
      * can't be compared with the English one, so it is left out, as one not known yet is.
+     * Throws when the lookup failed or ran out of time, which says nothing about the song.
      */
     private suspend fun englishOf(song: Song, asked: Asked): Asked? {
-        val name = withTimeoutOrNull(nameTimeoutMs) {
-            runCatchingCancellable { originalName(song) }.getOrNull()
-        } ?: return null
+        val answer = withTimeoutOrNull(nameTimeoutMs) { runCatchingCancellable { originalName(song) } }
+            ?: throw IOException("no English name within $nameTimeoutMs ms")
+        val name = answer.getOrThrow() ?: return null
         val title = name.title.cleaned()
         val artist = name.artist.cleaned()
         if (title.isBlank() || artist.isBlank()) return null
@@ -195,7 +199,8 @@ object CanvasRepository {
         suspend fun find(search: suspend (Asked, checked: Boolean) -> CanvasArtwork?): CanvasArtwork? {
             suspend fun ask(what: Asked, checked: Boolean) = runCatchingCancellable { search(what, checked) }.getOrNull()
                 ?.takeIf { it.matches(what.title, what.artist, what.album) }
-            return ask(asked, false) ?: englishOf(song, asked)?.let { ask(it, true) }
+            return ask(asked, false)
+                ?: runCatchingCancellable { englishOf(song, asked) }.getOrNull()?.let { ask(it, true) }
         }
         val apple = async(Dispatchers.IO) {
             if (playing?.source == CanvasSource.APPLE) playing

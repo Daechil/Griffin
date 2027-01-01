@@ -45,6 +45,9 @@ class CanvasOriginalNameTest {
     private var spotify = emptyList<Row>()
     private var answersHangul = false
 
+    /** Rows of Spotify's web search with no track in them, ahead of [spotify]'s. */
+    private var brokenRows = emptyList<String>()
+
     private val asked = CopyOnWriteArrayList<HttpUrl>()
     private var namesAsked = 0
 
@@ -116,14 +119,11 @@ class CanvasOriginalNameTest {
             ) {
                 """{"name":"${it.title}","artists":[{"name":"${it.artist}"}],"uri":"spotify:track:1","album":{"name":"${it.album.orEmpty()}"}}"""
             }
-            url.host == "clienttoken.spotify.com" ->
-                """{"granted_token":{"token":"fake","refresh_after_seconds":3600,"expires_after_seconds":3600}}"""
-            url.queryParameter("operationName") == "searchTracks" -> rows(spotify, url.queryParameter("variables")).joinToString(
-                ",", """{"data":{"searchV2":{"tracksV2":{"items":[""", "]}}}}",
-            ) {
+            url.queryParameter("operationName") == "searchTracks" -> (brokenRows + rows(spotify, url.queryParameter("variables")).map {
                 """{"item":{"data":{"uri":"spotify:track:${it.title}","name":"${it.title}",""" +
+                    """"albumOfTrack":{"name":"${it.album.orEmpty()}"},""" +
                     """"artists":{"items":[{"profile":{"name":"${it.artist}"}}]}}}}"""
-            }
+            }).joinToString(",", """{"data":{"searchV2":{"tracksV2":{"items":[""", "]}}}}")
             url.host == "spclient.wg.spotify.com" -> "https://canvaz.scdn.co/lemon.cnvs.mp4"
             else -> null
         }
@@ -133,6 +133,11 @@ class CanvasOriginalNameTest {
         AppSettings.disableSpotifyCanvas.value = false
         AppSettings.spotifySpdcToken.value = "canvas-name-test-$clientId"
         SpotifyToken.harvester = { SpotifyToken.Harvested("fake", Long.MAX_VALUE, clientId) }
+        // The web player's search is made with a client token alone, and not at all without one.
+        if (clientId != null) runBlocking {
+            SpotifyToken.accessToken()
+            assertNotNull(SpotifyToken.clientToken { SpotifyToken.ClientGrant("fake", 3_600) })
+        }
     }
 
     private fun canvas(of: Song = song) = runBlocking { CanvasRepository.canvasFor(of) }
@@ -169,8 +174,28 @@ class CanvasOriginalNameTest {
         signInToSpotify(clientId = "fake-client")
         spotify = listOf(Row("Flamingo", "Kenshi Yonezu"), Row("Lemon", "Somebody Else"), Row("Lemon (Live)", "Kenshi Yonezu"))
         assertNull(canvas())
+        assertEquals(2, asked.count { it.queryParameter("operationName") == "searchTracks" })
         spotify += Row("Lemon", "Kenshi Yonezu")
         assertEquals("https://canvaz.scdn.co/lemon.cnvs.mp4", canvas(song.copy(videoId = "ddddddddddd"))?.url)
+    }
+
+    @Test
+    fun `Spotify's web search answers with the track it found, not the one asked for`() {
+        signInToSpotify(clientId = "fake-client")
+        spotify = listOf(Row("LEMON", "KENSHI YONEZU", "STRAY SHEEP"))
+        val found = canvas()
+        assertEquals(listOf("LEMON", "KENSHI YONEZU", "STRAY SHEEP"), listOf(found?.title, found?.artist, found?.album))
+        assertNotNull(canvas(song.copy(videoId = "eeeeeeeeee1", albumName = "STRAY SHEEP")))
+        assertNull(canvas(song.copy(videoId = "eeeeeeeeee2", albumName = "BOOTLEG")))
+    }
+
+    @Test
+    fun `a row without a track in Spotify's web search is passed over`() {
+        signInToSpotify(clientId = "fake-client")
+        spotify = listOf(Row("Lemon", "Kenshi Yonezu"))
+        brokenRows = listOf("null", "\"row\"", """{"item":null}""", """{"item":{"data":null}}""")
+        assertEquals(CanvasSource.SPOTIFY, canvas()?.source)
+        assertEquals(emptyList<String?>(), spotifySearches.filter { "Kenshi" in it.orEmpty() })
     }
 
     @Test
@@ -214,12 +239,11 @@ class CanvasOriginalNameTest {
     }
 
     @Test
-    fun `no name, the same name and a failed lookup search once, and the miss is kept as before`() {
+    fun `no name and the same name search once, and the miss is kept as before`() {
         val answers = listOf<suspend (Song) -> OriginalNames.Name?>(
             { null },
             { OriginalNames.Name("레몬", "요네즈 켄시!") },
             { OriginalNames.Name("", "") },
-            { error("offline") },
         )
         answers.forEachIndexed { index, answer ->
             asked.clear()
@@ -233,11 +257,21 @@ class CanvasOriginalNameTest {
     }
 
     @Test
-    fun `a name that never comes is given up on`() {
+    fun `a name lookup that failed or never ends is given up on, and the next play asks again`() {
         CanvasRepository.nameTimeoutMs = 50
-        named { awaitCancellation() }
-        assertNull(canvas())
-        assertEquals(1, tidalSearches.size)
+        apple = listOf(Row("Lemon", "Kenshi Yonezu"))
+        listOf<suspend (Song) -> OriginalNames.Name?>({ error("offline") }, { awaitCancellation() }).forEachIndexed { index, answer ->
+            val other = song.copy(videoId = "fffffffffff$index".takeLast(11))
+            asked.clear()
+            named(answer)
+            assertNull(canvas(other))
+            assertEquals("answer $index", 1, tidalSearches.size)
+            assertEquals("answer $index", emptySet<CanvasSource>(), runBlocking { CanvasRepository.shareClipsFor(other) }.keys)
+            CanvasRepository.nameTimeoutMs = 5_000
+            named { lemon }
+            assertNotNull("answer $index", canvas(other))
+            CanvasRepository.nameTimeoutMs = 50
+        }
     }
 
     @Test

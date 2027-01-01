@@ -6,6 +6,7 @@ import com.music.bitchord.data.innertube.InnertubeParser
 import com.music.bitchord.data.model.SearchFilter
 import com.music.bitchord.data.model.SearchResult
 import com.music.bitchord.data.model.Song
+import com.music.bitchord.data.runCatchingCancellable
 import com.music.bitchord.data.sources.TrackMatcher
 import java.io.File
 import java.io.IOException
@@ -133,20 +134,22 @@ object OriginalNames {
      * KO: the playing video's own names as YouTube Music writes them in English — a Korean
      * phone is told "밤편지 · 아이유(IU)", while the lyrics catalogues file the song as
      * "Through the Night · IU". Asked by video id, so it is this very recording, not a search
-     * that could land on another. Null when English says nothing new. Free; kept per video.
+     * that could land on another. Null when English says nothing new, or the lookup failed.
+     * Free; kept per video.
      */
-    suspend fun fromYouTubeMusicInEnglish(videoId: String, title: String, artist: String): Name? {
+    suspend fun fromYouTubeMusicInEnglish(videoId: String, title: String, artist: String): Name? =
+        runCatchingCancellable { askInEnglish(videoId, title, artist) }.getOrNull()
+
+    /** The video's watch queue with its names in English; a seam for JVM unit tests. */
+    internal var englishQueue: suspend (String) -> JsonObject = { Innertube.next(it, language = "en") }
+
+    /** [fromYouTubeMusicInEnglish], throwing when the lookup failed, which is not remembered. */
+    private suspend fun askInEnglish(videoId: String, title: String, artist: String): Name? {
         val key = "v\u0000$videoId"
         return once(key) {
             entry(key)?.takeIf { it.youtubeChecked }?.let { return@once it.youtube() }
-            val song = try {
-                InnertubeParser.parseWatchQueue(Innertube.next(videoId, language = "en"))
-                    .firstOrNull { it.videoId == videoId }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                return@once null
-            }
+            val song = InnertubeParser.parseWatchQueue(englishQueue(videoId))
+                .firstOrNull { it.videoId == videoId }
             val found = song?.let { englishName(it.title, it.artist, title, artist) }
             update(key) { it.copy(youtubeChecked = true, youtubeTitle = found?.title, youtubeArtist = found?.artist) }
             found
@@ -163,6 +166,8 @@ object OriginalNames {
             .replace(BRACKET_ASIDE) { if (hasHangul(it.groupValues[1])) "" else it.value }
             .trim()
             .ifEmpty { foundTitle.trim() }
+        // Before the artist is cut short: "A, B" sent back as it was would pass for a new "A".
+        if (compact(tidyTitle) == compact(title) && compact(foundArtist) == compact(artist)) return null
         // The first named artist, as written: TrackMatcher's own primary artist is lower-cased.
         val tidyArtist = foundArtist.split(ARTIST_JOINS).firstOrNull { it.isNotBlank() }?.trim() ?: foundArtist.trim()
         if (tidyTitle.isEmpty()) return null
@@ -174,12 +179,13 @@ object OriginalNames {
      * KO: the name to look an animated cover up by once [title] and [artist] found none: the
      * same video's own name in English, so never another recording's. Only for names not all in
      * Latin letters, and never another take. This asks no AI, and no search either: for a cover
-     * version those can name the original, whose clip would be the wrong one.
+     * version those can name the original, whose clip would be the wrong one. Throws when the
+     * lookup failed, which doesn't settle that there is no name.
      */
     suspend fun forArtwork(videoId: String, title: String, artist: String): Name? {
         if (!beyondLatin(title) && !beyondLatin(artist)) return null
         if (!englishWorthTrying(videoId)) return null
-        return fromYouTubeMusicInEnglish(videoId, title, artist)
+        return askInEnglish(videoId, title, artist)
             ?.takeIf { takes(it.title, it.artist) == takes(title, artist) }
     }
 

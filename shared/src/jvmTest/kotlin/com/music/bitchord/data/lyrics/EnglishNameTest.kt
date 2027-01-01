@@ -203,5 +203,9 @@ class EnglishNameTest {
     fun `the names already tried are no new answer`() {
         assertNull(OriginalNames.englishName("Celebrity", "IU", "Celebrity", "IU"))
         assertNull(OriginalNames.englishName("Hype Boy", "NewJeans", "Hype Boy", "NewJeans"))
+        // Several artists are compared whole, before only the first of them is kept.
+        assertNull(OriginalNames.englishName("사라지네", "가수A, 가수B", "사라지네", "가수A, 가수B"))
+        assertNull(OriginalNames.englishName("사라지네", "가수A & 가수B", "사라지네", "가수A, 가수B"))
+        assertEquals("Singer A", OriginalNames.englishName("사라지네", "Singer A, Singer B", "사라지네", "가수A, 가수B")?.artist)
     }
 }
