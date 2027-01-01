@@ -28,7 +28,7 @@ data class PairedDevice(
  * whoever holds it drive the player and read the addons' URLs, so a Keystore
  * that can't be used turns Connect off rather than keep them in the clear.
  */
-internal class ConnectStore private constructor(
+internal class ConnectStore internal constructor(
     private val plain: SharedPreferences,
     private val secure: SharedPreferences,
 ) {

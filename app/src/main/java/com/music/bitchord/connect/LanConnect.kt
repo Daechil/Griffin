@@ -154,6 +154,7 @@ object LanConnect {
     val speakerVolume: StateFlow<Float?> = _speakerVolume.asStateFlow()
 
     private lateinit var app: Context
+    @Volatile
     private var store: ConnectStore? = null
     // Logged rather than thrown: nothing Connect does is worth the app.
     private val scope = CoroutineScope(
@@ -174,23 +175,38 @@ object LanConnect {
         if (::app.isInitialized) return
         app = context.applicationContext
         PartyOutput.notice = { toast(app.getString(R.string.party_output_stays_here)) }
-        store = ConnectStore.open(app)
-        val s = store
-        if (s == null) {
-            Log.w(TAG, "no secure storage for pairing keys; Connect stays off")
-            return
+        open { ConnectStore.open(app) }
+    }
+
+    /**
+     * Opens the store in the background: an encrypted one, whose key comes out of the Keystore. Until it is
+     * in there is nothing paired and nothing to find this phone by, as when Connect is off.
+     */
+    internal fun open(opened: () -> ConnectStore?) {
+        scope.launch {
+            val s = opened()
+            if (s == null) {
+                Log.w(TAG, "no secure storage for pairing keys; Connect stays off")
+                return@launch
+            }
+            _name.value = s.customName ?: ConnectStore.systemName(app)
+            _paired.value = s.paired()
+            // With [setEnabled], so a switch flicked as this lands isn't undone by it.
+            synchronized(this@LanConnect) {
+                store = s
+                if (s.enabled) start()
+            }
         }
-        _name.value = s.customName ?: ConnectStore.systemName(app)
-        _paired.value = s.paired()
-        if (s.enabled) start()
     }
 
     // ---- Settings ---------------------------------------------------------------
 
     fun setEnabled(on: Boolean) {
         val s = store ?: return
-        s.enabled = on
-        if (on) start() else stop()
+        synchronized(this) {
+            s.enabled = on
+            if (on) start() else stop()
+        }
     }
 
     fun rename(name: String?) {

@@ -8,6 +8,7 @@ import android.net.Network
 import com.music.bitchord.BitChordApplication
 import com.music.bitchord.BuildConfig
 import com.music.bitchord.auth.EncryptedPrefs
+import com.music.bitchord.data.StoreGate
 import com.music.bitchord.data.Http
 import com.music.bitchord.data.DebugLog as Log
 import com.music.bitchord.data.runCatchingCancellable
@@ -673,8 +674,21 @@ object ListenTogether {
         }
     }
 
-    private lateinit var prefs: SharedPreferences
-    private lateinit var appContext: Context
+    /**
+     * The settings and the last party's leftovers are read in the background at launch. Entering, leaving or
+     * looking up a party waits for that, and the handing back of the old slot with it: a slot taken first
+     * would be the one cleared. The few plain reads the UI makes wait here only if they come that early.
+     */
+    private val storage = StoreGate()
+
+    @Volatile
+    private var opened: SharedPreferences? = null
+    private val prefs: SharedPreferences
+        get() {
+            storage.await()
+            return checkNotNull(opened) { "ListenTogether.init has not run" }
+        }
+    private var openSecure: () -> SharedPreferences? = { null }
     @Volatile
     private var token: String? = null
     @Volatile
@@ -685,7 +699,7 @@ object ListenTogether {
     private fun securePrefs(): SharedPreferences? {
         cachedSecurePrefs?.let { return it }
         return synchronized(securePrefsLock) {
-            cachedSecurePrefs ?: EncryptedPrefs.openSecure(appContext, SECRET_PREFS)?.also {
+            cachedSecurePrefs ?: openSecure()?.also {
                 cachedSecurePrefs = it
             }
         }
@@ -727,8 +741,17 @@ object ListenTogether {
     private var socketJob: Job? = null
 
     fun init(context: Context) {
-        appContext = context.applicationContext
-        prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val app = context.applicationContext
+        openSecure = { EncryptedPrefs.openSecure(app, SECRET_PREFS) }
+        open { app.getSharedPreferences(PREFS, Context.MODE_PRIVATE) }
+        scope.launch {
+            storage.ready()
+            watchServer(app)
+        }
+    }
+
+    internal fun open(store: () -> SharedPreferences) = storage.load("party-store") {
+        opened = store()
         val rawSaved = prefs.getString(KEY_SERVER, null)?.trim().orEmpty()
         val normalizedSaved = when (val res = parseAndNormalizeServerUrl(rawSaved)) {
             is ServerUrlValidationResult.Valid -> res.normalizedUrl
@@ -748,7 +771,9 @@ object ListenTogether {
         if (!code.isNullOrBlank() && !saved.isNullOrBlank()) {
             releaseStaleSlot(code, saved)
         }
+    }
 
+    private fun watchServer(context: Context) {
         val manager = context.getSystemService(ConnectivityManager::class.java)
         if (manager != null) {
             runCatchingCancellable {
@@ -815,6 +840,7 @@ object ListenTogether {
             "setCustomServerUrl accepts only canonical URLs produced by parseAndNormalizeServerUrl"
         }
 
+        storage.ready()
         prefs.edit().putString(KEY_SERVER, normalizedUrl).apply()
         _customServer.value = normalizedUrl
 
@@ -841,7 +867,9 @@ object ListenTogether {
 
     // ------------------------------------------------------------ joining --
 
-    suspend fun createParty(nickname: String = nickname(), maxMembers: Int = 5): Result<String> = switchMutex.withLock {
+    suspend fun createParty(nickname: String? = null, maxMembers: Int = 5): Result<String> = switchMutex.withLock {
+        storage.ready()
+        val nickname = nickname ?: nickname()
         val primary = effectiveIdleServerBase()
         val primaryNormalized = resolveHttpBase(primary)
         val attempt = runCatchingCancellable {
@@ -915,7 +943,9 @@ object ListenTogether {
      * require target-first transactional semantics and recovery guarantees
      * that are intentionally not part of this API.
      */
-    suspend fun joinParty(code: String, nickname: String = nickname()): Result<String> = switchMutex.withLock {
+    suspend fun joinParty(code: String, nickname: String? = null): Result<String> = switchMutex.withLock {
+        storage.ready()
+        val nickname = nickname ?: nickname()
         val targetServer = resolveHttpBase(effectiveIdleServerBase())
         runCatchingCancellable {
             doJoinOnServer(targetServer, code, nickname)
@@ -986,9 +1016,11 @@ object ListenTogether {
     suspend fun switchPartyWithRecovery(
         targetCustomServer: String,
         targetCode: String,
-        nickname: String = nickname(),
+        nickname: String? = null,
     ): SwitchPartyResult {
         val result = switchMutex.withLock {
+            storage.ready()
+            val nickname = nickname ?: nickname()
             withContext(Dispatchers.IO) {
                 val normTarget = when (val res = parseAndNormalizeServerUrl(targetCustomServer)) {
                     is ServerUrlValidationResult.Valid -> res.normalizedUrl
@@ -1108,6 +1140,7 @@ object ListenTogether {
 
     /** Give up this device's slot. The party carries on without it. */
     suspend fun leaveParty() = switchMutex.withLock {
+        storage.ready()
         withContext(Dispatchers.IO) {
             val code = _state.value.code
             val held = token
@@ -1702,6 +1735,7 @@ object ListenTogether {
         if (cleaned.length != CODE_LENGTH) {
             return Result.failure(PartyException("bad_code", "A party code is six letters or digits."))
         }
+        storage.ready()
         return runCatchingCancellable {
             refuseIfRecentlyKicked(cleaned)
             val base = resolveHttpBase(server ?: effectiveIdleServerBase())
