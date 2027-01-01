@@ -6,15 +6,18 @@ import io.ktor.client.HttpClient
 import io.ktor.client.engine.okhttp.OkHttp
 import io.ktor.client.request.get
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.yield
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
 import java.io.IOException
+import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -146,7 +149,36 @@ class SpotifyImporterResolveTest {
         assertEquals(emptyList(), second.unsettled)
         assertEquals(Stop.NONE, second.stop)
         // Counted on from where it stopped.
-        assertEquals(listOf(3 to 5, 4 to 5, 5 to 5), progress)
+        assertEquals(listOf(2 to 5, 3 to 5, 4 to 5, 5 to 5), progress)
+    }
+
+    @Test
+    fun `progress is told before the first search answers`() = runBlocking {
+        val tracks = (1..3).map(::track)
+        val first = resolve(tracks) { q -> if (q == query(tracks[1])) throw blocked else listOf(song(tracks[0])) }
+        val progress = mutableListOf<Pair<Int, Int>>()
+        var atFirstSearch: List<Pair<Int, Int>>? = null
+        // Turned away again at once: the listener still sees that it was tried.
+        resolve(tracks, previous = first, onProgress = { done, total -> progress += done to total }) {
+            if (atFirstSearch == null) atFirstSearch = progress.toList()
+            throw blocked
+        }
+        assertEquals(listOf(1 to 3), atFirstSearch)
+        assertEquals(listOf(1 to 3), progress)
+    }
+
+    @Test
+    fun `progress never goes back with two searches at once`() = runBlocking {
+        val tracks = (1..8).map(::track)
+        val told = CopyOnWriteArrayList<Int>()
+        withContext(Dispatchers.Default) {
+            resolve(tracks, onProgress = { done, _ ->
+                // An odd count dawdles, so a later one would get in first if it could.
+                if (done % 2 == 1) Thread.sleep(150)
+                told += done
+            }) { emptyList() }
+        }
+        assertEquals((0..8).toList(), told.toList())
     }
 
     @Test

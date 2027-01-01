@@ -587,6 +587,12 @@ class TrackMatcherAccentsTest {
         assertTrue(hit(uploadSec = 168))
         assertFalse(hit(durationSec = 189))
         assertFalse(hit())
+        // No length is not a length of zero: a few seconds' clip proves nothing by it (PC's `positive`).
+        val clip = row.copy(durationText = "0:05")
+        for (none in listOf(0, -1)) {
+            assertNull(TrackMatcher.score(clip, TrackMatcher.Target(title, "크러쉬", isVideo = true, uploadSec = none)))
+            assertNull(TrackMatcher.score(clip, TrackMatcher.Target(title, "크러쉬", 5, isVideo = true, uploadSec = none)))
+        }
         assertFalse(TrackMatcher.matches(row.copy(durationText = null), title, "크러쉬", 178))
         // The upload as the row, and the upload against itself.
         assertTrue(TrackMatcher.matches(song(title, "크러쉬").copy(durationText = "3:08"), "may i be your may", "크러쉬", 178))

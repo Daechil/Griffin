@@ -296,7 +296,8 @@ object SpotifyImporter {
     /**
      * Resolves a list of Spotify tracks to full Song objects using Innertube search.
      * Optionally filters or prioritizes matches by specified [language].
-     * Reports real-time progress via [onProgress], counting the tracks that have an answer.
+     * Reports real-time progress via [onProgress], counting the tracks that have an answer:
+     * once before the first search, then upwards only, one call at a time.
      *
      * KO: the first search YouTube turns away (403, 429) ends the searching; what was found
      * stays in the report, and passing it back as [previous] looks only for the rest.
@@ -327,7 +328,8 @@ object SpotifyImporter {
             .toTypedArray()
         val waiting = rows.indices.filterNot { rows[it].settled }
         val next = AtomicInteger(0)
-        val answered = AtomicInteger(rows.size - waiting.size)
+        var answered = rows.size - waiting.size
+        val telling = Any()
         val searches = PacedSearches(search, nanoTime, pause)
 
         suspend fun answerFor(track: SpotifyImportTrack): SpotifyMatchReport.Row {
@@ -345,13 +347,15 @@ object SpotifyImporter {
             return SpotifyMatchReport.Row(track, pick(track, candidates, cleanLang), settled = true)
         }
 
+        onProgress(answered, rows.size)
         List(SEARCHES_AT_ONCE) {
             launch {
                 while (!searches.ended) {
                     val index = waiting.getOrNull(next.getAndIncrement()) ?: break
                     val row = runCatchingCancellable { answerFor(rows[index].track) }.getOrNull() ?: continue
                     rows[index] = row
-                    if (row.settled) onProgress(answered.incrementAndGet(), rows.size)
+                    // Counted and told as one, or the two searches could tell their counts out of order.
+                    if (row.settled) synchronized(telling) { onProgress(++answered, rows.size) }
                 }
             }
         }.joinAll()

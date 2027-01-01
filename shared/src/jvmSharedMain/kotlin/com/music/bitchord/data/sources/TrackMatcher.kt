@@ -371,7 +371,7 @@ object TrackMatcher {
     /** KO: the proof [TitleParts.needsRuntime] asks for. One title printed twice needs none. */
     private fun isSameUpload(candidate: Song, target: Target): Boolean {
         if (normalize(candidate.title) == normalize(target.title)) return true
-        val wanted = target.uploadSec ?: target.durationSec ?: return false
+        val wanted = (target.uploadSec ?: target.durationSec)?.takeIf { it > 0 } ?: return false
         val got = secondsOf(candidate.durationText) ?: return false
         return abs(wanted - got) <= UPLOAD_DRIFT_SEC
     }

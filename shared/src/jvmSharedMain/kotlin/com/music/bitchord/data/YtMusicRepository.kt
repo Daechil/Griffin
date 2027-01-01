@@ -383,7 +383,7 @@ object YtMusicRepository {
      * the listener reaches the end of the list.
      */
     suspend fun searchPage(query: String, filter: SearchFilter, anonymous: Boolean = true): Result<SearchPage> =
-        call("search:${filter.name}") {
+        call("search:${filter.name}", allowSessionRetry = !anonymous) {
             InnertubeParser.parseSearchPage(
                 Innertube.search(query, filter.params, anonymous),
                 includeVideos = filter == SearchFilter.VIDEOS,
@@ -446,8 +446,11 @@ object YtMusicRepository {
             val cards = InnertubeParser.parseSearchSuggestionEntities(Innertube.searchSuggestions(input))
                 .distinctBy { it.identityKey() }
             if (cards.isNotEmpty()) return@call SearchPage(cards, continuation = null)
+            // KO: only the suggestions above are the account's; this half must not refresh it.
+            val response = runCatchingCancellable { Innertube.searchTypeahead(input) }
+                .getOrElse { throw AnonymousFallbackException(it) }
             InnertubeParser.parseSearchPage(
-                Innertube.searchTypeahead(input),
+                response,
                 includeVideos = false,
             ).let { page ->
                 SearchPage(page.rows.distinctBy { it.identityKey() }, page.continuation)
@@ -746,7 +749,7 @@ object YtMusicRepository {
      * Asking for `Mate` can land on either of two artists of that name, which
      * is the honest answer to an ambiguous question rather than a wrong one.
      */
-    suspend fun findArtistPageId(name: String): Result<String?> = call("artistByName:$name") {
+    suspend fun findArtistPageId(name: String): Result<String?> = call("artistByName:$name", allowSessionRetry = false) {
         if (normalizedArtistName(name).isEmpty()) return@call null
         val filter = SearchFilter.ARTISTS
         InnertubeParser.parseSearchPage(Innertube.search(name, filter.params)).rows
@@ -1412,12 +1415,14 @@ object YtMusicRepository {
 
     private const val HISTORY_MEMO_MS = 120_000L
 
-    private suspend fun <T> call(label: String, block: suspend () -> T): Result<T> =
-        callWithSessionRetry(label, block)
+    /** KO: [allowSessionRetry] is false for a request sent without the account, which a new session cannot help. */
+    private suspend fun <T> call(label: String, allowSessionRetry: Boolean = true, block: suspend () -> T): Result<T> =
+        callWithSessionRetry(label, block, allowSessionRetry)
 
     internal suspend fun <T> callWithSessionRetry(
         label: String,
         block: suspend () -> T,
+        allowSessionRetry: Boolean = true,
         hasCookie: () -> Boolean = { Innertube.cookie != null },
         refreshSession: suspend () -> Unit = { Innertube.refreshSessionScope() },
     ): Result<T> =
@@ -1434,7 +1439,7 @@ object YtMusicRepository {
                         failure.message?.contains("403") == true ||
                         failure.message?.contains("rejected", true) == true
                     )
-                if (!rejected || !hasCookie()) throw failure
+                if (!allowSessionRetry || !rejected || !hasCookie()) throw failure
                 Log.w(TAG, "$label rejected; refreshing active session context once")
                 refreshSession()
                 block()
