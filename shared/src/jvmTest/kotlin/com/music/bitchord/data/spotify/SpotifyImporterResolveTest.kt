@@ -13,6 +13,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.yield
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
@@ -46,7 +47,8 @@ class SpotifyImporterResolveTest {
         onProgress: (Int, Int) -> Unit = { _, _ -> },
         search: suspend (String) -> List<Song>,
     ) = SpotifyImporter.resolveToSongs(
-        tracks, previous = previous, search = search, nanoTime = time.clock, pause = time.wait, onProgress = onProgress,
+        tracks, previous = previous, search = search, isSignedIn = { false },
+        nanoTime = time.clock, pause = time.wait, onProgress = onProgress,
     )
 
     @Test
@@ -252,7 +254,7 @@ class SpotifyImporterResolveTest {
         answer: SpotifyClaudeMatch.Answer?,
         search: suspend (String) -> List<Song>,
     ) = SpotifyImporter.resolveToSongs(
-        tracks, useClaude = true, search = search, nanoTime = time.clock, pause = time.wait,
+        tracks, useClaude = true, search = search, isSignedIn = { false }, nanoTime = time.clock, pause = time.wait,
         claudeMatch = { track, lookUp ->
             SpotifyClaudeMatch.match(track, useClaude = true, search = lookUp, askClaude = { _, _, _ -> answer })
         },
@@ -299,5 +301,192 @@ class SpotifyImporterResolveTest {
         resolveWithClaude((1..2).map(::track), time, answer) { starts += time.nowMs; listOf(other) }
         assertEquals(8, starts.size)
         assertTrue(starts.zipWithNext().all { (a, b) -> b - a >= 500 }, "starts at $starts")
+    }
+
+    // ---- Signed out finds nothing (Korea), signed in does ----
+
+    /** YouTube Music as an import sees it, each search noted with its start. */
+    private inner class Music(
+        val signedIn: Boolean = true,
+        val time: FakeTime = FakeTime(),
+        val signedOut: suspend (String) -> List<Song> = { emptyList() },
+        val withAccount: suspend (String) -> List<Song>,
+    ) {
+        val anonymous = mutableListOf<String>()
+        val account = mutableListOf<String>()
+        val starts = mutableListOf<Long>()
+        var running = 0
+        var most = 0
+
+        private suspend fun noted(log: MutableList<String>, query: String, answer: suspend (String) -> List<Song>): List<Song> {
+            log += query
+            starts += time.nowMs
+            most = maxOf(most, ++running)
+            try { return answer(query) } finally { running-- }
+        }
+
+        suspend fun import(
+            tracks: List<SpotifyImportTrack>,
+            previous: SpotifyMatchReport? = null,
+            claude: SpotifyClaudeMatch.Answer? = null,
+        ) = SpotifyImporter.resolveToSongs(
+            tracks, previous = previous, useClaude = claude != null,
+            search = { noted(anonymous, it, signedOut) },
+            searchSignedIn = { noted(account, it, withAccount) },
+            isSignedIn = { signedIn },
+            claudeMatch = { track, lookUp ->
+                SpotifyClaudeMatch.match(track, useClaude = true, search = lookUp, askClaude = { _, _, _ -> claude })
+            },
+            nanoTime = time.clock, pause = time.wait, onProgress = { _, _ -> },
+        )
+    }
+
+    private fun songsOf(tracks: List<SpotifyImportTrack>): suspend (String) -> List<Song> =
+        { q -> tracks.distinct().filter { query(it) == q }.map(::song) }
+
+    private fun assertSpaced(starts: List<Long>) =
+        assertTrue(starts.zipWithNext().all { (a, b) -> b - a >= 500 }, "starts at $starts")
+
+    @Test
+    fun `nothing found signed out is looked for signed in, and so are the rest`() = runBlocking {
+        val tracks = (1..5).map(::track)
+        val music = Music(withAccount = songsOf(tracks))
+        val report = music.import(tracks)
+        assertEquals(tracks.map(::song), report.found)
+        assertEquals(Stop.NONE, report.stop)
+        // Six searches for five tracks, not ten.
+        assertEquals(listOf(query(tracks[0])), music.anonymous)
+        assertEquals(tracks.map(::query), music.account)
+        assertSpaced(music.starts)
+    }
+
+    @Test
+    fun `sixty-one tracks take sixty-two searches`() = runBlocking {
+        val tracks = (1..61).map(::track)
+        val music = Music(withAccount = songsOf(tracks))
+        assertEquals(tracks.map(::song), music.import(tracks).found)
+        assertEquals(1 to 61, music.anonymous.size to music.account.size)
+    }
+
+    @Test
+    fun `slow answers cost one more search at most, and never three at once`() = runBlocking {
+        val tracks = (1..12).map(::track)
+        val find = songsOf(tracks)
+        val music = Music(signedOut = { delay(20); emptyList() }, withAccount = { delay(20); find(it) })
+        assertEquals(tracks.map(::song), music.import(tracks).found)
+        // Two are under way before the first has shown that the account is needed.
+        assertEquals(2 to 12, music.anonymous.size to music.account.size)
+        assertEquals(2, music.most)
+        assertSpaced(music.starts)
+    }
+
+    @Test
+    fun `found signed out, the account is never asked`() = runBlocking {
+        val tracks = (1..5).map(::track)
+        val music = Music(signedOut = songsOf(tracks), withAccount = { error("not asked") })
+        assertEquals(tracks.map(::song), music.import(tracks).found)
+        assertEquals(5 to 0, music.anonymous.size to music.account.size)
+    }
+
+    @Test
+    fun `without a sign-in nothing found stays not found`() = runBlocking {
+        val tracks = (1..5).map(::track)
+        val music = Music(signedIn = false, withAccount = { error("not asked") })
+        val report = music.import(tracks)
+        assertEquals(tracks, report.notFound)
+        assertEquals(Stop.NONE, report.stop)
+        assertEquals(5 to 0, music.anonymous.size to music.account.size)
+    }
+
+    @Test
+    fun `a track neither finds is not found and does not settle how to ask`() = runBlocking {
+        val tracks = (1..3).map(::track)
+        val music = Music(signedOut = songsOf(tracks.drop(1)), withAccount = { emptyList() })
+        val report = music.import(tracks)
+        assertEquals(listOf(tracks[0]), report.notFound)
+        assertEquals(tracks.drop(1).map(::song), report.found)
+        assertEquals(3 to 1, music.anonymous.size to music.account.size)
+    }
+
+    @Test
+    fun `turned away signed in stops the searches and nothing is called missing`() = runBlocking {
+        val tracks = (1..5).map(::track)
+        for (refusal in listOf(blocked, IllegalStateException("HTTP 429 Too Many Requests"))) {
+            val first = Music(withAccount = { throw refusal })
+            val none = first.import(tracks)
+            assertEquals(1 to 1, first.anonymous.size to first.account.size)
+            assertEquals(tracks, none.unsettled)
+            assertEquals(emptyList(), none.notFound)
+            assertEquals(Stop.BLOCKED, none.stop)
+
+            // And later on, once the account is what is asked.
+            val find = songsOf(tracks)
+            val later = Music(withAccount = { q -> if (q == query(tracks[2])) throw refusal else find(q) })
+            val some = later.import(tracks)
+            assertEquals(1 to 3, later.anonymous.size to later.account.size)
+            assertEquals(tracks.take(2).map(::song), some.found)
+            assertEquals(tracks.drop(2), some.unsettled)
+            assertEquals(emptyList(), some.notFound)
+            assertEquals(Stop.BLOCKED, some.stop)
+        }
+    }
+
+    @Test
+    fun `a sign-in YouTube no longer takes is tried once, and nothing is called missing`() = runBlocking {
+        val tracks = (1..5).map(::track)
+        val music = Music(
+            signedOut = songsOf(tracks.takeLast(1)),
+            withAccount = { throw IllegalStateException("Client request invalid: 401 Unauthorized.") },
+        )
+        val report = music.import(tracks)
+        assertEquals(5 to 1, music.anonymous.size to music.account.size)
+        assertEquals(listOf(song(tracks[4])), report.found)
+        assertEquals(tracks.dropLast(1), report.unsettled)
+        assertEquals(Stop.OTHER, report.stop)
+    }
+
+    @Test
+    fun `resuming signed in looks only for the rest, in the playlist's order`() = runBlocking {
+        val (a, b, c) = (1..3).map(::track)
+        val tracks = listOf(a, b, a, c, b)
+        val find = songsOf(tracks)
+        val first = Music(withAccount = { q -> if (q == query(b)) throw blocked else find(q) }).import(tracks)
+        assertEquals(listOf(b, a, c, b), first.unsettled)
+        val music = Music(withAccount = find)
+        assertEquals(tracks.map(::song), music.import(tracks, previous = first).found)
+        assertEquals(listOf(query(b)), music.anonymous)
+        assertEquals(listOf(b, a, c, b).map(::query), music.account)
+        assertSpaced(music.starts)
+    }
+
+    @Test
+    fun `cancelling drops the signed-in searches and starts no more`() = runBlocking {
+        val underWay = CompletableDeferred<Unit>()
+        var dropped = 0
+        lateinit var music: Music
+        music = Music(withAccount = {
+            if (music.running == 2) underWay.complete(Unit)
+            try { awaitCancellation() } finally { dropped++ }
+        })
+        val job = launch { music.import((1..10).map(::track)) }
+        // Without the account there would be nothing to wait for.
+        withTimeout(10_000) { underWay.await() }
+        val asked = music.starts.size
+        job.cancelAndJoin()
+        assertEquals(asked, music.starts.size)
+        assertEquals(music.account.size, dropped)
+        assertEquals(0, music.running)
+    }
+
+    @Test
+    fun `Claude's searches move to the account too`() = runBlocking {
+        val tracks = (1..3).map(::track)
+        val other = Song(videoId = "other", title = "Else", artist = "Nobody", thumbnailUrl = null)
+        val music = Music(withAccount = { listOf(other) })
+        val report = music.import(tracks, claude = SpotifyClaudeMatch.Answer(searches = listOf("one", "two")))
+        assertEquals(tracks, report.notFound)
+        // Four searches a track, and one more for the whole import.
+        assertEquals(1 to 12, music.anonymous.size to music.account.size)
+        assertSpaced(music.starts)
     }
 }

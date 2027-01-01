@@ -2,6 +2,8 @@ package com.music.bitchord.data
 
 import com.music.bitchord.data.innertube.Innertube
 import com.music.bitchord.data.model.SearchFilter
+import com.music.bitchord.data.spotify.SpotifyImportTrack
+import com.music.bitchord.data.spotify.SpotifyImporter
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.okhttp.OkHttp
 import io.ktor.client.plugins.HttpSend
@@ -16,6 +18,7 @@ import mockwebserver3.RecordedRequest
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertTrue
 
 /** KO: which refusals [YtMusicRepository.callWithSessionRetry] asks again after, against real HTTP answers. */
 class SessionRetryTest {
@@ -113,7 +116,66 @@ class SessionRetryTest {
         )
     }
 
+    // ---- A Spotify import's searches, with nothing to be found signed out (as in Korea) ----
+
+    /** Runs [block] signed in; true for each search that carried the account. Only those find a song. */
+    private fun accountSearches(block: suspend () -> Unit): List<Boolean> = runBlocking {
+        val withAccount = CopyOnWriteArrayList<Boolean>()
+        MockWebServer().use { server ->
+            server.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    if (request.url.encodedPath != search) {
+                        return MockResponse.Builder().code(200).body(""""INNERTUBE_CLIENT_VERSION":"1.2"""").build()
+                    }
+                    val account = request.headers["Cookie"] != null || request.headers["Authorization"] != null
+                    withAccount += account
+                    return MockResponse.Builder().code(200).setHeader("Content-Type", "application/json")
+                        .body(if (account) SONG_ROW else "{}").build()
+                }
+            }
+            server.start()
+            redirect = server
+            Innertube.cookie = "SAPISID=test"
+            try {
+                block()
+            } finally {
+                Innertube.cookie = null
+                redirect = null
+            }
+        }
+        withAccount.toList()
+    }
+
+    @Test
+    fun `a Spotify import turns to the account, once for all its tracks`() {
+        val tracks = List(5) { SpotifyImportTrack("Creep", "Radiohead") }
+        var found = emptyList<String>()
+        val searches = accountSearches {
+            found = SpotifyImporter.resolveToSongs(tracks, pause = {}) { _, _ -> }.found.map { it.videoId }
+        }
+        assertEquals(List(5) { "9RfVp-GhKfs" }, found)
+        assertEquals(5, searches.count { it })
+        assertTrue(searches.count { !it } in 1..2, "$searches")
+    }
+
+    @Test
+    fun `every other search stays signed out though it finds nothing`() {
+        assertEquals(listOf(false, false), accountSearches {
+            assertEquals(emptyList(), YtMusicRepository.search("a song", SearchFilter.SONGS).getOrThrow())
+            assertEquals(emptyList(), YtMusicRepository.searchPage("a song", SearchFilter.SONGS).getOrThrow().rows)
+        })
+    }
+
     private companion object {
+        const val SONG_ROW = """{ "contents": [ { "musicResponsiveListItemRenderer": {
+            "flexColumns": [
+              { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [ { "text": "Creep" } ] } } },
+              { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [ { "text": "Song • Radiohead • 2.3B plays" } ] } } }
+            ],
+            "navigationEndpoint": { "watchEndpoint": { "videoId": "9RfVp-GhKfs" } },
+            "playlistItemData": { "videoId": "9RfVp-GhKfs" }
+        } } ] }"""
+
         /** Where [Innertube]'s requests go while a test runs; null leaves them alone. */
         @Volatile
         var redirect: MockWebServer? = null

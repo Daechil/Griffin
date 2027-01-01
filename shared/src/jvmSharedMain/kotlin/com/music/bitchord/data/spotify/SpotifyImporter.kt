@@ -3,6 +3,7 @@ package com.music.bitchord.data.spotify
 import com.music.bitchord.data.Http
 import com.music.bitchord.data.YouTubeRefusal
 import com.music.bitchord.data.YtMusicRepository
+import com.music.bitchord.data.innertube.Innertube
 import com.music.bitchord.data.model.SearchFilter
 import com.music.bitchord.data.model.SearchResult
 import com.music.bitchord.data.model.Song
@@ -310,6 +311,9 @@ object SpotifyImporter {
         previous: SpotifyMatchReport? = null,
         /** The lookups and the clock (tests stand in for them). [search] throws when it fails. */
         search: suspend (String) -> List<Song> = ::searchSongs,
+        /** KO: the same lookup with the listener's account, for when [search] finds nothing and they are signed in. */
+        searchSignedIn: suspend (String) -> List<Song> = ::searchSongsSignedIn,
+        isSignedIn: () -> Boolean = { Innertube.cookie != null },
         claudeMatch: suspend (SpotifyTrack, suspend (String) -> List<Song>) -> SpotifyClaudeMatch.Outcome =
             { track, lookUp -> SpotifyClaudeMatch.match(track, useClaude = true, search = lookUp) },
         nanoTime: () -> Long = System::nanoTime,
@@ -330,7 +334,7 @@ object SpotifyImporter {
         val next = AtomicInteger(0)
         var answered = rows.size - waiting.size
         val telling = Any()
-        val searches = PacedSearches(search, nanoTime, pause)
+        val searches = PacedSearches(search, searchSignedIn, isSignedIn, nanoTime, pause)
 
         suspend fun answerFor(track: SpotifyImportTrack): SpotifyMatchReport.Row {
             if (useClaude && cleanLang == null) {
@@ -394,15 +398,37 @@ object SpotifyImporter {
             .filterIsInstance<SearchResult.Track>()
             .map { it.song }
 
-    /** KO: an import's searches: started [SEARCH_SPACING_MS] apart, and none after YouTube turns one away. */
+    /** KO: may stay in the account's search history, so only for an import the listener asked for. */
+    private suspend fun searchSongsSignedIn(query: String): List<Song> =
+        YtMusicRepository.searchPage(query, SearchFilter.SONGS, anonymous = false).getOrThrow().rows
+            .filterIsInstance<SearchResult.Track>()
+            .map { it.song }
+
+    /**
+     * KO: an import's searches: started [SEARCH_SPACING_MS] apart, and none after YouTube turns one away.
+     *
+     * Signed out first, which leaves nothing in the listener's search history. Where that finds
+     * nothing at all (Korea), the account is asked — and once it has found a song, it alone is asked
+     * for the rest of the import, or every track would take two searches.
+     */
     private class PacedSearches(
         private val search: suspend (String) -> List<Song>,
+        private val searchSignedIn: suspend (String) -> List<Song>,
+        private val isSignedIn: () -> Boolean,
         private val nanoTime: () -> Long,
         private val pause: suspend (ms: Long) -> Unit,
     ) {
         private val gate = Mutex()
         private var lastStart: Long? = null
         private val dropped = AtomicInteger(0)
+
+        /** The account found what a signed-out search did not. */
+        @Volatile
+        private var accountFinds = false
+
+        /** YouTube no longer takes the sign-in (401): asking with it again changes nothing. */
+        @Volatile
+        private var accountExpired = false
 
         /** What failed so far: being turned away over a lost connection over anything else. */
         @Volatile
@@ -413,18 +439,31 @@ object SpotifyImporter {
             get() = failure == SpotifyMatchReport.Stop.BLOCKED || dropped.get() >= DROPPED_IN_A_ROW
 
         suspend fun run(query: String): List<Song> {
-            gate.withLock {
+            val (found, askedAccount) = ask(query) { accountFinds && !accountExpired }
+            if (found.isNotEmpty() || askedAccount || !isSignedIn()) return found
+            // Nothing signed out says little here, so the track is not called missing.
+            check(!accountExpired) { "sign-in expired" }
+            return ask(query) { true }.first.also { if (it.isNotEmpty()) accountFinds = true }
+        }
+
+        /** One search, and whether it was made with the account: [withAccount] is read as it starts. */
+        private suspend fun ask(query: String, withAccount: () -> Boolean): Pair<List<Song>, Boolean> {
+            val account = gate.withLock {
                 lastStart?.let { last ->
                     val left = last + SEARCH_SPACING_MS * 1_000_000 - nanoTime()
                     if (left > 0 && !ended) pause((left + 999_999) / 1_000_000)
                 }
                 check(!ended) { "searches ended" }
                 lastStart = nanoTime()
+                withAccount() && isSignedIn()
             }
-            return runCatchingCancellable { search(query) }
+            return runCatchingCancellable { if (account) searchSignedIn(query) else search(query) }
                 .onSuccess { dropped.set(0) }
-                .onFailure(::note)
-                .getOrThrow()
+                .onFailure {
+                    if (account && YouTubeRefusal.status(it) == 401) accountExpired = true
+                    note(it)
+                }
+                .getOrThrow() to account
         }
 
         @Synchronized
