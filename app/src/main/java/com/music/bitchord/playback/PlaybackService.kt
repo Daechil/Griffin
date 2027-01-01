@@ -7308,16 +7308,8 @@ class PlaybackService : MediaLibraryService() {
                 reason = LosslessMissReason.STREAM_REFUSED,
             )
         }
-        // The failure a mid-track swap cannot survive, and the one that never
-        // raises an error: a replacement that came up short does not fail, it
-        // reaches the end of what it has and reports the track as over. Caught
-        // here it costs nothing at all; caught after the swap it costs the
-        // listener their song. See [watchUpgrade].
-        if (audition.playbackState == Player.STATE_ENDED) {
-            return Audition.Rejected(
-                why = "replacement ended immediately",
-                reason = LosslessMissReason.STREAM_REFUSED,
-            )
+        auditionRefusal(audition)?.let { why ->
+            return Audition.Rejected(why = why, reason = LosslessMissReason.STREAM_REFUSED)
         }
         if (audition.playbackState != Player.STATE_READY) return Audition.Waiting("player_ready")
         val length = audition.duration

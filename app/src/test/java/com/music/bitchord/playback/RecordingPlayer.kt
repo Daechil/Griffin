@@ -12,6 +12,7 @@ class RecordingPlayer {
     var positionMs = 0L
     var state = Player.STATE_IDLE
     var playWhenReady = false
+    var seekable = true
     val calls = mutableListOf<String>()
 
     /** The player's listener, told of a queue edit before the edit returns, as ExoPlayer does. */
@@ -34,6 +35,7 @@ class RecordingPlayer {
             "getCurrentPosition" -> positionMs
             "getPlaybackState" -> state
             "getPlayWhenReady" -> playWhenReady
+            "isCurrentMediaItemSeekable" -> seekable
             "play" -> run { playWhenReady = true; null }
             "pause" -> run { playWhenReady = false; null }
             "prepare" -> run { if (state == Player.STATE_IDLE) state = Player.STATE_READY; null }

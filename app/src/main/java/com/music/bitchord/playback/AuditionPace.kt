@@ -1,5 +1,6 @@
 package com.music.bitchord.playback
 
+import androidx.media3.common.Player
 import com.music.bitchord.data.LosslessMissReason
 
 /**
@@ -69,6 +70,20 @@ internal class AuditionPace {
         /** Below any lossless stream: buffered media this thin isn't really on disk. */
         const val MIN_KBPS = 200L
     }
+}
+
+/** What the audition player's own state already rules out for a mid-track swap; null while nothing does. */
+internal fun auditionRefusal(audition: Player): String? = when {
+    // The failure a mid-track swap cannot survive, and the one that never
+    // raises an error: a replacement that came up short does not fail, it
+    // reaches the end of what it has and reports the track as over. Caught
+    // here it costs nothing at all; caught after the swap it costs the
+    // listener their song. See PlaybackService.watchUpgrade.
+    audition.playbackState == Player.STATE_ENDED -> "replacement ended immediately"
+    // Swapped in, it is sent to the playhead; a copy that can't be seeked starts over from 0:00.
+    audition.playbackState == Player.STATE_READY && !audition.isCurrentMediaItemSeekable ->
+        "replacement can't be seeked"
+    else -> null
 }
 
 /** Pure buffer-coverage and pace decision used by [PlaybackService.auditionVerdict]. */
