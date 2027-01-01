@@ -21,6 +21,7 @@ import com.music.bitchord.data.model.PlaylistPrivacy
 import com.music.bitchord.data.model.SearchFilter
 import com.music.bitchord.data.model.SearchResult
 import com.music.bitchord.data.model.ShelfItem
+import com.music.bitchord.data.lyrics.OriginalNames
 import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.model.SongMenu
 import com.music.bitchord.data.model.UserPlaylist
@@ -49,6 +50,8 @@ object YtMusicRepository {
     // answer makes the eventual player switch use the exact rendition whose
     // bytes were warmed, without repeating a 10–30 second catalogue search.
     private val audioVersionCache = ConcurrentHashMap<String, Song>()
+    // KO: (video, song) pairs of YouTube's own whose two credits were found to be one artist.
+    private val sameArtistPairs: MutableSet<Pair<String, String>> = ConcurrentHashMap.newKeySet()
     // Cache for video version lookups from audio tracks (null means no video found).
     private val videoVersionCache = ConcurrentHashMap<String, Song?>()
 
@@ -60,7 +63,10 @@ object YtMusicRepository {
     fun cachedAudioVersionFor(song: Song): Song? {
         val cached = cachedAudioVersion(song.videoId) ?: return null
         if (cached.videoId == song.videoId) return song
-        return TrackMatcher.audioReplacement(listOf(cached), TrackMatcher.targetOf(song))
+        // KO: an official pair under two spellings of its artist is held to the rule it was taken by.
+        return TrackMatcher.officialPairReplacement(
+            cached, TrackMatcher.targetOf(song), sameArtist = (song.videoId to cached.videoId) in sameArtistPairs,
+        )
     }
 
     fun cachedVideoVersion(videoId: String): Song? = videoVersionCache[videoId]
@@ -492,10 +498,7 @@ object YtMusicRepository {
         val target = TrackMatcher.targetOf(song)
         if (target.title.isBlank() || TrackMatcher.isUnnamed(target.artist)) return song
         cachedAudioVersionFor(song)?.let { return it }
-        officialVersion(song, wantAudio = true)?.let { TrackMatcher.audioReplacement(listOf(it), target) }?.let { audio ->
-            audioVersionCache[song.videoId] = audio
-            return audio
-        }
+        officialAudio(song)?.let { return it }
         var searchFailed = false
         for (query in TrackMatcher.queries(target)) {
             val candidates = search(query, SearchFilter.SONGS)
@@ -512,6 +515,33 @@ object YtMusicRepository {
         Log.w(TAG, "audio switch: no official song match for '${song.title}' by '${song.artist}'")
         if (!searchFailed) audioVersionCache[song.videoId] = song
         return song
+    }
+
+    /** KO: YouTube's own pair for the video [song], once it is found to be the same song by the same artist. */
+    internal suspend fun officialAudio(song: Song): Song? {
+        val pair = officialVersion(song, wantAudio = true) ?: return null
+        val target = TrackMatcher.targetOf(song)
+        val audio = TrackMatcher.officialPairReplacement(pair, target, sameArtist = false)
+            ?: TrackMatcher.officialPairReplacement(pair, target, sameArtist = true)
+                ?.takeIf { sameChannel(song, it) || sameEnglishArtist(song, it) }
+                ?.also { sameArtistPairs += song.videoId to it.videoId }
+            ?: return null
+        audioVersionCache[song.videoId] = audio
+        return audio
+    }
+
+    private fun sameChannel(a: Song, b: Song): Boolean {
+        fun channels(song: Song) = (song.artists.map { it.browseId } + song.artistId).filterNot { it.isNullOrBlank() }.toSet()
+        return (channels(a) intersect channels(b)).isNotEmpty()
+    }
+
+    /** KO: whether YouTube writes one artist for both in English. A failed lookup leaves a name as it was. */
+    private suspend fun sameEnglishArtist(a: Song, b: Song): Boolean {
+        suspend fun english(song: Song): String =
+            if (!OriginalNames.englishWorthTrying(song.videoId)) song.artist
+            else OriginalNames.fromYouTubeMusicInEnglish(song.videoId, song.title, song.artist)?.artist ?: song.artist
+        val name = english(a)
+        return TrackMatcher.sharesArtist(name, b.artist) || TrackMatcher.sharesArtist(name, english(b))
     }
 
     /**
@@ -547,6 +577,9 @@ object YtMusicRepository {
         return null
     }
 
+    /** KO: the watch queue a pair is read from; a seam for JVM unit tests. */
+    internal var versionQueue: suspend (String) -> JsonObject = { Innertube.next(it) }
+
     /**
      * The other version of [song] as YouTube Music pairs it — the pairing
      * behind its own Song/Video switch — or null when it offers none. Asked
@@ -560,7 +593,7 @@ object YtMusicRepository {
     private suspend fun officialVersion(song: Song, wantAudio: Boolean): Song? {
         if (Innertube.cookie == null) return null
         val pair = try {
-            InnertubeParser.parseVersionPair(Innertube.next(song.videoId), song.videoId, wantAudio)
+            InnertubeParser.parseVersionPair(versionQueue(song.videoId), song.videoId, wantAudio)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

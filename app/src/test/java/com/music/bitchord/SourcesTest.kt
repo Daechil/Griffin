@@ -1402,6 +1402,42 @@ class SourcesTest {
         assertNull(TrackMatcher.audioReplacement(listOf(song("Echo", "Mira")), target.copy(artist = "")))
     }
 
+    @Test
+    fun officialPairIsTakenByTheSameArtistUnderAnotherName() {
+        val target = TrackMatcher.Target("24K Magic", "브루노 마스", durationSec = 226, isExplicit = false, isVideo = true)
+        val pair = song("24K Magic", "Bruno Mars", "3:46").copy(isExplicit = false)
+        assertEquals(pair, TrackMatcher.officialPairReplacement(pair, target, sameArtist = true))
+        assertNull(TrackMatcher.officialPairReplacement(pair, target, sameArtist = false))
+        // The artist is the only thing taken on somebody's word.
+        listOf(
+            pair.copy(title = "Finesse"),
+            pair.copy(title = "24K Magic (Live)"),
+            pair.copy(title = "24K Magic (Instrumental)"),
+            pair.copy(isExplicit = true),
+            pair.copy(artist = "Bruno Mars feat. Hatsune Miku"),
+            pair.copy(artist = "Bruno Mars Karaoke"),
+            pair.copy(artist = ""),
+            pair.copy(isVideo = true),
+        ).forEach { assertNull("$it", TrackMatcher.officialPairReplacement(it, target, sameArtist = true)) }
+        // A long video is no reason to turn YouTube's own pair away.
+        assertEquals(pair, TrackMatcher.officialPairReplacement(pair, target.copy(durationSec = 420), sameArtist = true))
+        // The video's title can spell the artist as either half does.
+        for (title in listOf("Bruno Mars - 24K Magic (Official Video)", "브루노 마스 - 24K Magic"))
+            assertEquals(pair, TrackMatcher.officialPairReplacement(pair, target.copy(title = title), sameArtist = true))
+        // Search rows are judged as before.
+        assertNull(TrackMatcher.audioReplacement(listOf(pair), target))
+    }
+
+    @Test
+    fun officialPairStillTellsMayIBeYourMayFromCrush() {
+        val target = TrackMatcher.Target("Crush (크러쉬) - may i be your may (Official Audio)", "크러쉬", 178, isVideo = true)
+        assertNull(TrackMatcher.officialPairReplacement(song("Crush", "크러쉬", "2:58"), target, sameArtist = true))
+        assertNull(TrackMatcher.officialPairReplacement(song("Crush", "Crush", "2:58"), target, sameArtist = true))
+        val right = song("may i be your may", "Crush", "2:58")
+        assertEquals(right, TrackMatcher.officialPairReplacement(right, target, sameArtist = true))
+        assertNull(TrackMatcher.officialPairReplacement(song("may i be your may", "Somebody", "2:58"), target, sameArtist = false))
+    }
+
     // ---- Replacing a video with an addon's audio row ------------------------
 
     /**

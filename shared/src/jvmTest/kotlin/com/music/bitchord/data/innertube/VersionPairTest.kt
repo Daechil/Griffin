@@ -1,7 +1,12 @@
 package com.music.bitchord.data.innertube
 
 import com.music.bitchord.data.model.VersionTimeMap
+import com.music.bitchord.data.YtMusicRepository
+import com.music.bitchord.data.lyrics.OriginalNames
+import com.music.bitchord.data.model.Song
+import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -11,12 +16,17 @@ import kotlin.test.assertTrue
 class VersionPairTest {
 
     /** One queue row, typed as YouTube types it on the row's watch endpoint. */
-    private fun panel(videoId: String, title: String, type: String, byline: String): String = """
+    private fun panel(videoId: String, title: String, type: String, byline: String, channel: String? = null, explicit: Boolean = false): String = """
         {
           "playlistPanelVideoRenderer": {
             "videoId": "$videoId",
             "title": { "runs": [ { "text": "$title" } ] },
-            "longBylineText": { "runs": [ { "text": "$byline" } ] },
+            ${if (explicit) """"badges": [ { "musicInlineBadgeRenderer": { "icon": { "iconType": "MUSIC_EXPLICIT_BADGE" } } } ],""" else ""}
+            "longBylineText": { "runs": [
+              { "text": "${byline.substringBefore(" • ")}"${if (channel == null) "" else """, "navigationEndpoint": { "browseEndpoint": {
+                "browseId": "$channel", "browseEndpointContextSupportedConfigs": {
+                  "browseEndpointContextMusicConfig": { "pageType": "MUSIC_PAGE_TYPE_ARTIST" } } } }"""} },
+              { "text": " • " }, { "text": "${byline.substringAfter(" • ")}" } ] },
             "navigationEndpoint": { "watchEndpoint": {
               "videoId": "$videoId",
               "watchEndpointMusicSupportedConfigs": { "watchEndpointMusicConfig": { "musicVideoType": "$type" } }
@@ -100,6 +110,72 @@ class VersionPairTest {
     fun unpairedQueueGivesNothing() {
         val plain = Json.parseToJsonElement("""{ "contents": [ $video ] }""")
         assertNull(InnertubeParser.parseVersionPair(plain, "omv1", wantAudio = true))
+    }
+
+    // ---- KO: taking YouTube's pair when the two halves write the artist differently ----------
+
+    private fun music(videoId: String, title: String, artist: String, channel: String? = null) =
+        Song(videoId = videoId, title = title, artist = artist, thumbnailUrl = null, durationText = "3:46", isVideo = true, artistId = channel, isExplicit = false)
+
+    /** What [YtMusicRepository.officialAudio] makes of [video] paired with [pair]; [english] is each row's artist in English. */
+    private fun <T> paired(video: Song, pair: String, english: Map<String, String> = emptyMap(), then: suspend () -> T): T {
+        val own = panel(video.videoId, video.title, "MUSIC_VIDEO_TYPE_OMV", "${video.artist} • 10M views")
+        val (cookie, language) = Innertube.cookie to Innertube.appLanguage
+        val (queue, names) = YtMusicRepository.versionQueue to OriginalNames.englishQueue
+        try {
+            Innertube.cookie = "test"
+            Innertube.appLanguage = { "ko" }
+            YtMusicRepository.versionQueue = { wrapper(own, pair).jsonObject }
+            OriginalNames.englishQueue = { id ->
+                Json.parseToJsonElement("""{ "contents": [ ${panel(id, video.title, "MUSIC_VIDEO_TYPE_ATV", "${english[id] ?: error("offline")} • Album")} ] }""").jsonObject
+            }
+            return runBlocking { then() }
+        } finally {
+            Innertube.cookie = cookie
+            Innertube.appLanguage = language
+            YtMusicRepository.versionQueue = queue
+            OriginalNames.englishQueue = names
+        }
+    }
+
+    private fun song(videoId: String, title: String, artist: String, channel: String? = null, explicit: Boolean = false) =
+        panel(videoId, title, "MUSIC_VIDEO_TYPE_ATV", "$artist • Album • 2016", channel, explicit)
+
+    @Test
+    fun officialPairUnderTheArtistsEnglishName_isTaken_andAgainOnTheSecondPress() {
+        val video = music("24kvideo001", "24K Magic", "브루노 마스")
+        paired(video, song("24kaudio001", "24K Magic", "Bruno Mars"), mapOf("24kvideo001" to "Bruno Mars")) {
+            assertEquals("24kaudio001", YtMusicRepository.resolveAudio(video).videoId)
+        }
+        // From memory: nothing is asked any more.
+        assertEquals("24kaudio001", YtMusicRepository.cachedAudioVersionFor(video)?.videoId)
+        assertEquals("24kaudio001", runBlocking { YtMusicRepository.resolveAudio(video) }.videoId)
+        // The remembered pair is still held to what the row says now.
+        assertNull(YtMusicRepository.cachedAudioVersionFor(video.copy(title = "24K Magic (Live)")))
+        assertNull(YtMusicRepository.cachedAudioVersionFor(video.copy(title = "Finesse")))
+    }
+
+    @Test
+    fun officialPairOnTheSameArtistChannel_isTaken() {
+        val video = music("24kvideo002", "24K Magic", "브루노 마스", channel = "UCbruno")
+        paired(video, song("24kaudio002", "24K Magic", "Bruno Mars", channel = "UCbruno")) {
+            assertEquals("24kaudio002", YtMusicRepository.officialAudio(video)?.videoId)
+        }
+    }
+
+    @Test
+    fun officialPairBySomebodyElse_isTurnedAway() {
+        val video = music("24kvideo003", "24K Magic", "브루노 마스", channel = "UCbruno")
+        val names = mapOf("24kvideo003" to "Bruno Mars")
+        fun official(pair: String) = paired(video, pair, names) { YtMusicRepository.officialAudio(video) }
+        assertNull(official(song("24kaudio003", "24K Magic", "Cover Band", channel = "UCcover")))
+        assertNull(official(song("24kaudio003", "Finesse", "Bruno Mars", channel = "UCbruno")))
+        assertNull(official(song("24kaudio003", "24K Magic (Remix)", "Bruno Mars", channel = "UCbruno")))
+        assertNull(official(song("24kaudio003", "24K Magic", "Bruno Mars", channel = "UCbruno", explicit = true)))
+        assertNull(YtMusicRepository.cachedAudioVersionFor(video))
+        // The English name can't be looked up: nothing says it is the same artist.
+        val offline = music("24kvideo004", "24K Magic", "브루노 마스")
+        assertNull(paired(offline, song("24kaudio004", "24K Magic", "Bruno Mars")) { YtMusicRepository.officialAudio(offline) })
     }
 
     @Test

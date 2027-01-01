@@ -183,6 +183,24 @@ object TrackMatcher {
             ?: if (target.isVideo) bestOfficialAudioForVideo(audio, target) else null
     }
 
+    /**
+     * KO: [pair], the song YouTube itself files under the video [target], when it is that recording.
+     *
+     * [sameArtist] is the caller's word that two credits with no name in common ("브루노 마스", "Bruno Mars")
+     * are one artist. It settles the credit and nothing else: title, version, voices, explicit flag and the
+     * marks of a cover are held to [audioReplacement]'s rules, so a wrong pair is still turned away.
+     */
+    fun officialPairReplacement(pair: Song, target: Target, sameArtist: Boolean): Song? {
+        if (!sameArtist || sharesArtist(target.artist, pair.artist)) return audioReplacement(listOf(pair), target)
+        if (isUnnamed(target.artist) || isUnnamed(pair.artist)) return null
+        // Read off the credits as they are, before they are made one.
+        if (hasVoiceSynth("", target.artist, null) != hasVoiceSynth("", pair.artist, null)) return null
+        if (!nonOriginalArtistMarkers(target.artist).containsAll(nonOriginalArtistMarkers(pair.artist))) return null
+        // Both spellings on both sides: either title may print the artist in either one.
+        val credit = "${target.artist}, ${pair.artist}"
+        return pair.takeIf { audioReplacement(listOf(pair.copy(artist = credit)), target.copy(artist = credit)) != null }
+    }
+
     fun bestOfficialAudioForVideo(candidates: List<Song>, target: Target): Song? {
         val wanted = parseTitle(target.title, target.artist)
         if (wanted.core.isEmpty()) return null
