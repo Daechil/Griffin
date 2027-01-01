@@ -173,6 +173,7 @@ import com.music.bitchord.ui.AddonBlockedAlert
 import com.music.bitchord.data.settings.LibrarySort
 import com.music.bitchord.data.settings.ThemeMode
 import com.music.bitchord.ui.components.chartRows
+import com.music.bitchord.ui.components.follow
 import com.music.bitchord.ui.components.AccountProfileSelector
 import com.music.bitchord.ui.components.DacVolumeHud
 import com.music.bitchord.ui.components.DacVolumeKeys
@@ -3314,6 +3315,7 @@ private fun BitChordApp(
                                     section = (pageRoute as? AppRoute.SettingsSection)?.category,
                                     onOpenSection = { navigator.push(AppRoute.SettingsSection(it)) },
                                     onOpenChoice = { navigator.push(AppRoute.SettingsChoice(it)) },
+                                    onGuideShortcut = { shortcut, focus -> navigator.follow(shortcut, focus) },
                                     windowWidth = windowWidth,
                                     signedIn = signedIn,
                                     account = account,

@@ -31,6 +31,7 @@ import com.music.bitchord.R
 import com.music.bitchord.data.AppUpdateChecker
 import com.music.bitchord.data.settings.AppSettings
 import dev.chrisbanes.haze.HazeState
+import kotlinx.coroutines.flow.MutableStateFlow
 
 /**
  * KO: what this build brought, shown once after updating to it — the same
@@ -38,6 +39,19 @@ import dev.chrisbanes.haze.HazeState
  * show again". A fresh install is not an update and shows nothing.
  */
 object WhatsNew {
+
+    /** [asked] from the help page rather than brought by an update. */
+    internal class Window(val notes: String, val asked: Boolean)
+
+    /** What the window shows now; null while it is closed. */
+    internal val open = MutableStateFlow<Window?>(null)
+
+    /** This build's notes, whether or not they were shown before; false when they could not be read. */
+    internal suspend fun openAgain(): Boolean {
+        val notes = AppUpdateChecker.notesFor(BuildConfig.VERSION_NAME) ?: return false
+        open.value = Window(notes, asked = true)
+        return true
+    }
 
     /** The notes to show for this build, or null: shown already, switched off, a fresh install, or unreachable. */
     suspend fun pending(context: Context): String? {
@@ -67,31 +81,35 @@ internal fun WhatsNewAlerts(hazeState: HazeState) {
     // KO: and after the first-use guide, which a new install sees first; the two never stack.
     val guide by AppSettings.welcomeGuideState.collectAsStateWithLifecycle()
     val migrationVisible by LegacyAppMigration.visible.collectAsStateWithLifecycle()
-    var notes by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(onboarded, guide, migrationVisible) {
-        if (onboarded && guide == WelcomeGuide.DONE && !migrationVisible) notes = WhatsNew.pending(context)
+        if (onboarded && guide == WelcomeGuide.DONE && !migrationVisible) {
+            WhatsNew.pending(context)?.let { WhatsNew.open.value = WhatsNew.Window(it, asked = false) }
+        }
     }
-    val shown = notes ?: return
+    val window by WhatsNew.open.collectAsStateWithLifecycle()
+    val shown = window ?: return
     var never by remember { mutableStateOf(false) }
     val close = {
         AppSettings.setWhatsNewSeen(BuildConfig.VERSION_NAME)
         if (never) AppSettings.setWhatsNewNever(true)
-        notes = null
+        WhatsNew.open.value = null
     }
     // KO: the whole screen, not an alert: a release's notes run long, and an alert showed a few lines.
     UpdateNewsWindow(
         title = stringResource(R.string.whats_new_title),
-        subtitle = stringResource(R.string.whats_new_updated_to, BuildConfig.VERSION_NAME),
-        notes = shown,
+        subtitle = if (shown.asked) null else stringResource(R.string.whats_new_updated_to, BuildConfig.VERSION_NAME),
+        notes = shown.notes,
         onClose = close,
     ) {
-        AheadOptionRow(
-            label = stringResource(R.string.whats_new_never),
-            detail = stringResource(R.string.whats_new_never_detail),
-            checked = never,
-            checkbox = true,
-            onClick = { never = !never },
-        )
+        if (!shown.asked) {
+            AheadOptionRow(
+                label = stringResource(R.string.whats_new_never),
+                detail = stringResource(R.string.whats_new_never_detail),
+                checked = never,
+                checkbox = true,
+                onClick = { never = !never },
+            )
+        }
         AlertAction(label = stringResource(R.string.whats_new_ok), emphasised = true, onClick = close)
     }
 }
@@ -106,22 +124,5 @@ fun WhatsNewRow(title: String) {
         subtitle = stringResource(R.string.whats_new_row_subtitle),
         trailing = { IosSwitch(checked = !never, onCheckedChange = { on -> AppSettings.setWhatsNewNever(!on) }) },
         onClick = { AppSettings.setWhatsNewNever(!never) },
-    )
-}
-
-/** KO: Settings › 기타 — the lyrics discs' first-use hints shown once more; greyed out while none has been seen. */
-@Composable
-fun LyricsHintsResetRow(title: String) {
-    val seen by AppSettings.lyricsHintsSeen.collectAsStateWithLifecycle()
-    val context = androidx.compose.ui.platform.LocalContext.current
-    com.music.bitchord.ui.screens.SettingsRow(
-        icon = com.music.bitchord.ui.icons.SfIcons.Info,
-        title = title,
-        subtitle = stringResource(R.string.lyrics_hints_reset_subtitle),
-        enabled = seen.isNotEmpty(),
-        onClick = {
-            AppSettings.resetLyricsHints()
-            android.widget.Toast.makeText(context, R.string.lyrics_hints_reset_done, android.widget.Toast.LENGTH_SHORT).show()
-        },
     )
 }

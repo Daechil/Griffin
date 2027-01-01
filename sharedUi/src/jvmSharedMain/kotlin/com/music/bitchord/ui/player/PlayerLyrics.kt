@@ -1584,6 +1584,7 @@ internal fun TranslationToggleButton(
     val hintText = stringResource(if (claude) Res.string.lyrics_hint_translate_claude else Res.string.lyrics_hint_translate)
     val haptics = LocalHapticFeedback.current
     LyricsHintAnchor(LyricsHint.TRANSLATE, hintText, enabled = enabled && onLongClick != null) {
+    com.music.bitchord.ui.tips.LyricsAiTip(enabled = enabled && onLongClick != null)
     Box(
         modifier = Modifier
             .size(42.dp)

@@ -80,6 +80,12 @@ fun ConnectScreen(contentPadding: PaddingValues, modifier: Modifier = Modifier) 
             .padding(contentPadding),
     ) {
         SettingsPageTitle(stringResource(R.string.connect_to_pc))
+        com.music.bitchord.ui.components.GuideTipBanner(
+            com.music.bitchord.ui.tips.ScreenTip.CONNECT,
+            stringResource(R.string.tip_connect_title),
+            stringResource(R.string.tip_connect_text),
+            wanted = paired.isEmpty(),
+        )
 
         SettingsGroup {
             SettingsRow(

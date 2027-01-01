@@ -707,6 +707,11 @@ internal fun InlineQueue(
             showTidy = canTidy,
             onTidy = onTidy,
         )
+        com.music.bitchord.ui.tips.UpNextTip(
+            songs = queue.size,
+            autoplay = autoplayEnabled,
+            wanted = gesturesEnabled && !controlsLocked && !selectionState.active,
+        )
         Box(
             modifier = Modifier
                 .weight(1f)

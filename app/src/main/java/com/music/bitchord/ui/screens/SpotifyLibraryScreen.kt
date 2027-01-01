@@ -124,7 +124,7 @@ fun SpotifyLibraryScreen(
         } else {
             item(key = "spotify-library-tip") {
                 com.music.bitchord.ui.components.GuideTipBanner(
-                    com.music.bitchord.ui.components.GuideTips.SPOTIFY,
+                    com.music.bitchord.ui.tips.ScreenTip.SPOTIFY,
                     stringResource(R.string.guide_tip_spotify_title),
                     stringResource(R.string.guide_tip_spotify_body),
                 )

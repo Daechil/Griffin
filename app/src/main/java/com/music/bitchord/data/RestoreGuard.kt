@@ -33,6 +33,10 @@ object RestoreGuard {
         "local_music_folder_uri",
     )
 
+    /** This launch is the first since a restore. */
+    var restored = false
+        private set
+
     /** What [check] decided, for its tests. */
     internal enum class Outcome { FIRST_RUN, SAME_INSTALL, RESTORED }
 
@@ -53,6 +57,7 @@ object RestoreGuard {
             when (outcome(stored, local)) {
                 Outcome.SAME_INSTALL -> return
                 Outcome.RESTORED -> {
+                    restored = true
                     Log.i(TAG, "restore guard: data restored from a backup; clearing this phone's file lists")
                     val edit = prefs.edit()
                     DEVICE_FILE_KEYS.forEach { edit.remove(it) }

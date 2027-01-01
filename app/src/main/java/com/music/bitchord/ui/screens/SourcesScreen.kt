@@ -283,6 +283,13 @@ fun SourcesScreen(
             .padding(contentPadding),
     ) {
         SettingsPageTitle(stringResource(R.string.source))
+        // KO: while neither Tidal nor Qobuz is on, and not under the questions turning one on asks.
+        com.music.bitchord.ui.components.GuideTipBanner(
+            com.music.bitchord.ui.tips.ScreenTip.SOURCES,
+            stringResource(R.string.tip_sources_title),
+            stringResource(R.string.tip_sources_text),
+            wanted = configs.none { it.enabled && it.kind.isLossless } && cutGate.waiting == null && verifying == null,
+        )
 
         SettingsGroup(
             header = stringResource(R.string.sources_order_header),

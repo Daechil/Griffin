@@ -35,6 +35,9 @@ import kotlinx.coroutines.flow.StateFlow
  * [PlayerPlatform.install] before the player is first drawn.
  */
 interface PlayerHost {
+    /** KO: the window where an AI for translations is chosen, over the player. */
+    fun openAiChooser() = Unit
+
     /**
      * KO: whether a translation asked for now would go to Claude — on in Settings, a key it
      * has not refused, under the monthly limit. Translating on its own waits for this.
@@ -445,6 +448,12 @@ interface PlayerSettingsSource {
     /** Active AI provider + model selection key so lyrics/meaning UI refreshes when switched. */
     val aiSelectionKey: StateFlow<String> get() = defaultAiSelectionKey
     fun markLyricsHintSeen(key: String) = Unit
+
+    /** KO: the one-time tips already closed, by [com.music.bitchord.ui.tips.ScreenTip.key]. */
+    val closedTips: StateFlow<Set<String>> get() = everyTipClosed
+    fun closeTip(key: String) = Unit
+    /** KO: the first-use guide was finished without an AI, and none has been set up since. */
+    val aiUnset: StateFlow<Boolean> get() = noAutoTranslation
 }
 
 /** The player's name for the installed host's settings, read where AppSettings used to be. */
@@ -452,6 +461,8 @@ internal val PlayerSettings: PlayerSettingsSource
     get() = PlayerPlatform.host.settings
 
 private val noAutomixSummary: StateFlow<com.music.bitchord.playback.smart.AutomixSummary?> = MutableStateFlow(null)
+private val everyTipClosed: StateFlow<Set<String>> =
+    MutableStateFlow(com.music.bitchord.ui.tips.ScreenTip.entries.map { it.key }.toSet())
 private val noHintsSeen: StateFlow<Set<String>> = MutableStateFlow(emptySet())
 private val noAutoTranslation: StateFlow<Boolean> = MutableStateFlow(false)
 private val defaultAiSelectionKey: StateFlow<String> = MutableStateFlow("claude")

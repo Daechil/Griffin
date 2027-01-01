@@ -479,7 +479,7 @@ fun ListenTogetherScreen(
 
         if (signedIn) {
             com.music.bitchord.ui.components.GuideTipBanner(
-                com.music.bitchord.ui.components.GuideTips.PARTY,
+                com.music.bitchord.ui.tips.ScreenTip.PARTY,
                 stringResource(R.string.guide_tip_party_title),
                 stringResource(R.string.guide_tip_party_body),
             )

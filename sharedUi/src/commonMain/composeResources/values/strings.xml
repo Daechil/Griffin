@@ -382,9 +382,16 @@
     <string name="automix_tempo_matched">tempo matched</string>
     <string name="lyrics_hint_translate">Tap to translate · hold to translate again</string>
     <string name="lyrics_hint_translate_claude">Tap to translate · hold to translate again with AI</string>
-    <string name="lyrics_hint_reading">Tap to show how the lyrics are read</string>
+    <string name="lyrics_hint_reading">Tap to see how the lyrics are read</string>
     <string name="lyrics_hint_reading_claude">Tap for the reading · hold to have AI write it</string>
     <string name="lyrics_hint_furigana">Tap to put readings over the kanji</string>
+    <string name="tip_got_it">Got it</string>
+    <string name="tip_choose_ai">Choose an AI</string>
+    <string name="tip_lyrics_ai_title">Smoother translations (optional)</string>
+    <string name="tip_lyrics_ai">Pick an AI for more natural translations</string>
+    <string name="tip_up_next_title">Change the order</string>
+    <string name="tip_up_next_text">Drag songs to move them.</string>
+    <string name="tip_up_next_similar">Similar songs follow when the list ends</string>
     <string name="lyrics_long_retranslate">Translate again</string>
     <string name="lyrics_long_claude_reading">Reading by AI</string>
     <string name="home_chip_empty">Nothing here for this one right now.</string>

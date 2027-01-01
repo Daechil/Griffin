@@ -19,8 +19,10 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.use
 import org.jetbrains.skia.EncodedImageFormat
 import java.io.File
+import java.lang.reflect.Proxy
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -40,6 +42,24 @@ class LyricsHintsTest {
             LyricsHints.unregister(reading)
             LyricsHints.unregister(translate)
         }
+    }
+
+    @Test
+    fun `the word about AI waits for every button's hint and another visit`() {
+        val settings = proxy<PlayerSettingsSource> { if (it != "markLyricsHintSeen") error("not expected here: $it") }
+        PlayerPlatform.install(proxy { if (it == "getSettings") settings else error("not expected here: $it") })
+        val reading = LyricsHints.token().also { LyricsHints.register(it, LyricsHint.READING) }
+        val translate = LyricsHints.token().also { LyricsHints.register(it, LyricsHint.TRANSLATE) }
+        try {
+            assertFalse(LyricsHints.allSeen(setOf("translate")))
+            assertTrue(LyricsHints.allSeen(setOf("translate", "reading")))
+            LyricsHints.close(LyricsHint.READING)
+            assertFalse(LyricsHints.allSeen(setOf("translate", "reading")), "one a visit")
+        } finally {
+            LyricsHints.unregister(reading)
+            LyricsHints.unregister(translate)
+        }
+        assertFalse(LyricsHints.allSeen(setOf("translate", "reading")), "no lyrics on screen")
     }
 
     @Test
@@ -75,4 +95,7 @@ class LyricsHintsTest {
             assertTrue(png.isNotEmpty())
         }
     }
+
+    private inline fun <reified T> proxy(crossinline answer: (String) -> Any?): T =
+        Proxy.newProxyInstance(T::class.java.classLoader, arrayOf(T::class.java)) { _, method, _ -> answer(method.name) } as T
 }

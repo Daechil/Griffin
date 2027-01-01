@@ -100,12 +100,13 @@ internal fun KoWindow(
     }
 }
 
-/** [KoWindow]'s window and bar, for a [body] that is not one list (the guide's pager). */
+/** [KoWindow]'s window and bar, for a [body] that is not one list (the guide's pager), and a [bar] of its own if need be. */
 @Composable
 internal fun KoWindowShell(
     title: String,
     onBack: () -> Unit,
     overlay: @Composable BoxScope.() -> Unit = {},
+    bar: @Composable () -> Unit = { WindowBar(title = title, onBack = onBack) },
     body: @Composable ColumnScope.() -> Unit,
 ) {
     Dialog(
@@ -140,7 +141,7 @@ internal fun KoWindowShell(
                     .background(MaterialTheme.colorScheme.background),
             ) {
                 Column(Modifier.fillMaxSize()) {
-                    WindowBar(title = title, onBack = onBack)
+                    bar()
                     body()
                 }
                 overlay()

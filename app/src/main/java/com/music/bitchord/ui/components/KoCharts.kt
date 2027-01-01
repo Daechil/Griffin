@@ -36,6 +36,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.music.bitchord.R
+import com.music.bitchord.ui.tips.ScreenTip
 import com.music.bitchord.data.YtMusicRepository
 import com.music.bitchord.data.innertube.ChartCountry
 import com.music.bitchord.data.model.HomeShelf
@@ -144,7 +145,7 @@ object KoCharts {
 fun chartRows(onItemClick: (ShelfItem) -> Unit): LazyListScope.() -> Unit = {
     item(key = "ko-charts-head") { ChartsHeading() }
     item(key = "ko-charts-tip") {
-        GuideTipBanner(GuideTips.CHART, stringResource(R.string.guide_tip_chart_title), stringResource(R.string.guide_tip_chart_body))
+        GuideTipBanner(ScreenTip.CHART, stringResource(R.string.guide_tip_chart_title), stringResource(R.string.guide_tip_chart_body))
     }
     item(key = "ko-charts-body") { ChartsBody(onItemClick) }
 }

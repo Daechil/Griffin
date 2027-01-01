@@ -770,12 +770,18 @@ object AppSettings {
 
     /**
      * KO: the first-use guide — 0 not yet decided, 1 still to be shown (a new install, shown
-     * once onboarding is done), 2 shown or not needed. See WelcomeGuide.
+     * once onboarding is done), 2 shown or not needed. See [GuideState] and WelcomeGuide.
      */
     val welcomeGuideState = MutableStateFlow(0)
 
-    /** KO: ids of the one-time screen tips already closed. See GuideTips. */
+    /** KO: ids of the one-time screen tips already closed. See ScreenTip. */
     val dismissedGuideTips = MutableStateFlow<Set<String>>(emptySet())
+
+    /** KO: the guide has asked, this once, whether to start without an AI. */
+    val guideAiSkipAsked = MutableStateFlow(false)
+
+    /** KO: the guide was left with no AI key, so the lyrics may mention AI once; any key ends it. */
+    val guideAiUnset = MutableStateFlow(false)
 
     /** The user's own Claude API key from the Anthropic Console. Stays on this device. */
     val claudeApiKey = MutableStateFlow("")
@@ -1783,6 +1789,11 @@ object AppSettings {
             likedTitle = context.getString(com.music.bitchord.R.string.auto_liked),
         )
         readAll()
+        decideGuide(
+            freshInstall = installedAfresh(context),
+            version = com.music.bitchord.BuildConfig.VERSION_CODE,
+            restored = com.music.bitchord.data.RestoreGuard.restored,
+        )
         watchConnection(context)
     }
 
@@ -1802,9 +1813,14 @@ object AppSettings {
         readAll()
     }
 
-    internal fun attachPrefsForTest(prefs: SharedPreferences, secrets: SharedPreferences = prefs) {
+    internal fun attachPrefsForTest(
+        prefs: SharedPreferences,
+        secrets: SharedPreferences = prefs,
+        aiSecrets: SharedPreferences? = null,
+    ) {
         this.prefs = prefs
         this.secrets = secrets
+        this.aiSecureSecrets = aiSecrets
         reload()
     }
 
@@ -2075,6 +2091,8 @@ object AppSettings {
         ).coerceIn(AUTO_TRANSLATE_OFF, AUTO_TRANSLATE_ANY)
         welcomeGuideState.value = prefs.getInt(KEY_WELCOME_GUIDE_STATE, 0)
         dismissedGuideTips.value = parseGuideTips(prefs.getString(KEY_DISMISSED_GUIDE_TIPS, null))
+        guideAiSkipAsked.value = prefs.getBoolean(KEY_GUIDE_AI_SKIP_ASKED, false)
+        guideAiUnset.value = prefs.getBoolean(KEY_GUIDE_AI_UNSET, false)
         com.music.bitchord.data.lyrics.LyricsTranslation.activeProvider = aiProvider.value
         com.music.bitchord.data.lyrics.LyricsTranslation.claudeApiKey = claudeApiKey.value
         com.music.bitchord.data.lyrics.LyricsTranslation.claudeEnabled = claudeTranslation.value
@@ -2945,10 +2963,61 @@ object AppSettings {
         prefs.edit().putString(KEY_DISMISSED_GUIDE_TIPS, encodeGuideTips(dismissedGuideTips.value)).apply()
     }
 
+    /** Settings › 도움말과 안내 › 화면 안내 다시 보기: every tip and lyrics-button hint shows once more. */
+    fun showTipsAgain(hasAiKey: Boolean) {
+        dismissedGuideTips.value = emptySet()
+        lyricsHintsSeen.value = emptySet()
+        prefs.edit().remove(KEY_DISMISSED_GUIDE_TIPS).remove(KEY_LYRICS_HINTS_SEEN).apply()
+        setGuideAiUnset(!hasAiKey)
+    }
+
+    /** As a new install has the guide; only a debug build asks. Keys and every other setting stay. */
+    fun restartGuide() {
+        showTipsAgain(hasAiKey = true)
+        setGuideAiSkipAsked(false)
+        setWelcomeGuideState(GuideState.PENDING)
+    }
+
     fun setWelcomeGuideState(value: Int) {
         welcomeGuideState.value = value
         prefs.edit().putInt(KEY_WELCOME_GUIDE_STATE, value).apply()
     }
+
+    fun setGuideAiSkipAsked(value: Boolean) {
+        guideAiSkipAsked.value = value
+        prefs.edit().putBoolean(KEY_GUIDE_AI_SKIP_ASKED, value).apply()
+    }
+
+    fun setGuideAiUnset(value: Boolean) {
+        if (!this::prefs.isInitialized || guideAiUnset.value == value) return
+        guideAiUnset.value = value
+        prefs.edit().putBoolean(KEY_GUIDE_AI_UNSET, value).apply()
+    }
+
+    /** The guide is over, to its end or skipped. */
+    fun finishGuide(hasAiKey: Boolean) {
+        setWelcomeGuideState(GuideState.DONE)
+        setGuideAiUnset(!hasAiKey)
+    }
+
+    /**
+     * Settles the guide once a [version], as the app starts: later in the same launch
+     * onboarding may be done, and a new listener must not look like an old one. [restored]
+     * is a launch whose settings just came back from Android's own backup.
+     */
+    internal fun decideGuide(freshInstall: Boolean, version: Int, restored: Boolean = false) {
+        if (!restored && prefs.getInt(KEY_GUIDE_TIPS_VERSION, -1) == version) return
+        val first = restored || !prefs.contains(KEY_GUIDE_TIPS_VERSION)
+        val state = GuideState.decide(welcomeGuideState.value, onboardingComplete.value, freshInstall && !restored)
+        setWelcomeGuideState(state)
+        if (first && state == GuideState.DONE) GuideState.NEW_TIPS.forEach(::dismissGuideTip)
+        prefs.edit().putInt(KEY_GUIDE_TIPS_VERSION, version).apply()
+    }
+
+    private fun installedAfresh(context: Context): Boolean = runCatching {
+        val info = context.packageManager.getPackageInfo(context.packageName, 0)
+        info.firstInstallTime == info.lastUpdateTime
+    }.getOrDefault(false)
 
     fun setAutoTranslation(mode: Int) {
         autoTranslation.value = mode
@@ -2963,6 +3032,7 @@ object AppSettings {
 
     fun setClaudeApiKey(value: String) {
         val normalized = value.trim()
+        if (normalized.isNotEmpty()) setGuideAiUnset(false)
         claudeApiKey.value = normalized
         if (this::secrets.isInitialized) {
             secrets.edit().putString(KEY_CLAUDE_API_KEY, normalized).apply()
@@ -2996,6 +3066,7 @@ object AppSettings {
         val secure = aiSecureSecrets ?: return false
         secure.edit().putString(KEY_GEMINI_API_KEY, normalized).apply()
         geminiApiKey.value = normalized
+        setGuideAiUnset(false)
         com.music.bitchord.data.lyrics.GeminiClient.apiKey = normalized
         return true
     }
@@ -3288,12 +3359,6 @@ object AppSettings {
         if (seen == lyricsHintsSeen.value) return
         lyricsHintsSeen.value = seen
         prefs.edit().putStringSet(KEY_LYRICS_HINTS_SEEN, seen).apply()
-    }
-
-    /** Settings › 기타 › 버튼 안내 다시 보기: every hint shows once more. */
-    fun resetLyricsHints() {
-        lyricsHintsSeen.value = emptySet()
-        prefs.edit().remove(KEY_LYRICS_HINTS_SEEN).apply()
     }
 
     fun setFuriganaHangul(value: Boolean) {
@@ -4295,10 +4360,14 @@ object AppSettings {
     fun importPrefs(values: Map<String, Any?>) {
         if (!this::prefs.isInitialized) return
         val kept = prefs.all.filterKeys { it in SECRETS || it in DEVICE_LOCAL }
+        // KO: whoever has settings to bring back is not new here, and a tip closed on either device stays closed.
+        val closedTips = dismissedGuideTips.value + GuideState.NEW_TIPS +
+            parseGuideTips(values[KEY_DISMISSED_GUIDE_TIPS] as? String)
+        val guide = mapOf(KEY_WELCOME_GUIDE_STATE to GuideState.DONE, KEY_DISMISSED_GUIDE_TIPS to encodeGuideTips(closedTips))
         prefs.edit().apply {
             clear()
             val incoming = values.filterKeys { it !in SECRETS && it !in DEVICE_LOCAL }
-            (kept + incoming).forEach { (key, value) ->
+            (kept + incoming + guide).forEach { (key, value) ->
                 when (value) {
                     is Boolean -> putBoolean(key, value)
                     is Int -> putInt(key, value)
@@ -4383,6 +4452,12 @@ object AppSettings {
         KEY_LEGACY_MIGRATION_DISMISSED,
         // KO: and which button hints it has shown.
         KEY_LYRICS_HINTS_SEEN,
+        // KO: and how far its listener got with the guide and the screen tips; see importPrefs.
+        KEY_WELCOME_GUIDE_STATE,
+        KEY_DISMISSED_GUIDE_TIPS,
+        KEY_GUIDE_AI_SKIP_ASKED,
+        KEY_GUIDE_AI_UNSET,
+        KEY_GUIDE_TIPS_VERSION,
         // What this device has spent on Claude and the rate it last fetched: an
         // older settings file brought in must not roll the month's spending back
         // and let the limits through again.
@@ -4535,6 +4610,9 @@ object AppSettings {
     const val AUTO_TRANSLATE_ANY = 2
     private const val KEY_WELCOME_GUIDE_STATE = "ko_welcome_guide_state"
     private const val KEY_DISMISSED_GUIDE_TIPS = "ko_dismissed_guide_tips"
+    private const val KEY_GUIDE_AI_SKIP_ASKED = "ko_guide_ai_skip_asked"
+    private const val KEY_GUIDE_AI_UNSET = "ko_guide_ai_unset"
+    private const val KEY_GUIDE_TIPS_VERSION = "ko_guide_tips_version"
     private const val KEY_CLAUDE_MODEL = "claude_model"
     private const val KEY_CLAUDE_SPEECH = "claude_speech"
     private const val KEY_CLAUDE_MODE = "claude_mode"

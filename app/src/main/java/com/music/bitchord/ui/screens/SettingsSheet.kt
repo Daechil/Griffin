@@ -175,6 +175,7 @@ import coil3.compose.AsyncImage
 import com.music.bitchord.ui.components.PillSegmentedControl
 import com.music.bitchord.ui.components.isGlassSupported
 import com.music.bitchord.ui.components.languageDisplayNameRes
+import com.music.bitchord.ui.components.GuideShortcut
 import com.music.bitchord.ui.components.MessageState
 import com.music.bitchord.ui.components.SearchField
 import com.music.bitchord.ui.components.thumbnailBorder
@@ -216,7 +217,7 @@ import java.util.Locale
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SettingsScreen(
+internal fun SettingsScreen(
     /** The window's width, for the gates that depend on it. */
     windowWidth: Dp,
     signedIn: Boolean,
@@ -269,6 +270,8 @@ fun SettingsScreen(
     onOpenSection: (SettingsCategory) -> Unit = {},
     /** Opens a choice with more options than its row can show, as a page. */
     onOpenChoice: (SettingsChoiceKind) -> Unit = {},
+    /** KO: the help page's "take me there" buttons. */
+    onGuideShortcut: (GuideShortcut, SettingsFocus?) -> Unit = { _, _ -> },
 ) {
     val context = LocalContext.current
 
@@ -685,6 +688,17 @@ fun SettingsScreen(
                 val connectTitle = stringResource(R.string.connect_to_pc)
                 row(connectTitle, "pc", "desktop", "computer", "laptop", "devices", "connect", "transfer", "휴대폰 연결", "휴대폰과 PC 연결", "기기", "페어링") {
                     ConnectSettingsRow(onClick = onConnect)
+                }
+            }
+
+            SearchableSettingsGroup(search) {
+                val helpTitle = stringResource(R.string.help_title)
+                row(helpTitle, *HELP_SEARCH_WORDS) {
+                    SettingsRow(
+                        icon = SettingsCategory.HELP.icon,
+                        title = helpTitle,
+                        onClick = { onOpenSection(SettingsCategory.HELP) },
+                    )
                 }
             }
 
@@ -1518,8 +1532,9 @@ fun SettingsScreen(
                             IosSwitch(
                                 checked = floatingLyrics && canDrawOverlays,
                                 onCheckedChange = { on ->
+                                    // Pressed again under the notice below: straight to where it is allowed.
+                                    if (on && floatingLyrics && !canDrawOverlays) openOverlayPermission()
                                     AppSettings.setFloatingLyrics(on)
-                                    if (on && !canDrawOverlays) openOverlayPermission()
                                 },
                             )
                         },
@@ -1527,12 +1542,19 @@ fun SettingsScreen(
                             if (floatingLyrics && !canDrawOverlays) {
                                 openOverlayPermission()
                             } else {
-                                val on = !floatingLyrics
-                                AppSettings.setFloatingLyrics(on)
-                                if (on && !canDrawOverlays) openOverlayPermission()
+                                AppSettings.setFloatingLyrics(!floatingLyrics)
                             }
                         },
                     )
+                    // The bar shows nothing until the system allows it, so this stays until then.
+                    if (floatingLyrics && !canDrawOverlays) {
+                        com.music.bitchord.ui.components.GuideTipCard(
+                            title = stringResource(R.string.tip_floating_title),
+                            body = stringResource(R.string.tip_floating_text),
+                            button = stringResource(R.string.tip_floating_open),
+                            onButton = openOverlayPermission,
+                        )
+                    }
                 }
                 if (floatingLyrics) {
                     val floatingLyricsLockedTitle = stringResource(R.string.floating_lyrics_locked)
@@ -3278,14 +3300,6 @@ fun SettingsScreen(
             row(whatsNewTitle, "update", "what's new", "changelog", "업데이트", "새 기능", "변경 내역") {
                 com.music.bitchord.ui.components.WhatsNewRow(whatsNewTitle)
             }
-            val guideTitle = stringResource(R.string.guide_replay_row)
-            row(guideTitle, "guide", "tutorial", "help", "안내", "가이드", "튜토리얼", "처음", "도움말") {
-                com.music.bitchord.ui.components.WelcomeGuideReplayRow(guideTitle)
-            }
-            val lyricsHintsTitle = stringResource(R.string.lyrics_hints_reset)
-            row(lyricsHintsTitle, "hint", "tip", "lyrics", "안내", "도움말", "가사", "버튼") {
-                com.music.bitchord.ui.components.LyricsHintsResetRow(lyricsHintsTitle)
-            }
             val collabProbeTitle = stringResource(R.string.ko_collab_probe)
             griffin {
                 row(collabProbeTitle, "collaborative", "playlist", "diagnostic", "공동", "재생목록", "진단", "확인") {
@@ -3301,6 +3315,8 @@ fun SettingsScreen(
                 com.music.bitchord.ui.components.UpstreamProjectRow(upstreamTitle)
             }
         }
+
+        if (section == SettingsCategory.HELP) com.music.bitchord.ui.components.HelpPage(signedIn, onGuideShortcut)
 
         if (shows(SettingsCategory.LANGUAGE)) SearchableSettingsGroup(search, header = stringResource(R.string.language)) {
             val appLanguageTitle = stringResource(R.string.app_language)
@@ -4631,6 +4647,7 @@ enum class SettingsCategory(@param:StringRes val title: Int) {
     PERFORMANCE(R.string.performance),
     LANGUAGE(R.string.language),
     MISCELLANEOUS(R.string.ko_cat_about),
+    HELP(R.string.help_title),
     ;
 
     val icon: ImageVector
@@ -4650,11 +4667,15 @@ enum class SettingsCategory(@param:StringRes val title: Int) {
             PERFORMANCE -> SfIcons.Performance
             LANGUAGE -> SfIcons.Language
             MISCELLANEOUS -> SfIcons.Info
+            HELP -> SfIcons.Help
         }
 
     /** Pages of several groups, which get the chips to jump between them. */
     val sectioned: Boolean get() = this in setOf(PLAYBACK, LYRICS, KO_FEATURES, PLAYER)
 }
+
+/** KO: what finds Settings › 도움말과 안내, besides its name. */
+internal val HELP_SEARCH_WORDS = arrayOf("도움말", "안내", "가이드", "튜토리얼", "처음", "help", "guide", "tips", "tutorial")
 
 /** The settings whose options are a page of their own — see [SettingsChoicePage]. */
 enum class SettingsChoiceKind(@param:StringRes val title: Int) {
@@ -4670,7 +4691,8 @@ enum class SettingsChoiceKind(@param:StringRes val title: Int) {
 @Composable
 private fun SettingsCategoryList(onOpen: (SettingsCategory) -> Unit) {
     SettingsGroup {
-        SettingsCategory.entries.forEachIndexed { index, category ->
+        // KO: help has a row of its own further up; see HELP_SEARCH_WORDS.
+        (SettingsCategory.entries - SettingsCategory.HELP).forEachIndexed { index, category ->
             if (index > 0) RowDivider()
             SettingsRow(
                 icon = category.icon,

@@ -78,6 +78,10 @@ class AndroidPlayerHost(context: Context) : PlayerHost {
 
     override val supportsAutoMixCanvas: Boolean get() = true
 
+    override fun openAiChooser() {
+        com.music.bitchord.ui.components.KoAlerts.aiChooser.value = true
+    }
+
 
     override fun claudeTranslationLive(): Boolean =
         AppSettings.claudeTranslation.value && LyricsTranslation.aiKeyUsable && !LyricsTranslation.activeOverBudget()
@@ -135,6 +139,9 @@ class AndroidPlayerHost(context: Context) : PlayerHost {
             "${AppSettings.aiProvider.value.wireName}:${if (AppSettings.aiProvider.value == com.music.bitchord.data.lyrics.AiProviderId.GEMINI) AppSettings.geminiModel.value else AppSettings.claudeModel.value}",
         )
         override fun markLyricsHintSeen(key: String) = AppSettings.markLyricsHintSeen(key)
+        override val closedTips get() = AppSettings.dismissedGuideTips
+        override fun closeTip(key: String) = AppSettings.dismissGuideTip(key)
+        override val aiUnset get() = AppSettings.guideAiUnset
         override val automixCooling get() = AppSettings.automixCooling
         override val smartFadeEnabled get() = AppSettings.smartFadeEnabled
         override val autoMixArtwork get() = AppSettings.autoMixArtwork

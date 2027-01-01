@@ -341,12 +341,6 @@ class AiKeyCheckTest {
     }
 
     @Test
-    fun `GeminiKeyGuide has 3 steps pointing to Google AI Studio`() {
-        assertEquals(3, GeminiKeyGuide.steps.size)
-        assertEquals(listOf(GeminiKeyGuide.KEYS_URL), GeminiKeyGuide.steps.mapNotNull { it.actionUrl })
-    }
-
-    @Test
     fun `songBackgroundGeminiDetailRes shows free 3-5 unavailable notice only on free tier 3-5`() {
         assertEquals(
             com.music.bitchord.R.string.song_background_gemini_free35_unavailable,

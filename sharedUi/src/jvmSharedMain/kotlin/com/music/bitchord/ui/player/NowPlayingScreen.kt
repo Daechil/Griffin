@@ -1101,6 +1101,7 @@ fun NowPlayingScreen(
     onLiveCanvasChanged: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
+    com.music.bitchord.ui.tips.PlayerOverTips()
     val density = LocalDensity.current
     val haptics = rememberHaptics()
 

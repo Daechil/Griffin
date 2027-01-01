@@ -53,6 +53,9 @@ object KoAlerts {
     /** The update Settings' "Check for updates" found, opened over Settings. */
     val openUpdate = MutableStateFlow(false)
 
+    /** Choosing an AI, from the lyrics' word about it. */
+    val aiChooser = MutableStateFlow(false)
+
     /** The log of playlists and albums translated ahead. */
     val aheadLog = MutableStateFlow(false)
 
@@ -125,7 +128,7 @@ private val DAILY_CAPS = listOf(0.0, 0.1, 0.2, 0.5, 1.0, 2.0)
 private val CAP_WARNINGS = listOf(0, 50, 80, 90)
 
 /** The monthly limits offered, in dollars; 0 is no limit. */
-private val MONTHLY_CAPS = listOf(0.0, 0.5, 1.0, 2.0, 5.0, 10.0, 20.0)
+internal val MONTHLY_CAPS = listOf(0.0, 0.5, 1.0, 2.0, 5.0, 10.0, 20.0)
 
 /** "$1", "$0.50" — how a limit reads on its row and in the list. */
 fun monthlyCapLabel(cap: Double): String =
@@ -288,7 +291,7 @@ fun ClaudeAlerts(
             guideLabelRes = R.string.claude_key_guide_open,
         )
         if (showKeyGuide) {
-            ClaudeKeyGuideWindow(onDismiss = { showKeyGuide = false })
+            KeyGuideWindow(com.music.bitchord.data.lyrics.AiProviderId.CLAUDE, onDismiss = { showKeyGuide = false })
         }
     }
 
@@ -339,7 +342,7 @@ fun ClaudeAlerts(
             guideLabelRes = R.string.gemini_key_guide_open,
         )
         if (showGeminiGuide) {
-            GeminiKeyGuideWindow(onDismiss = { showGeminiGuide = false })
+            KeyGuideWindow(com.music.bitchord.data.lyrics.AiProviderId.GEMINI, onDismiss = { showGeminiGuide = false })
         }
     }
 

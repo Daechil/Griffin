@@ -33,13 +33,18 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupPositionProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.music.bitchord.ui.tips.ScreenTip
+import com.music.bitchord.ui.tips.ScreenTips
 import kotlinx.coroutines.delay
 
 /** KO: the lyrics discs that get a first-use hint, in the order they are explained. */
-internal enum class LyricsHint(val key: String) {
-    TRANSLATE("translate"),
-    READING("reading"),
-    FURIGANA("furigana"),
+internal enum class LyricsHint(val tip: ScreenTip) {
+    TRANSLATE(ScreenTip.LYRICS_TRANSLATE),
+    READING(ScreenTip.LYRICS_READING),
+    FURIGANA(ScreenTip.LYRICS_FURIGANA),
+    ;
+
+    val key: String get() = tip.key
 }
 
 /**
@@ -79,6 +84,10 @@ internal object LyricsHints {
         return null
     }
 
+    /** Every disc on screen has had its hint, and none of them in this visit. */
+    fun allSeen(seen: Set<String>): Boolean =
+        present.isNotEmpty() && !closedThisVisit && present.values.all { it.key in seen }
+
     internal fun shown(hint: LyricsHint) {
         showing = hint
     }
@@ -114,7 +123,14 @@ internal fun LyricsHintAnchor(hint: LyricsHint, text: String, enabled: Boolean, 
     }
     val karaokeEnabled by PlayerSettings.karaokeEnabled.collectAsStateWithLifecycle()
     val seen by PlayerSettings.lyricsHintsSeen.collectAsStateWithLifecycle()
-    val mine = !karaokeEnabled && LyricsHints.due(seen) == token
+    // And this hint's turn among the other tips; counted as shown once it is up.
+    val turn = remember { Any() }
+    val due = !karaokeEnabled && LyricsHints.due(seen) == token
+    DisposableEffect(hint, due) {
+        if (due) ScreenTips.want(turn, hint.tip, inPlayer = true)
+        onDispose { ScreenTips.drop(turn) }
+    }
+    val mine = due && ScreenTips.showing(turn)
     var visible by remember { mutableStateOf(false) }
     LaunchedEffect(mine) {
         visible = false
@@ -126,6 +142,7 @@ internal fun LyricsHintAnchor(hint: LyricsHint, text: String, enabled: Boolean, 
         delay(HINT_DELAY_MS)
         visible = true
         LyricsHints.shown(hint)
+        ScreenTips.shown(hint.tip)
         delay(HINT_SHOWN_MS)
         visible = false
         LyricsHints.close(hint)
@@ -169,7 +186,7 @@ internal fun HintBubble(text: String, onClick: () -> Unit, modifier: Modifier = 
 }
 
 /** Centred over the anchor, kept inside the window. */
-private object AboveAnchor : PopupPositionProvider {
+internal object AboveAnchor : PopupPositionProvider {
     override fun calculatePosition(
         anchorBounds: IntRect,
         windowSize: IntSize,

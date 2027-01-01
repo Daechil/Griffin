@@ -80,6 +80,7 @@ import com.composables.sfsymbols.monochrome.SFPlay
 import com.composables.sfsymbols.monochrome.SFPlayCircle
 import com.composables.sfsymbols.monochrome.SFPlus
 import com.composables.sfsymbols.monochrome.SFPuzzlepieceExtension
+import com.composables.sfsymbols.monochrome.SFQuestionmarkCircle
 import com.composables.sfsymbols.monochrome.SFRecordCircle
 import com.composables.sfsymbols.monochrome.SFRectanglePortraitAndArrowRight
 import com.composables.sfsymbols.monochrome.SFRectangleSlash
@@ -168,6 +169,7 @@ object SfIcons {
     val Gradient: ImageVector by lazy { bold(SfSymbols.Monochrome.SFCircleLefthalfFilled) }
     val GraphicEq: ImageVector by lazy { bold(SfSymbols.Monochrome.SFWaveform) }
     val Groups: ImageVector by lazy { bold(SfSymbols.Monochrome.SFPerson2) }
+    val Help: ImageVector by lazy { bold(SfSymbols.Monochrome.SFQuestionmarkCircle) }
     val History: ImageVector by lazy { bold(SfSymbols.Monochrome.SFClockArrowTriangleheadCounterclockwiseRotate90) }
     val Key: ImageVector by lazy { bold(SfSymbols.Monochrome.SFKey) }
     val Label: ImageVector by lazy { bold(SfSymbols.Monochrome.SFTag) }

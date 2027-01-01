@@ -1,14 +1,19 @@
 package com.music.bitchord.ui.components
 
 import com.music.bitchord.R
+import com.music.bitchord.data.lyrics.AiProviderId
+import com.music.bitchord.data.settings.GuideState
 import com.music.bitchord.data.settings.encodeGuideTips
 import com.music.bitchord.data.settings.parseGuideTips
 import com.music.bitchord.ui.navigation.AppRoute
 import com.music.bitchord.ui.navigation.RouteEntry
 import com.music.bitchord.ui.screens.SettingsCategory
 import com.music.bitchord.ui.screens.SettingsFocus
+import com.music.bitchord.ui.screens.HELP_SEARCH_WORDS
+import com.music.bitchord.ui.screens.SettingsWords
 import com.music.bitchord.ui.screens.SettingsSpotlight
 import com.music.bitchord.ui.screens.SpotlightRequest
+import com.music.bitchord.ui.tips.ScreenTip
 import java.io.File
 import javax.xml.parsers.DocumentBuilderFactory
 import org.junit.Assert.assertEquals
@@ -19,15 +24,6 @@ import org.junit.Test
 import org.w3c.dom.Element
 
 class WelcomeGuideTest {
-    @Test
-    fun `a new install gets the guide, someone updating does not`() {
-        // Not through onboarding yet: new, whatever the install time says.
-        assertEquals(WelcomeGuide.PENDING, WelcomeGuide.firstState(onboarded = false, freshInstall = false))
-        assertEquals(WelcomeGuide.PENDING, WelcomeGuide.firstState(onboarded = false, freshInstall = true))
-        assertEquals(WelcomeGuide.PENDING, WelcomeGuide.firstState(onboarded = true, freshInstall = true))
-        // Onboarded and updated: has been using the app.
-        assertEquals(WelcomeGuide.DONE, WelcomeGuide.firstState(onboarded = true, freshInstall = false))
-    }
 
     @Test
     fun `it waits for onboarding and is shown once`() {
@@ -44,18 +40,12 @@ class WelcomeGuideTest {
     @Test
     fun `the guide's paths name the labels the screens show`() {
         val paths = mapOf(
-            "guide_where_lyrics_sources" to listOf("settings", "ko_cat_lyrics", "lyrics_sources"),
-            "guide_where_ko_claude" to listOf("settings", "ko_cat_claude", "ko_features_claude"),
-            "guide_where_ahead_menu" to listOf("translate_ahead"),
-            "guide_where_ko_cost" to listOf("settings", "ko_cat_claude", "ko_group_cost"),
-            "guide_where_ko_playback" to listOf("settings", "ko_cat_lyrics", "ko_group_lyrics_anywhere"),
-            "guide_where_ko_queue" to listOf("settings", "playback", "ko_group_queue"),
-            "guide_where_spotify" to listOf("settings", "account_integrations", "spotify"),
-            "guide_where_party" to listOf("settings", "listen_together"),
-            "guide_where_ko" to listOf("settings"),
-            "guide_where_whats_new" to listOf("settings", "ko_cat_about", "whats_new_row"),
-            "guide_where_replay" to listOf("settings", "ko_cat_about", "guide_replay_row"),
-            "guide_skipped_notice" to listOf("settings", "ko_cat_about", "guide_replay_row"),
+            "guide_skipped_notice" to listOf("settings", "help_title"),
+            "guide_ready_body_2" to listOf("settings", "help_title"),
+            "guide_ready_body_3" to listOf("whats_new_title"),
+            "guide_ai_ask_body_2" to listOf("settings", "ko_cat_claude"),
+            "guide_outside_body_1" to listOf("floating_lyrics"),
+            "ai_choice_ahead" to listOf("translate_ahead"),
             "claude_key_rejected_notice" to listOf("settings", "ko_cat_claude", "ko_features_claude"),
             "whats_new_never_detail" to listOf("settings", "ko_cat_about"),
         )
@@ -72,31 +62,51 @@ class WelcomeGuideTest {
     }
 
     @Test
-    fun `every page and row has its words in both languages`() {
+    fun `eight pages in their order, each short and with one way out at most`() {
+        assertEquals(
+            listOf("WELCOME", "LYRICS", "AI", "SOUND", "MUSIC", "TOGETHER", "OUTSIDE", "READY"),
+            WelcomeGuide.pages.map { it.id.name },
+        )
+        val lines = mapOf(
+            "WELCOME" to 2, "LYRICS" to 3, "AI" to 2, "SOUND" to 3, "MUSIC" to 3, "TOGETHER" to 3, "OUTSIDE" to 3, "READY" to 3,
+        )
+        for (page in WelcomeGuide.pages) assertEquals(page.id.name, lines[page.id.name], page.lines.size)
         for (locale in listOf("values", "values-ko")) {
             val strings = strings(locale)
-            assertTrue(locale, strings.keys.count { it.startsWith("guide_") } >= 50)
+            for (id in lines.keys.map { it.lowercase() }) {
+                assertTrue("$locale $id", strings.getValue("guide_${id}_title").isNotBlank())
+                for (n in 1..lines.getValue(id.uppercase())) {
+                    val line = strings.getValue("guide_${id}_body_$n")
+                    assertTrue("$locale guide_${id}_body_$n is ${line.length} long", line.length <= if (locale == "values") 60 else 40)
+                }
+            }
         }
-        assertEquals(7, WelcomeGuide.pages.size)
-        assertTrue(WelcomeGuide.pages.drop(1).all { it.rows.isNotEmpty() })
+        assertEquals("the key is asked for on page three", 2, WelcomeGuide.AI_PAGE_INDEX)
+        assertEquals(WelcomeGuide.PageId.AI, WelcomeGuide.pages[WelcomeGuide.AI_PAGE_INDEX].id)
+    }
+
+    @Test
+    fun `each page's shortcut is the page it talks about`() {
+        assertEquals(
+            listOf(null, null, null, AppRoute.Sources, AppRoute.Spotify, AppRoute.ListenTogether, AppRoute.SettingsSection(SettingsCategory.LYRICS), null),
+            WelcomeGuide.pages.map { page -> page.shortcut?.let(::targetRouteFor) },
+        )
+        assertEquals(SettingsFocus.FLOATING_LYRICS, WelcomeGuide.pages.single { it.id == WelcomeGuide.PageId.OUTSIDE }.focus)
     }
 
     @Test
     fun `every shortcut opens its own page, one step from the guide`() {
-        val targets = GuideShortcut.entries.map(::targetRouteFor)
         assertEquals(
             listOf(
                 AppRoute.SettingsSection(SettingsCategory.LYRICS),
                 AppRoute.SettingsSection(SettingsCategory.KO_FEATURES),
-                AppRoute.SettingsSection(SettingsCategory.PLAYBACK),
+                AppRoute.Sources,
                 AppRoute.Spotify,
                 AppRoute.ListenTogether,
                 AppRoute.AccountScrobbling,
             ),
-            targets,
+            GuideShortcut.entries.map(::targetRouteFor),
         )
-        assertFalse(AppRoute.Sources in targets)
-        assertFalse(AppRoute.Settings in targets)
     }
 
     @Test
@@ -114,45 +124,92 @@ class WelcomeGuideTest {
     }
 
     @Test
-    fun `leaving the Claude page without a key asks once`() {
-        val page = WelcomeGuide.CLAUDE_PAGE_INDEX
-        assertEquals(WelcomeGuide.Extra.CLAUDE_SETUP, WelcomeGuide.pages[page].extra)
-        assertTrue(shouldWarnNoClaudeKey(page, hasClaudeKey = false, alreadyWarned = false))
-        assertFalse(shouldWarnNoClaudeKey(page, hasClaudeKey = true, alreadyWarned = false))
-        assertFalse(shouldWarnNoClaudeKey(page + 1, hasClaudeKey = false, alreadyWarned = false))
-        assertFalse(shouldWarnNoClaudeKey(page, hasClaudeKey = false, alreadyWarned = true))
+    fun `going on from the AI page with no key asks once, ever`() {
+        val page = WelcomeGuide.AI_PAGE_INDEX
+        assertTrue(shouldAskAboutAi(page, hasKey = false, asked = false))
+        assertFalse("any AI's key will do", shouldAskAboutAi(page, hasKey = true, asked = false))
+        assertFalse(shouldAskAboutAi(page + 1, hasKey = false, asked = false))
+        assertFalse(shouldAskAboutAi(page, hasKey = false, asked = true))
     }
 
     @Test
     fun `the checklist reflects what is set up`() {
-        val none = checklistItems(ChecklistSnapshot(false, false, false, false, false))
-        assertEquals(5, none.size)
+        val none = checklistItems(ChecklistSnapshot(false, false, false, false, false, false))
+        assertEquals(6, none.size)
         assertEquals(0, none.count { it.done })
-        val some = checklistItems(ChecklistSnapshot(true, false, true, false, true))
-        assertEquals(listOf(true, false, true, false, true), some.map { it.done })
+        val some = checklistItems(
+            ChecklistSnapshot(signedIn = true, wordByWord = false, aiOn = true, betterQuality = false, spotify = true, outsideLyrics = false),
+        )
+        assertEquals(listOf(true, false, true, false, true, false), some.map { it.done })
         assertEquals(
             listOf(
                 GuideShortcut.ACCOUNT_INTEGRATIONS,
                 GuideShortcut.LYRICS_SETTINGS,
                 GuideShortcut.CLAUDE_SETTINGS,
-                GuideShortcut.LYRICS_SETTINGS,
+                GuideShortcut.SOURCES,
                 GuideShortcut.SPOTIFY,
+                GuideShortcut.LYRICS_SETTINGS,
             ),
             some.map { it.shortcut },
         )
     }
 
     @Test
-    fun `a tip shows once, after onboarding and outside the guide`() {
-        val id = GuideTips.CHART
-        assertTrue(shouldShowGuideTip(id, onboarded = true, guideOpen = false, dismissed = emptySet()))
-        assertFalse(shouldShowGuideTip(id, onboarded = false, guideOpen = false, dismissed = emptySet()))
-        assertFalse(shouldShowGuideTip(id, onboarded = true, guideOpen = true, dismissed = emptySet()))
-        assertFalse(shouldShowGuideTip(id, onboarded = true, guideOpen = false, dismissed = setOf(id)))
-        val all = setOf(GuideTips.CHART, GuideTips.SPOTIFY, GuideTips.PARTY)
+    fun `AI counts as set up only with the key of the one in use`() {
+        assertTrue(aiReady(AiProviderId.GEMINI, on = true, claudeKey = "", geminiKey = "key"))
+        assertTrue(aiReady(AiProviderId.CLAUDE, on = true, claudeKey = "key", geminiKey = ""))
+        assertFalse(aiReady(AiProviderId.CLAUDE, on = true, claudeKey = "", geminiKey = "key"))
+        assertFalse(aiReady(AiProviderId.CLAUDE, on = false, claudeKey = "key", geminiKey = "key"))
+    }
+
+    @Test
+    fun `the newer tips are the ones kept from who already used the app`() {
+        val before = setOf(ScreenTip.LYRICS_TRANSLATE, ScreenTip.LYRICS_READING, ScreenTip.LYRICS_FURIGANA, ScreenTip.PARTY, ScreenTip.SPOTIFY, ScreenTip.CHART)
+        assertEquals((ScreenTip.entries - before).map { it.key }.toSet(), GuideState.NEW_TIPS)
+        // Stored since the first version of them: renaming one would bring it back.
+        assertEquals(listOf("listen_together", "spotify_library", "ko_charts"), listOf(ScreenTip.PARTY, ScreenTip.SPOTIFY, ScreenTip.CHART).map { it.key })
+        val all = ScreenTip.entries.map { it.key }.toSet()
         assertEquals(all, parseGuideTips(encodeGuideTips(all)))
         assertEquals(emptySet<String>(), parseGuideTips(null))
         assertEquals(emptySet<String>(), parseGuideTips(""))
+    }
+
+    @Test
+    fun `the help page's topics each open the place they are about`() {
+        assertEquals(
+            listOf(
+                AppRoute.SettingsSection(SettingsCategory.LYRICS),
+                AppRoute.SettingsSection(SettingsCategory.KO_FEATURES),
+                AppRoute.Sources,
+                AppRoute.Spotify,
+                AppRoute.ListenTogether,
+                AppRoute.SettingsSection(SettingsCategory.LYRICS),
+            ),
+            helpTopics.map { targetRouteFor(it.shortcut) },
+        )
+        assertEquals(SettingsFocus.FLOATING_LYRICS, helpTopics.last().focus)
+        assertEquals("only AI has keys to make", listOf(AiProviderId.GEMINI, AiProviderId.CLAUDE), helpTopics[1].keyGuides)
+        assertTrue(helpTopics.filterIndexed { i, _ -> i != 1 }.all { it.keyGuides.isEmpty() })
+        assertEquals(listOf(4, 4, 4, 3, 3, 4), helpTopics.map { it.lines.size })
+    }
+
+    @Test
+    fun `the help page quotes the screens' own labels`() {
+        val quoted = mapOf(
+            "help_lyrics_3" to "lyrics_offset", "help_lyrics_4" to "translation_kind_meaning", "help_sound_3" to "direct_source_stream",
+            "help_ai_3" to "claude_monthly_cap",
+        )
+        val strings = strings("values-ko")
+        for ((text, label) in quoted) {
+            assertTrue("$text should name ${strings[label]}", strings.getValue(text).contains(strings.getValue(label)))
+        }
+    }
+
+    @Test
+    fun `looking for help in Settings finds its page`() {
+        for (query in listOf("도움말", "안내", "가이드", "튜토리얼", "처음", "help", "guide", "tips", "tutorial")) {
+            assertTrue(query, SettingsWords.matches(query, HELP_SEARCH_WORDS.asList()))
+        }
     }
 
     @Test
@@ -163,55 +220,63 @@ class WelcomeGuideTest {
         )
     }
 
+    /**
+     * Until this guide had a page on sound it kept Tidal, Qobuz and lossless out altogether. They
+     * have that page now; the word for it stays an aside after what it means, and FLAC stays out.
+     */
     @Test
-    fun `the guide leaves audio quality sources out`() {
-        val banned = listOf("무손실", "lossless", "tidal", "qobuz", "flac", "hi-res", "하이레스")
+    fun `better sound is told in plain words`() {
+        val guide = Regex("^(guide|help|tip|ai_choice|key_guide)_")
         for (locale in listOf("values", "values-ko")) {
-            val offenders = strings(locale).filter { (name, text) ->
-                name.startsWith("guide_") && banned.any { text.contains(it, ignoreCase = true) }
-            }
-            assertTrue("$locale: ${offenders.keys}", offenders.isEmpty())
+            val strings = strings(locale).filterKeys { guide.containsMatchIn(it) && it != "guide_lyrics_sources_needs_synced" }
+            assertTrue(locale, strings.size > 100)
+            val jargon = strings.filterValues { Regex("flac|하이레스|비트레이트|샘플레이트|bitrate", RegexOption.IGNORE_CASE).containsMatchIn(it) }
+            assertTrue("$locale: ${jargon.keys}", jargon.isEmpty())
+            val bare = strings.filterValues { Regex("무손실|lossless", RegexOption.IGNORE_CASE).containsMatchIn(it.replace(Regex("\\((무손실|lossless)\\)"), "")) }
+            assertTrue("$locale: ${bare.keys}", bare.isEmpty())
         }
     }
 
     @Test
-    fun `the Claude key guide has five steps and opens only https links`() {
-        val steps = ClaudeKeyGuide.steps
-        assertEquals((1..5).toList(), steps.map { it.stepNumber })
-        val urls = steps.mapNotNull { it.actionUrl }
-        assertEquals(listOf(ClaudeKeyGuide.BILLING_URL, ClaudeKeyGuide.KEYS_URL), urls)
-        assertTrue(urls.all { it.startsWith("https://") })
-        assertTrue(steps.all { (it.actionUrl == null) == (it.actionLabelRes == null) })
+    fun `each AI has a key guide of its own, opening only its maker's https pages`() {
+        fun urls(guide: KeyGuide) = guide.steps.map { it.url }
+        assertEquals(3, GeminiKeyGuide.guide.steps.size)
+        assertEquals(listOf("https://aistudio.google.com/apikey", null, null), urls(GeminiKeyGuide.guide))
+        assertEquals(5, ClaudeKeyGuide.guide.steps.size)
+        assertEquals(
+            listOf(null, "https://platform.claude.com/settings/billing", "https://platform.claude.com/settings/keys", null, null),
+            urls(ClaudeKeyGuide.guide),
+        )
+        for (guide in listOf(GeminiKeyGuide.guide, ClaudeKeyGuide.guide)) {
+            assertTrue(guide.steps.all { (it.url == null) == (it.action == null) })
+            assertEquals(3, guide.notes.size)
+            assertEquals(2, guide.questions.size)
+        }
+        assertEquals(GeminiKeyGuide.guide, keyGuideFor(AiProviderId.GEMINI))
+        assertEquals(ClaudeKeyGuide.guide, keyGuideFor(AiProviderId.CLAUDE))
     }
 
     @Test
-    fun `the Claude key guide's answers name the menus the screens show`() {
-        val paths = mapOf(
-            "claude_key_guide_faq_google_a" to listOf("settings", "ko_cat_claude", "claude_key_recheck"),
-            "claude_key_guide_faq_cost_a" to listOf("settings", "ko_cat_claude", "ko_group_cost"),
-        )
-        val expected = mapOf(
-            "values" to listOf("Settings", "AI translation", "Check the key again", "Cost and log"),
-            "values-ko" to listOf("설정", "AI 번역", "키 다시 확인", "비용과 기록"),
-        )
-        for ((locale, labels) in expected) {
+    fun `the key guides say how many steps, how a key begins, and no prices`() {
+        for (locale in listOf("values", "values-ko")) {
             val strings = strings(locale)
-            for ((path, keys) in paths) {
-                val text = strings.getValue(path)
-                val shownPath = keys.joinToString(" › ") { strings.getValue(it) }
-                assertTrue("$locale/$path \"$text\" should name \"$shownPath\"", text.contains(shownPath))
-            }
-            val answers = paths.keys.joinToString(" ") { strings.getValue(it) }
-            for (label in labels) assertTrue("$locale should say \"$label\"", answers.contains(label))
+            assertTrue(strings.getValue("key_guide_gemini_title").contains("3"))
+            assertTrue(strings.getValue("key_guide_claude_title").contains("5"))
+            for (key in listOf("AIza", "AQ.")) assertTrue(strings.getValue("key_guide_gemini_3_detail").contains(key))
+            assertTrue(strings.getValue("key_guide_claude_5_detail").contains("sk-ant-"))
+            // Free use has a daily limit, and what is sent may be used: both said before the key is made.
+            assertTrue(strings.getValue("key_guide_gemini_note_1").contains(if (locale == "values") "daily limit" else "하루"))
+            assertTrue(strings.getValue("key_guide_gemini_note_3").contains(if (locale == "values") "improve its services" else "서비스 개선"))
+            val priced = strings.filterKeys { it.startsWith("key_guide_") || it.startsWith("ai_choice_") || it.startsWith("guide_") }
+                .filterValues { Regex("[$₩][0-9]|[0-9]\\s*(센트|달러|cent|dollar|won)|몇 원").containsMatchIn(it) }
+            assertTrue("$locale prices change: ${priced.keys}", priced.isEmpty())
         }
     }
 
     @Test
-    fun `the Claude key guide has the same strings in both languages`() {
-        val en = strings("values").keys.filter { it.startsWith("claude_key_guide_") }.toSet()
-        val ko = strings("values-ko").keys.filter { it.startsWith("claude_key_guide_") }.toSet()
-        assertTrue(en.isNotEmpty())
-        assertEquals(en, ko)
+    fun `the guide has the same strings in both languages`() {
+        val ours = Regex("^(guide|help|tip|ai_choice|key_guide)_")
+        assertEquals(strings("values").keys.filter { ours.containsMatchIn(it) }.toSet(), strings("values-ko").keys.filter { ours.containsMatchIn(it) }.toSet())
     }
 
     @Test
@@ -221,14 +286,8 @@ class WelcomeGuideTest {
             val category = (shortcut?.let { targetRouteFor(it) } as? AppRoute.SettingsSection)?.category
             assertEquals(label, focus.category, category)
         }
-        WelcomeGuide.pages.forEachIndexed { i, page ->
-            check("page ${i + 1}", page.shortcut, page.focus)
-            page.rows.forEachIndexed { j, row -> check("page ${i + 1} row ${j + 1}", row.shortcut, row.focus) }
-        }
-        val snapshot = ChecklistSnapshot(false, false, false, false, false)
-        checklistItems(snapshot).forEach { check("checklist ${it.name}", it.shortcut, it.focus) }
-        // Page 4: every row's "take me there" lands on its own setting.
-        assertTrue(WelcomeGuide.pages[3].rows.all { it.focus != null })
+        WelcomeGuide.pages.forEach { check(it.id.name, it.shortcut, it.focus) }
+        checklistItems(ChecklistSnapshot(false, false, false, false, false, false)).forEach { check("checklist ${it.name}", it.shortcut, it.focus) }
         assertEquals(SettingsFocus.QUEUE_GROUP, fallbackFor(SettingsFocus.QUEUE_TIDY_AUTO))
         assertEquals(SettingsFocus.LYRICS_DISPLAY_GROUP, fallbackFor(SettingsFocus.LYRICS_SOURCES))
         for (focus in SettingsFocus.entries) fallbackFor(focus)?.let { assertEquals(focus.category, it.category) }
