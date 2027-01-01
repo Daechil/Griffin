@@ -1115,4 +1115,5 @@ Adding: %4$s
     <string name="spotify_import_resume">Keep looking</string>
     <string name="spotify_import_save_found">Save only the songs found</string>
     <string name="spotify_import_saved_partly">Saved %2$d songs to “%1$s”. %3$d songs couldn’t be saved.</string>
+    <string name="party_output_stays_here">While you\'re listening together in a room, the sound can\'t be sent to another device.</string>
 </resources>

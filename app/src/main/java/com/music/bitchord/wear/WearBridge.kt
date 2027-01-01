@@ -31,6 +31,7 @@ import com.google.android.gms.wearable.PutDataMapRequest
 import com.google.android.gms.wearable.Wearable
 import com.google.android.gms.wearable.WearableListenerService
 import com.google.common.util.concurrent.ListenableFuture
+import com.music.bitchord.connect.PartyOutput
 import com.music.bitchord.data.model.NOTIFICATION_ART_PX
 import com.music.bitchord.data.model.ROW_ART_PX
 import com.music.bitchord.data.model.artworkAt
@@ -874,7 +875,7 @@ internal class WatchSpeaker(
     // ---- start / stop -------------------------------------------------------
 
     fun start() {
-        if (active) return
+        if (active || PartyOutput.refused()) return
         val player = localPlayer() ?: return
         if (player.mediaItemCount == 0) return
         active = true

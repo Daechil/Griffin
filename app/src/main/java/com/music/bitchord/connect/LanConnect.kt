@@ -173,6 +173,7 @@ object LanConnect {
     fun init(context: Context) {
         if (::app.isInitialized) return
         app = context.applicationContext
+        PartyOutput.notice = { toast(app.getString(R.string.party_output_stays_here)) }
         store = ConnectStore.open(app)
         val s = store
         if (s == null) {
@@ -250,6 +251,7 @@ object LanConnect {
 
     /** The output drawer's row for a desktop. Main thread. */
     fun selectPeer(id: String) {
+        if (PartyOutput.refused()) return
         if (speaker?.peerId == id && speaker?.active == true) return
         // One speaker at a time: a receiver lets go first, and the desktop
         // picks the queue up from where the phone's player is.

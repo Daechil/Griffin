@@ -1114,4 +1114,5 @@
     <string name="spotify_import_resume">이어서 찾기</string>
     <string name="spotify_import_save_found">찾은 곡만 저장</string>
     <string name="spotify_import_saved_partly">“%1$s”에 %2$d곡을 저장했어요. %3$d곡은 저장하지 못했어요.</string>
+    <string name="party_output_stays_here">방에서 함께 듣는 동안에는 다른 기기로 소리를 보낼 수 없어요.</string>
 </resources>
