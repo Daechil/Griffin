@@ -718,7 +718,7 @@ Adding: %4$s
     <string name="guide_where_whats_new">Settings › About and updates › What’s new after an update</string>
     <string name="guide_where_replay">Settings › About and updates › Show the getting started guide</string>
     <string name="about_griffin_row">About Griffin</string>
-    <string name="about_griffin_subtitle">Version %1$s · Based on BitChord %2$s · Build %3$d · Shared under BitChord’s GPL-3.0 licence. Tap to open BitChord’s source.</string>
+    <string name="about_griffin_subtitle">Version %1$s · Based on BitChord %2$s · Build %3$d · GPL-3.0 licence. Tap to open Griffin’s source.</string>
     <string name="ko_font_system">System font</string>
     <string name="ko_font_system_subtitle">Shows text in your phone\'s own font instead of SF Pro — Korean and English in one typeface</string>
     <string name="ko_independent_volume">In-app volume</string>
@@ -1116,4 +1116,6 @@ Adding: %4$s
     <string name="spotify_import_save_found">Save only the songs found</string>
     <string name="spotify_import_saved_partly">Saved %2$d songs to “%1$s”. %3$d songs couldn’t be saved.</string>
     <string name="party_output_stays_here">While you\'re listening together in a room, the sound can\'t be sent to another device.</string>
+    <string name="upstream_project_row">Original project (BitChord)</string>
+    <string name="upstream_project_subtitle">Griffin is built on BitChord and shared under the same GPL-3.0 licence. Tap to open BitChord’s source.</string>
 </resources>

@@ -146,6 +146,16 @@ fun topBarHeight(): Dp =
 @Composable
 fun topBarContentPadding(): Dp = topBarHeight() + TopBarContentGap
 
+/** Where the floating back button ends, down the window. */
+@Composable
+internal fun topBarControlBottom(): Dp = topBarHeight() - (TopBarContentHeight - TOP_CONTROL_SIZE) / 2
+
+/**
+ * How visible a page's large title is with its top edge [gap] below the back button, when it rests [room]
+ * below it. In the same unit, whichever that is.
+ */
+internal fun titleAlpha(gap: Float, room: Float): Float = (gap / room).coerceIn(0f, 1f)
+
 /**
  * The top bar's content — title, back affordance, actions — over no blur of its
  * own.

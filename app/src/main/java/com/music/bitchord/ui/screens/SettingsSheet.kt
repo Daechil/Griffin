@@ -97,6 +97,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
+import com.music.bitchord.ui.components.titleAlpha
+import com.music.bitchord.ui.components.topBarContentPadding
+import com.music.bitchord.ui.components.topBarControlBottom
 import com.music.bitchord.ui.components.IosSwitch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -106,6 +109,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -134,12 +138,15 @@ import kotlin.math.abs
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
@@ -3286,8 +3293,12 @@ fun SettingsScreen(
                 }
             }
             val aboutTitle = stringResource(R.string.about_griffin_row)
-            row(aboutTitle, "about", "version", "license", "bitchord", "griffin", "정보", "버전", "라이선스", "그리핀", "원본") {
+            row(aboutTitle, "about", "version", "license", "bitchord", "griffin", "정보", "버전", "라이선스", "그리핀") {
                 com.music.bitchord.ui.components.AboutGriffinRow(aboutTitle)
+            }
+            val upstreamTitle = stringResource(R.string.upstream_project_row)
+            row(upstreamTitle, "bitchord", "license", "source", "github", "비트코드", "원본", "라이선스", "소스") {
+                com.music.bitchord.ui.components.UpstreamProjectRow(upstreamTitle)
             }
         }
 
@@ -4165,13 +4176,23 @@ private inline fun SearchableSettingsGroup(
  */
 @Composable
 internal fun SettingsPageTitle(text: String) {
+    // The back button floats over the page with no bar behind it, so the title would slide up under it, and
+    // a page only a little longer than the screen comes to rest just there. It is gone by the time it gets there.
+    val buttonBottom = with(LocalDensity.current) { topBarControlBottom().toPx() }
+    val fadeRoom = with(LocalDensity.current) { (topBarContentPadding() + TITLE_TOP).toPx() } - buttonBottom
+    var top by remember { mutableFloatStateOf(Float.POSITIVE_INFINITY) }
     Text(
         text = text,
         style = MaterialTheme.typography.displayLarge,
         color = MaterialTheme.colorScheme.onBackground,
-        modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 14.dp),
+        modifier = Modifier
+            .padding(start = 20.dp, end = 20.dp, top = TITLE_TOP, bottom = 14.dp)
+            .onGloballyPositioned { top = it.positionInWindow().y }
+            .graphicsLayer { alpha = titleAlpha(top - buttonBottom, fadeRoom) },
     )
 }
+
+private val TITLE_TOP = 8.dp
 
 /**
  * One inset card of rows, with an uppercase header above and an optional

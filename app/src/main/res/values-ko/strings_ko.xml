@@ -717,7 +717,7 @@
     <string name="guide_where_whats_new">설정 › 앱 정보·업데이트 › 업데이트 후 새 기능 보기</string>
     <string name="guide_where_replay">설정 › 앱 정보·업데이트 › 처음 사용 안내 다시 보기</string>
     <string name="about_griffin_row">Griffin 정보</string>
-    <string name="about_griffin_subtitle">버전 %1$s · BitChord %2$s 기반 · 빌드 %3$d · BitChord와 같은 GPL-3.0 라이선스를 따라요. 누르면 BitChord 원본 코드를 열어요.</string>
+    <string name="about_griffin_subtitle">버전 %1$s · BitChord %2$s 기반 · 빌드 %3$d · GPL-3.0 라이선스를 따라요. 누르면 Griffin 소스 코드를 열어요.</string>
     <string name="ko_font_system">휴대폰 글꼴</string>
     <string name="ko_font_system_subtitle">SF Pro 대신 휴대폰에 설정된 글꼴로 보여요. 한글과 영어가 같은 글꼴로 나와요</string>
     <string name="ko_independent_volume">앱 내 볼륨</string>
@@ -1115,4 +1115,6 @@
     <string name="spotify_import_save_found">찾은 곡만 저장</string>
     <string name="spotify_import_saved_partly">“%1$s”에 %2$d곡을 저장했어요. %3$d곡은 저장하지 못했어요.</string>
     <string name="party_output_stays_here">방에서 함께 듣는 동안에는 다른 기기로 소리를 보낼 수 없어요.</string>
+    <string name="upstream_project_row">원본 프로젝트 (BitChord)</string>
+    <string name="upstream_project_subtitle">Griffin은 BitChord를 바탕으로 만들었고, 같은 GPL-3.0 라이선스를 따라요. 누르면 BitChord 원본 코드를 열어요.</string>
 </resources>

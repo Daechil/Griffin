@@ -24,6 +24,9 @@ class BrandStringsTest {
         "about_griffin_subtitle",
     )
 
+    /** This fork's own strings that credit what it is built on. */
+    private val credits = setOf("about_griffin_subtitle", "upstream_project_row", "upstream_project_subtitle")
+
     private val app: File = File(".").canonicalFile.let { if (File(it, "app/src").exists()) File(it, "app") else it }
 
     private fun strings(file: File): Map<String, String> {
@@ -101,7 +104,8 @@ class BrandStringsTest {
     fun `the credit keeps naming BitChord`() {
         for (folder in listOf("values", "values-ko")) {
             val own = strings(File(app, "src/main/res/$folder/strings_ko.xml"))
-            assertTrue(folder, own.getValue("about_griffin_subtitle").contains("BitChord"))
+            credits.forEach { assertTrue("$folder/$it", own.getValue(it).contains("BitChord")) }
+            assertTrue(folder, own.getValue("upstream_project_subtitle").contains("GPL-3.0"))
         }
     }
 
@@ -110,7 +114,7 @@ class BrandStringsTest {
         for (folder in listOf("values", "values-ko")) {
             val own = strings(File(app, "src/main/res/$folder/strings_ko.xml"))
             assertTrue(own.isNotEmpty())
-            own.forEach { (name, text) -> assertFalse("$folder/$name", "BitChord" in text && name != "about_griffin_subtitle") }
+            own.forEach { (name, text) -> assertFalse("$folder/$name", "BitChord" in text && name !in credits) }
         }
     }
 }
