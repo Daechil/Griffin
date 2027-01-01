@@ -177,6 +177,7 @@ import com.music.bitchord.ui.player.discardBlockedAutoMixAmbient
 import com.music.bitchord.ui.player.prefetchAutoMixArtwork
 import com.music.bitchord.widget.MediaWidget
 import com.music.bitchord.widget.MediaWidgetSnapshot
+import com.music.bitchord.widget.SettledPublish
 import com.music.bitchord.wear.WearBridge
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -1359,8 +1360,8 @@ class PlaybackService : MediaLibraryService() {
             savePlaybackState(exoPlayer)
             // Not strictly needed for the glyph — onPlayWhenReadyChanged has
             // already flipped that — but this is where hasNext/hasPrevious and
-            // the artwork are known to be settled.
-            publishWidgetState()
+            // the artwork are known to be settled. Not from in here: see [SettledPublish].
+            settledWidgetPublish.soon()
 
             val song = exoPlayer.currentMediaItem?.toSong()
             val durationMs = exoPlayer.duration.takeIf { it > 0 }
@@ -8356,6 +8357,7 @@ class PlaybackService : MediaLibraryService() {
      * play right up to the moment it is released.
      */
     private fun publishWidgetState(playing: Boolean? = null) {
+        settledWidgetPublish.drop()
         val exoPlayer = player
         val song = exoPlayer?.currentMediaItem?.toSong()
         if (song == null) {
@@ -8393,6 +8395,13 @@ class PlaybackService : MediaLibraryService() {
         // The watch app follows the widget — same moments, same snapshot.
         WearBridge.publish(this, snapshot, reported, playing)
     }
+
+    private val widgetHandler by lazy { Handler(mainLooper) }
+    private val settledWidgetPublish = SettledPublish(
+        post = { widgetHandler.post(it) },
+        cancel = { widgetHandler.removeCallbacks(it) },
+        publish = { publishWidgetState() },
+    )
 
     private var foreignCachePurgeJob: Job? = null
 
@@ -10388,6 +10397,8 @@ class PlaybackService : MediaLibraryService() {
         NerdStats.forgetLastSession()
         localBitrateCache.clear()
         measuredBitrateCache.clear()
+        // Letting go of the player may have asked for one more, which would clear the widgets.
+        settledWidgetPublish.drop()
         super.onDestroy()
     }
 
