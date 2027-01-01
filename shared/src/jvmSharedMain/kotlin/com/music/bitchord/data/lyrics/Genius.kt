@@ -1,6 +1,7 @@
 package com.music.bitchord.data.lyrics
 
 import com.music.bitchord.data.Http
+import com.music.bitchord.data.sources.TrackMatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -68,6 +69,20 @@ object Genius {
     }
 
     private fun scrapeLyrics(title: String, artist: String): List<LyricLine>? {
+        val songUrl = searchAttempts(title, artist).asSequence()
+            .mapNotNull { attempt -> searchSongUrl(attempt.query, attempt.title, attempt.artist) }
+            .firstOrNull() ?: return null
+
+        val html = fetchHtml(songUrl)
+        if (html.isNullOrBlank()) return null
+
+        val lines = parseHtml(html)
+        if (lines.isNullOrEmpty()) return null
+        return lines
+    }
+
+    /** What to ask Genius for, in order, and the names each answer is checked against. */
+    internal fun searchAttempts(title: String, artist: String): List<SearchAttempt> {
         val cleanTitle = cleanQuery(title)
         val cleanArtist = cleanQuery(artist)
 
@@ -90,6 +105,11 @@ object Genius {
             else -> cleanArtist
         }
 
+        // A video's channel is often not the artist, so "Artist - Title" is checked against the artist it names.
+        val namedArtist = titleParts?.get(0)?.trim()
+            ?.takeIf { it.isNotBlank() && extractedTitle == titleParts[1].trim() }
+            ?: extractedArtist
+
         val titleWithoutBrackets = extractedTitle
             .replace(BRACKETED_CONTENT, " ")
             .replace(NON_ALPHANUMERIC, " ")
@@ -111,7 +131,7 @@ object Genius {
         // 3. Clean artist + clean title (in case separator wasn't Artist - Title)
         if (cleanTitle != extractedTitle) {
             searchAttempts.add(SearchAttempt("$cleanArtist $cleanTitle".trim(), cleanTitle, cleanArtist))
-            searchAttempts.add(SearchAttempt(cleanTitle, extractedTitle, extractedArtist))
+            searchAttempts.add(SearchAttempt(cleanTitle, extractedTitle, namedArtist))
         }
 
         // 4. Standalone extracted title without artist prefix
@@ -121,18 +141,7 @@ object Genius {
             searchAttempts.add(SearchAttempt(extractedTitle, extractedTitle, extractedArtist))
         }
 
-        val distinctAttempts = searchAttempts.distinctBy { it.query }
-
-        val songUrl = distinctAttempts.asSequence()
-            .mapNotNull { attempt -> searchSongUrl(attempt.query, attempt.title, attempt.artist) }
-            .firstOrNull() ?: return null
-
-        val html = fetchHtml(songUrl)
-        if (html.isNullOrBlank()) return null
-
-        val lines = parseHtml(html)
-        if (lines.isNullOrEmpty()) return null
-        return lines
+        return searchAttempts.distinctBy { it.query }
     }
 
     /**
@@ -163,34 +172,40 @@ object Genius {
         }.getOrNull()
     }
 
-    private fun bestMatch(
+    internal fun bestMatch(
         candidates: List<JsonObject>,
         targetTitle: String,
         targetArtist: String,
     ): JsonObject? {
         if (candidates.isEmpty()) return null
         val normTitle = targetTitle.lowercase(Locale.ROOT)
-        val normArtist = targetArtist.lowercase(Locale.ROOT)
+        val titleKeys = setOf(matchKey(targetTitle), matchKey(targetTitle.replace(BRACKETED_CONTENT, " ")))
+        val artistKey = matchKey(targetArtist)
 
         val scored = candidates.mapNotNull { item ->
-            val title = item["title"]?.jsonPrimitive?.contentOrNull?.lowercase(Locale.ROOT) ?: ""
-            val artist = item["artist_names"]?.jsonPrimitive?.contentOrNull?.lowercase(Locale.ROOT) ?: ""
-            var score = 0
+            val title = item["title"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            val artist = item["artist_names"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            val hitKey = matchKey(title)
 
-            val titleMatches = normTitle.isNotBlank() && (title == normTitle || title.contains(normTitle) || normTitle.contains(title))
-            val artistMatches = normArtist.isNotBlank() && (artist == normArtist || artist.contains(normArtist) || normArtist.contains(artist))
-
+            // Every text contains "", so a blank title matches nothing.
+            if (hitKey.isEmpty() || targetTitle.isBlank()) return@mapNotNull null
+            val sameTitle = hitKey in titleKeys
             // Another song by the same artist is the wrong lyrics, however
             // well the artist matches: the title has to be this one.
-            val rawTitle = item["title"]?.jsonPrimitive?.contentOrNull.orEmpty()
-            if (!titleMatches && !SongMatch.sameTitle(targetTitle, rawTitle)) return@mapNotNull null
+            if (!sameTitle && titleKeys.none { it.isNotEmpty() && (hitKey.contains(it) || it.contains(hitKey)) } &&
+                !SongMatch.sameTitle(targetTitle, title)
+            ) return@mapNotNull null
 
-            if (title == normTitle) score += 50
-            else if (titleMatches) score += 25
-
-            if (artistMatches) {
-                if (artist == normArtist) score += 40
-                else score += 20
+            var score = if (sameTitle) 50 else 25
+            // And the same title by someone else is another song. Only an unknown artist is let through on
+            // the title alone, and one filed under a name in another script ("아이유" and "IU") on exactly
+            // this title: worth less than any page whose artist can be told.
+            if (targetArtist.isNotBlank()) {
+                when {
+                    artistKey == matchKey(artist) -> score += 40
+                    TrackMatcher.sharesArtist(targetArtist, artist) -> score += 30
+                    !sameTitle || !cannotCompare(targetArtist, artist) -> return@mapNotNull null
+                }
             }
 
             // Penalize translations / instrumentals / reviews unless specifically requested
@@ -205,6 +220,32 @@ object Genius {
         }
         return scored.maxByOrNull { it.second }?.first
     }
+
+    /**
+     * Letters and digits only, without accents: Genius writes "Don’t" where YouTube writes "Don't".
+     * A name that is all symbols is kept as it is.
+     */
+    private fun matchKey(text: String): String {
+        val folded = TrackMatcher.foldLatin(TrackMatcher.normalize(text))
+        return folded.filter { it.isLetterOrDigit() }.ifEmpty { folded.trim() }
+    }
+
+    /** No letter of one name could be a letter of the other: "아이유" and "IU", but not "아이유 (IU)" and "Adele". */
+    private fun cannotCompare(a: String, b: String): Boolean {
+        val left = scriptsOf(a)
+        val right = scriptsOf(b)
+        return left.isNotEmpty() && right.isNotEmpty() && left.none { it in right }
+    }
+
+    /** The scripts a credit is written in, its guests aside; Japanese mixes kanji and kana, so the two are one. */
+    private fun scriptsOf(artist: String): Set<Character.UnicodeScript> = artist.replace(GUEST_CREDIT, " ")
+        .codePoints().filter(Character::isLetter).toArray()
+        .mapTo(HashSet()) { letter ->
+            when (val script = Character.UnicodeScript.of(letter)) {
+                Character.UnicodeScript.HIRAGANA, Character.UnicodeScript.KATAKANA -> Character.UnicodeScript.HAN
+                else -> script
+            }
+        }
 
     /**
      * Parses the Genius lyrics HTML page using Jsoup, extracting text while preserving
@@ -321,7 +362,7 @@ object Genius {
         return cleaned.ifBlank { text.trim() }
     }
 
-    private data class SearchAttempt(
+    internal data class SearchAttempt(
         val query: String,
         val title: String,
         val artist: String,
@@ -353,6 +394,8 @@ object Genius {
             RegexOption.IGNORE_CASE,
         )
     }
+    /** "(Ft. JAY-Z)": a guest is no spelling of the artist's own name. */
+    private val GUEST_CREDIT = Regex("""[(\[]\s*(?:ft|feat|featuring|with)\b[^)\]]*[)\]]""", RegexOption.IGNORE_CASE)
     private val BRACKETED_CONTENT by lazy { Regex("""\s*[\(\[].*?[\)\]]""") }
     private val NON_ALPHANUMERIC by lazy { Regex("[^\\p{L}\\p{N}\\s]") }
     private val YOU_MIGHT_ALSO_LIKE by lazy { Regex("""\d*You might also like""", RegexOption.IGNORE_CASE) }
