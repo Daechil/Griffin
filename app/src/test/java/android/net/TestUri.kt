@@ -62,6 +62,9 @@ class TestUri(private val raw: String) : Uri() {
 
     override fun getQuery(): String? = query
 
+    override fun getQueryParameter(key: String): String? = query?.split('&')
+        ?.firstOrNull { it.substringBefore('=') == key }?.substringAfter('=', "")
+
     override fun getScheme(): String? = scheme
 
     override fun getSchemeSpecificPart(): String? = afterScheme

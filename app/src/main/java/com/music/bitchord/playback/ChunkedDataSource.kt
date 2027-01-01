@@ -13,7 +13,15 @@ import com.music.bitchord.data.innertube.PlayerClient
 import com.music.bitchord.data.innertube.StreamResolver
 import com.music.bitchord.data.sources.StreamMirrors
 import com.music.bitchord.data.sources.addon.AddonClient
+import java.io.EOFException
 import java.io.InterruptedIOException
+
+/**
+ * A range at [position] kept ending before its bytes arrived, with [missing] bytes of the track to go.
+ * A type of its own so recovery can tell it from a file that is cut short; see [isConnectionFault].
+ */
+class RangeEndedEarlyException(val position: Long, val missing: Long) :
+    EOFException("range at $position kept ending early; $missing bytes missing")
 
 /**
  * Fetches a stream as a run of bounded ranges instead of one open-ended read.
@@ -200,7 +208,9 @@ class ChunkedDataSource(
             }
             chunkRemaining = 0L
         }
-        return C.RESULT_END_OF_INPUT
+        // Short of the end, so not the end: reported as one, the player runs on in silence to the
+        // track's stated length. An error is retried.
+        throw RangeEndedEarlyException(position, bytesRemaining)
     }
 
     private fun closeChunk() {

@@ -1,8 +1,10 @@
 package com.music.bitchord
 
 import android.content.SharedPreferences
+import android.net.TestUri
 import android.net.Uri
 import androidx.annotation.OptIn
+import androidx.media3.common.C
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
@@ -14,6 +16,7 @@ import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.spotify.LocalPlaylistStore
 import com.music.bitchord.playback.ChunkedDataSource
 import com.music.bitchord.playback.DynamicLruCacheEvictor
+import com.music.bitchord.playback.RangeEndedEarlyException
 import com.music.bitchord.playback.TransitionFilterProcessor
 import com.music.bitchord.playback.audio.AudioBlock
 import kotlinx.coroutines.runBlocking
@@ -23,6 +26,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
@@ -244,6 +248,68 @@ class Wave6AOptimizationTest {
         assertEquals(0, source.read(ByteArray(16), 0, 0))
         assertEquals(0, openCalls.get())
         assertEquals(0, readCalls.get())
+    }
+
+    /** Serves [total] bytes by range, except that the ranges [empty] names (by opening order) end at once. */
+    @OptIn(UnstableApi::class)
+    private class RangedUpstream(private val total: Int, private val empty: (Int) -> Boolean) : DataSource {
+        val opened = mutableListOf<Long>()
+        private var left = 0L
+        override fun addTransferListener(transferListener: TransferListener) = Unit
+        override fun open(dataSpec: DataSpec): Long {
+            left = if (empty(opened.size)) 0L else minOf(dataSpec.length, total - dataSpec.position)
+            opened += dataSpec.position
+            return dataSpec.length
+        }
+
+        override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+            if (left == 0L) return C.RESULT_END_OF_INPUT
+            return minOf(length.toLong(), left).toInt().also { left -= it }
+        }
+
+        override fun getUri(): Uri? = null
+        override fun close() = Unit
+    }
+
+    @OptIn(UnstableApi::class)
+    private fun readAll(source: ChunkedDataSource, total: Int): Int {
+        val uri = TestUri("https://audio.test/song?clen=$total")
+        source.open(DataSpec.Builder().setUri(uri).build())
+        val buffer = ByteArray(64)
+        var read = 0
+        while (true) {
+            val count = source.read(buffer, 0, buffer.size)
+            if (count == C.RESULT_END_OF_INPUT) return read
+            read += count
+        }
+    }
+
+    /** Laya #135: reported as the end, a cut stream played on in silence to the track's stated length. */
+    @Test
+    @OptIn(UnstableApi::class)
+    fun `ranges that keep ending early are an error, not the end of the track`() {
+        val upstream = RangedUpstream(total = 300) { it >= 1 }
+        val cut = assertThrows(RangeEndedEarlyException::class.java) {
+            readAll(ChunkedDataSource(upstream, chunkBytes = 100L), total = 300)
+        }
+        assertEquals(100L, cut.position)
+        assertEquals(200L, cut.missing)
+        assertEquals("the first range and three tries at the next", listOf(0L, 100L, 100L, 100L), upstream.opened)
+    }
+
+    @Test
+    @OptIn(UnstableApi::class)
+    fun `a track read to its last byte ends normally`() {
+        val upstream = RangedUpstream(total = 250) { false }
+        assertEquals(250, readAll(ChunkedDataSource(upstream, chunkBytes = 100L), total = 250))
+    }
+
+    @Test
+    @OptIn(UnstableApi::class)
+    fun `one empty range is asked for again and read on from`() {
+        val upstream = RangedUpstream(total = 300) { it == 1 }
+        assertEquals(300, readAll(ChunkedDataSource(upstream, chunkBytes = 100L), total = 300))
+        assertEquals(listOf(0L, 100L, 100L, 200L), upstream.opened)
     }
 
     @Test

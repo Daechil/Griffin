@@ -5812,17 +5812,9 @@ class PlaybackService : MediaLibraryService() {
         override fun getTransferListener(): TransferListener = counter
     }
 
-    /**
-     * Whether [error] was the connection's fault rather than the bytes': the
-     * network failed or timed out, a URL had expired, or there was no
-     * connection to begin with. Such a failure says nothing against what is
-     * cached, so recovery keeps every complete entry — see [AudioCache.discard].
-     */
+    /** [isConnectionFault], or there was no connection to begin with. */
     private fun isNetworkFault(error: PlaybackException): Boolean =
-        error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
-            error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ||
-            error.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS ||
-            AudioCache.isOffline()
+        isConnectionFault(error.errorCode, error.cause) || AudioCache.isOffline()
 
     /**
      * Puts a track that died mid-read back on its feet.
