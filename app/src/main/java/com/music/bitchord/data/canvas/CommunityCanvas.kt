@@ -56,8 +56,8 @@ object CommunityCanvas {
                 (wantTitle.contains(song) || song.contains(wantTitle))
             val artistOk = credited.isNotBlank() &&
                 (wantArtist.contains(credited) || credited.contains(wantArtist))
-            val albumOk = listed.isBlank() || wantAlbum.isNullOrBlank() || listed == wantAlbum
-            titleOk && artistOk && albumOk
+            titleOk && artistOk &&
+                (listed.isBlank() || album == null || wantAlbum.isNullOrBlank() || sameCanvasAlbum(entry.album, album))
         } ?: return null
 
         Log.d(TAG, "manifest hit for '${hit.song}' by '${hit.artist}'")
@@ -82,10 +82,9 @@ object CommunityCanvas {
         if (wantAlbum.isBlank()) return null
 
         val hit = index.firstOrNull { entry ->
-            val listed = entry.album.normalizeForMatch()
             val credited = entry.artist.normalizeForMatch()
-            listed == wantAlbum && credited.isNotBlank() &&
-                (wantArtist.contains(credited) || credited.contains(wantArtist))
+            credited.isNotBlank() && (wantArtist.contains(credited) || credited.contains(wantArtist)) &&
+                sameCanvasAlbum(entry.album, album)
         } ?: return null
 
         Log.d(TAG, "manifest hit for album '${hit.album}' by '${hit.artist}'")

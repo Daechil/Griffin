@@ -46,7 +46,7 @@ class CanvasMatchTest {
         val json = assertNotNull(javaClass.getResource("/coverGolden.json")).readText(Charsets.UTF_8)
         val golden = Json.decodeFromString<Golden>(json)
         assertEquals(1, golden.schemaVersion)
-        assertEquals(35, golden.matches.size)
+        assertEquals(65, golden.matches.size)
 
         val wrong = golden.matches.filter { matches(it.found, it.wanted) != it.expectedMatch }.map { it.id }
         assertEquals(emptyList(), wrong, "${wrong.size} of ${golden.matches.size} cover cases answered wrongly")
@@ -132,6 +132,40 @@ class CanvasMatchTest {
         assertTrue(unnamed.matches("밤편지", "아이유", "팔레트"))
         assertTrue(CanvasArtwork(url = "", title = "밤편지", artist = "아이유").matches("밤편지", "아이유", "팔레트"))
         assertTrue(CanvasArtwork(url = "", title = "밤편지", artist = "아이유", album = "팔레트").matches("밤편지", "아이유", null))
+    }
+
+    /** The same pairs as Desktop's. */
+    @Test
+    fun `only a release kind set off by a dash is left out of an album name`() {
+        fun same(found: String, wanted: String) = matches(Names("Song", "IU", found), Names("Song", "IU", wanted))
+        val kept = listOf(
+            "Ｌｅｍｏｎ － Ｓｉｎｇｌｅ" to "Lemon",
+            "Lemon\u00A0-\u00A0EP" to "Lemon",
+            "Lemon \u2014 Single" to "Lemon",
+            "Lemon \u2212 EP" to "Lemon",
+            "Lemon -EP" to "Lemon",
+            "밤편지 (Through the Night) - Single" to "밤편지 - Single",
+            "EP - EP" to "EP",
+            "Lemon (Deluxe) - EP" to "Lemon (Deluxe)",
+            "Lemon - Single" to "Lemon (Single)",
+        )
+        val refused = listOf(
+            "Lemon-EP" to "Lemon",
+            "Lemon EP" to "Lemon",
+            "Lemon (Single)" to "Lemon",
+            "Lemon - Singles" to "Lemon",
+            "Lemon - EP 2" to "Lemon",
+            "Lemon - Single - EP" to "Lemon",
+            "Lemon (Deluxe) - EP" to "Lemon",
+            "Lemon (Live) - Single" to "Lemon",
+            "? - Single" to "Single",
+            "? - EP" to "! - EP",
+            "- EP" to "Lemon",
+            "-" to "- Single",
+            "Single" to "EP",
+        )
+        for ((a, b) in kept) assertTrue(same(a, b) && same(b, a), "'$a' is '$b'")
+        for ((a, b) in refused) assertFalse(same(a, b) || same(b, a), "'$a' is not '$b'")
     }
 
     @Test

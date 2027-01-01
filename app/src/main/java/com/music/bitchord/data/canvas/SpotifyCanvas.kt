@@ -281,7 +281,7 @@ object SpotifyCanvas {
             val artists = record["artists"]?.jsonArray
                 ?.mapNotNull { it.jsonObject["name"]?.jsonPrimitive?.contentOrNull }
                 .orEmpty()
-            if (!canvasMatches(recordTitle, artists, album, artist)) continue
+            if (!canvasAlbumMatches(recordTitle, artists, album, artist)) continue
 
             val albumId = record["id"]?.jsonPrimitive?.contentOrNull ?: continue
             val trackUri = firstTrackUri(albumId, token) ?: continue

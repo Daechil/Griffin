@@ -53,9 +53,13 @@ data class CanvasArtwork(
     fun matches(wantTitle: String, wantArtist: String, wantAlbum: String?): Boolean {
         val titleOk = title == null || wantTitle.isBlank() || sameCanvasName(title, wantTitle)
         val artistOk = artist == null || wantArtist.isBlank() || canvasArtistsMatch(wantArtist, artist)
-        val albumOk = album.isNullOrBlank() || wantAlbum.isNullOrBlank() || sameCanvasName(album, wantAlbum)
+        val albumOk = album.isNullOrBlank() || wantAlbum.isNullOrBlank() || sameCanvasAlbum(album, wantAlbum)
         return titleOk && artistOk && albumOk
     }
+
+    /** KO: [matches] for an album page, whose clip carries the album's name as its title too. */
+    fun matchesAlbum(wantAlbum: String, wantArtist: String): Boolean =
+        copy(title = null).matches("", wantArtist, wantAlbum)
 }
 
 // KO: from here on, names are compared in every script, as on the desktop (coverGolden.json)
@@ -164,6 +168,33 @@ fun sameCanvasName(a: String, b: String): Boolean {
     return x == y || y in ta || x in tb || (ta.isNotEmpty() && ta == tb)
 }
 
+private const val DASHES = "-\u2010\u2012\u2013\u2014\u2015\u2212"
+private val RELEASE_KINDS = listOf("single", "ep")
+
+/**
+ * An album's name and the kind of release Apple prints after it ("lulu. - Single"), null when
+ * it prints none. Only the word after a spaced dash is one, and never when no name is left.
+ */
+private fun releaseOf(album: String): Pair<String, String?> {
+    val text = normalizeMusicText(album).trim()
+    val kind = RELEASE_KINDS.firstOrNull(text::endsWith) ?: return text to null
+    val dashed = text.dropLast(kind.length).trimEnd()
+    val spaced = dashed.dropLast(1)
+    val name = spaced.trimEnd()
+    return if (dashed.isNotEmpty() && dashed.last() in DASHES && name.isNotEmpty() && name != spaced) name to kind else text to null
+}
+
+/**
+ * Whether two albums are the same, when one of them may not say that it is a single or an EP.
+ * A single is not the EP of its name, and "? - Single" is not "! - Single".
+ */
+fun sameCanvasAlbum(a: String, b: String): Boolean {
+    val (x, kindX) = releaseOf(a)
+    val (y, kindY) = releaseOf(b)
+    if (sameCanvasName(a, b) && x.normalizeForMatch().isNotEmpty() && y.normalizeForMatch().isNotEmpty()) return true
+    return (kindX == null || kindY == null || kindX == kindY) && sameCanvasName(x, y)
+}
+
 /** Whether one name is part of the other. A name with no letters is part of nothing. */
 fun canvasNamesOverlap(a: String, b: String): Boolean {
     val x = a.normalizeForMatch()
@@ -178,3 +209,7 @@ fun canvasNamesOverlap(a: String, b: String): Boolean {
  */
 fun canvasMatches(foundName: String, foundArtists: List<String>, wantName: String, wantArtist: String): Boolean =
     sameCanvasName(foundName, wantName) && canvasArtistsMatch(wantArtist, foundArtists.joinToString(", "))
+
+/** KO: [canvasMatches] for a row that is an album. */
+fun canvasAlbumMatches(foundAlbum: String, foundArtists: List<String>, wantAlbum: String, wantArtist: String): Boolean =
+    sameCanvasAlbum(foundAlbum, wantAlbum) && canvasArtistsMatch(wantArtist, foundArtists.joinToString(", "))

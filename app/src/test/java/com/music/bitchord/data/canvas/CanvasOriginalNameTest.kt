@@ -103,11 +103,22 @@ class CanvasOriginalNameTest {
                 fun part(json: String) = Base64.getUrlEncoder().withoutPadding().encodeToString(json.toByteArray())
                 "\"${part("""{"kid":"WebPlayKid"}""")}.${part("""{"exp":4102444800}""")}.c2ln\""
             }
+            url.host == "amp-api.music.apple.com" && url.queryParameter("types") == "albums" -> apple.joinToString(
+                ",", """{"results":{"albums":{"data":[""", "]}}}",
+            ) {
+                """{"attributes":{"name":"${it.album}","artistName":"${it.artist}",""" +
+                    """"editorialVideo":{"motionDetailSquare":{"video":"https://clips.test/apple.m3u8"}}}}"""
+            }
             url.host == "amp-api.music.apple.com" -> rows(apple, url.queryParameter("term")).joinToString(
                 ",", """{"results":{"songs":{"data":[""", "]}}}",
             ) {
                 """{"attributes":{"name":"${it.title}","artistName":"${it.artist}","albumName":"${it.album.orEmpty()}",""" +
                     """"editorialVideo":{"motionDetailSquare":{"video":"https://clips.test/apple.m3u8"}}}}"""
+            }
+            url.host == "api.tidal.com" && url.queryParameter("types") == "ALBUMS" -> tidal.joinToString(
+                ",", """{"albums":{"items":[""", "]}}",
+            ) {
+                """{"title":"${it.album}","artists":[{"name":"${it.artist}"}],"videoCover":"a-b-c-d-e"}"""
             }
             url.host == "api.tidal.com" -> rows(tidal, url.queryParameter("query")).joinToString(
                 ",", """{"tracks":{"items":[""", "]}}",
@@ -211,6 +222,21 @@ class CanvasOriginalNameTest {
         assertEquals("Kenshi Yonezu Lemon", appleSearches.last())
         assertNotNull(canvas(song.copy(videoId = "aaaaaaaaaa2", albumName = "STRAY SHEEP")))
         assertNull(canvas(song.copy(videoId = "aaaaaaaaaa3", albumName = "BOOTLEG")))
+    }
+
+    @Test
+    fun `an album page finds the single of its name, whichever side names the kind`() {
+        fun page(album: String) = runBlocking { CanvasRepository.canvasForAlbum(album, "Kenshi Yonezu") }
+        apple = listOf(Row("Lemon", "Kenshi Yonezu", "Lemon - Single"))
+        assertNotNull(page("Lemon"))
+        assertNull(page("STRAY SHEEP"))
+        assertNull(page("Lemon - EP"))
+        apple = emptyList()
+        tidal = listOf(Row("Lemon", "Kenshi Yonezu", "Lemon"))
+        assertNotNull(page("Lemon - Single"))
+        assertNull(page("Flamingo - Single"))
+        tidal = listOf(Row("Lemon", "Somebody Else", "Lemon"))
+        assertNull(page("LEMON - Single"))
     }
 
     @Test

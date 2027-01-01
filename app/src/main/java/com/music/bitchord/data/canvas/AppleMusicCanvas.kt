@@ -212,6 +212,8 @@ object AppleMusicCanvas {
         if (!album.isNullOrBlank() && hitAlbum.isNotBlank()) {
             score += when {
                 sameCanvasName(hitAlbum, album) -> 20
+                // KO: "Lemon - Single" for "Lemon", behind the album printed the same
+                sameCanvasAlbum(hitAlbum, album) -> 15
                 canvasNamesOverlap(hitAlbum, album) -> 10
                 else -> 0
             }

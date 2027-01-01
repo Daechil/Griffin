@@ -64,6 +64,14 @@ class CanvasProviderMatchTest {
     }
 
     @Test
+    fun `Apple puts a single's own name behind the exact album and ahead of a partial one`() {
+        assertEquals(45, score(hit("Lemon", "Kenshi Yonezu", "Lemon"), "Lemon", "Kenshi Yonezu", "Lemon"))
+        assertEquals(40, score(hit("Lemon", "Kenshi Yonezu", "Lemon - Single"), "Lemon", "Kenshi Yonezu", "Lemon"))
+        assertEquals(35, score(hit("Lemon", "Kenshi Yonezu", "Lemon Tree - Single"), "Lemon", "Kenshi Yonezu", "Lemon"))
+        assertNull(score(hit("Lemon", "Kenshi Yonezu", "Lemon Essentials - EP"), "Lemon", "Kenshi Yonezu", "Lemon"))
+    }
+
+    @Test
     fun `Apple keeps only the Korean song that was asked for`() {
         val right = hit("밤편지", "IU")
         assertEquals(listOf(right), ranked(listOf(hit("겨울잠", "IU"), right), "밤편지", "IU"))
@@ -109,5 +117,15 @@ class CanvasProviderMatchTest {
         assertNull(CommunityCanvas.search("팔레트", "아이유", null))
         assertNull(CommunityCanvas.search("겨울잠", "태연", null))
         assertNotNull(CommunityCanvas.searchAlbum("Palette", "아이유"))
+    }
+
+    @Test
+    fun `the community index reads a single's album as the one without its kind`() {
+        publish(Triple("밤편지", "아이유", "밤편지 - Single"))
+        assertNotNull(CommunityCanvas.search("밤편지", "아이유", "밤편지"))
+        assertNotNull(CommunityCanvas.searchAlbum("밤편지", "아이유"))
+        assertNull(CommunityCanvas.search("밤편지", "아이유", "Palette"))
+        assertNull(CommunityCanvas.searchAlbum("Palette", "아이유"))
+        assertNull(CommunityCanvas.searchAlbum("밤편지", "태연"))
     }
 }

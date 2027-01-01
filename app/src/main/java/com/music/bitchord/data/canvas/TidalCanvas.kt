@@ -117,7 +117,7 @@ object TidalCanvas {
 
             // Without this a search for "SOS" settles on "Ctrl", which also
             // has a cover and is also by SZA.
-            if (!canvasMatches(recordTitle, artists, album, artist)) continue
+            if (!canvasAlbumMatches(recordTitle, artists, album, artist)) continue
 
             val videoCover = record["videoCover"]?.jsonPrimitive?.contentOrNull
             if (videoCover.isNullOrBlank()) continue
