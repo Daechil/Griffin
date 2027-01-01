@@ -1,5 +1,6 @@
 package com.music.bitchord.ui.components
 
+import android.content.Context
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -38,12 +39,17 @@ import androidx.compose.ui.unit.sp
 import com.music.bitchord.R
 import com.music.bitchord.data.model.PlaylistPrivacy
 import com.music.bitchord.data.model.Song
+import com.music.bitchord.data.spotify.SpotifyImportPlaylist
 import com.music.bitchord.data.spotify.SpotifyImportTrack
 import com.music.bitchord.data.spotify.SpotifyImporter
+import com.music.bitchord.data.spotify.SpotifyMatchReport
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.materials.ExperimentalHazeMaterialsApi
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 // KO: the English value is what the matcher reads; only the label is localised.
 private val IMPORT_LANGUAGES = listOf(
@@ -57,6 +63,45 @@ private val IMPORT_LANGUAGES = listOf(
     "No Preference" to R.string.spotify_import_lang_none,
     "Manual / Other" to R.string.spotify_import_lang_manual,
 )
+
+/** KO: what the import window does once the searching ends. */
+internal enum class SpotifyImportStep { NOTHING_FOUND, SAVE, ASK }
+
+/**
+ * Saves at once only when every song has its answer and the whole list was read. A search that
+ * failed is no "not on YouTube Music", and a playlist cut short is the listener's to accept.
+ */
+internal fun spotifyImportStep(report: SpotifyMatchReport, partialList: Boolean): SpotifyImportStep = when {
+    report.unsettled.isNotEmpty() -> SpotifyImportStep.ASK
+    report.found.isEmpty() -> SpotifyImportStep.NOTHING_FOUND
+    partialList -> SpotifyImportStep.ASK
+    else -> SpotifyImportStep.SAVE
+}
+
+/** KO: a playlist read and searched as far as it got; [report] is null until the searching first ends. */
+private class SpotifyImportProgress(
+    val playlist: SpotifyImportPlaylist,
+    val language: String?,
+    val report: SpotifyMatchReport?,
+)
+
+/** KO: why the import stopped to ask, in the listener's words. */
+private fun spotifyImportNote(context: Context, progress: SpotifyImportProgress): String {
+    val report = progress.report
+    val stopped = if (report == null || report.unsettled.isEmpty()) null else context.getString(
+        when (report.stop) {
+            SpotifyMatchReport.Stop.BLOCKED -> R.string.spotify_import_blocked
+            SpotifyMatchReport.Stop.OFFLINE -> R.string.spotify_import_offline
+            else -> R.string.spotify_import_unsettled
+        },
+        report.rows.size,
+        report.rows.size - report.unsettled.size,
+    )
+    val cut = if (progress.playlist.partial) {
+        context.getString(R.string.spotify_import_partial, progress.playlist.tracks.size)
+    } else null
+    return listOfNotNull(stopped, cut).joinToString("\n")
+}
 
 /**
  * Paste a Spotify playlist link, match its songs on YouTube Music, keep the result.
@@ -86,6 +131,55 @@ fun SpotifyImportAlert(
     var status by remember { mutableStateOf<String?>(null) }
     var failed by remember { mutableStateOf(false) }
     var unmatched by remember { mutableStateOf<List<SpotifyImportTrack>?>(null) }
+    // KO: an import that stopped short, waiting for "keep looking" or "save only what was found".
+    var asking by remember { mutableStateOf<SpotifyImportProgress?>(null) }
+    var job by remember { mutableStateOf<Job?>(null) }
+
+    fun save(name: String, report: SpotifyMatchReport) {
+        onImported(name, privacy, report.found)
+        if (report.notFound.isEmpty()) onDismiss() else unmatched = report.notFound
+    }
+
+    fun run(read: suspend () -> SpotifyImportProgress) {
+        working = true
+        failed = false
+        job = scope.launch {
+            try {
+                val from = read()
+                val claude = com.music.bitchord.data.settings.AppSettings.spotifyClaudeMatch.value &&
+                    com.music.bitchord.data.lyrics.LyricsTranslation.aiKeyUsable
+                val report = withContext(Dispatchers.Default) {
+                    SpotifyImporter.resolveToSongs(
+                        from.playlist.tracks,
+                        from.language,
+                        useClaude = claude,
+                        previous = from.report,
+                    ) { done, total ->
+                        status = context.getString(R.string.spotify_import_matching, done, total)
+                    }
+                }
+                when (spotifyImportStep(report, from.playlist.partial)) {
+                    SpotifyImportStep.NOTHING_FOUND -> {
+                        asking = null
+                        status = context.getString(R.string.spotify_import_none)
+                        failed = true
+                    }
+                    SpotifyImportStep.SAVE -> save(from.playlist.title, report)
+                    SpotifyImportStep.ASK -> {
+                        val stopped = SpotifyImportProgress(from.playlist, from.language, report)
+                        asking = stopped
+                        status = spotifyImportNote(context, stopped)
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                status = context.getString(R.string.spotify_import_failed, spotifyErrorText(context, e))
+                failed = true
+            }
+            working = false
+        }
+    }
 
     fun start() {
         val id = SpotifyImporter.extractPlaylistId(link)
@@ -99,38 +193,43 @@ fun SpotifyImportAlert(
         } else {
             selectedLanguage
         }
-        working = true
-        failed = false
         status = context.getString(R.string.spotify_import_fetching)
-        scope.launch {
-            try {
-                val (name, tracks) = SpotifyImporter.fetchPlaylistTracks(id)
-                val claude = com.music.bitchord.data.settings.AppSettings.spotifyClaudeMatch.value &&
-                    com.music.bitchord.data.lyrics.LyricsTranslation.aiKeyUsable
-                val (songs, missed) = SpotifyImporter.resolveToSongs(tracks, effectiveLanguage, useClaude = claude) { done, total ->
-                    status = context.getString(R.string.spotify_import_matching, done, total)
-                }
-                if (songs.isEmpty()) {
-                    status = context.getString(R.string.spotify_import_none)
-                    failed = true
-                } else {
-                    onImported(name, privacy, songs)
-                    if (missed.isEmpty()) onDismiss() else unmatched = missed
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                status = context.getString(R.string.spotify_import_failed, spotifyErrorText(context, e))
-                failed = true
-            }
-            working = false
-        }
+        run { SpotifyImportProgress(SpotifyImporter.fetchPlaylistTracks(id), effectiveLanguage, report = null) }
     }
 
-    AlertScaffold(hazeState = hazeState, onDismiss = { if (!working) onDismiss() }, actions = {
+    // KO: the searches stop here and nothing is saved.
+    fun cancel() {
+        job?.cancel()
+        onDismiss()
+    }
+
+    // A tap beside the card never throws away searches: only the button, or back, does.
+    AlertScaffold(hazeState = hazeState, onDismiss = { if (!working && asking == null) onDismiss() }, actions = {
         AlertRule()
+        val stopped = asking
+        val report = stopped?.report
         if (unmatched != null) {
             AlertAction(label = stringResource(R.string.done), emphasised = true, onClick = onDismiss)
+        } else if (stopped != null && report != null) {
+            if (report.unsettled.isNotEmpty()) {
+                AlertAction(
+                    label = stringResource(R.string.spotify_import_resume),
+                    emphasised = true,
+                    onClick = { run { stopped } },
+                    enabled = !working,
+                )
+                AlertRule()
+            }
+            if (report.found.isNotEmpty()) {
+                AlertAction(
+                    label = stringResource(R.string.spotify_import_save_found),
+                    emphasised = report.unsettled.isEmpty(),
+                    onClick = { save(stopped.playlist.title, report) },
+                    enabled = !working,
+                )
+                AlertRule()
+            }
+            AlertAction(label = stringResource(R.string.cancel), emphasised = false, onClick = ::cancel)
         } else {
             AlertAction(
                 label = stringResource(R.string.spotify_import_button),
@@ -139,12 +238,7 @@ fun SpotifyImportAlert(
                 enabled = link.isNotBlank() && !working,
             )
             AlertRule()
-            AlertAction(
-                label = stringResource(R.string.cancel),
-                emphasised = false,
-                onClick = onDismiss,
-                enabled = !working,
-            )
+            AlertAction(label = stringResource(R.string.cancel), emphasised = false, onClick = ::cancel)
         }
     }) {
         Column(
@@ -201,71 +295,24 @@ fun SpotifyImportAlert(
                     },
                     textAlign = TextAlign.Center,
                 )
-                PillTextField(
-                    value = link,
-                    onValueChange = {
-                        link = it
-                        if (failed) {
-                            status = null
-                            failed = false
-                        }
-                    },
-                    placeholder = stringResource(R.string.spotify_import_hint),
-                    enabled = !working,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Done),
-                    keyboardActions = KeyboardActions(onDone = { if (link.isNotBlank() && !working) start() }),
-                )
-                Text(
-                    text = stringResource(R.string.spotify_import_language_preference),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 14.dp, bottom = 6.dp),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    IMPORT_LANGUAGES.forEach { (lang, labelRes) ->
-                        val selected = lang == selectedLanguage
-                        Box(
-                            modifier = Modifier
-                                .heightIn(min = 40.dp)
-                                .clip(RoundedCornerShape(percent = 50))
-                                .background(
-                                    if (selected) MaterialTheme.colorScheme.primary
-                                    else MaterialTheme.colorScheme.surfaceVariant,
-                                )
-                                .clickable(enabled = !working) {
-                                    selectedLanguage = lang
-                                }
-                                .padding(horizontal = 12.dp, vertical = 6.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                text = stringResource(labelRes),
-                                style = MaterialTheme.typography.labelLarge.copy(fontSize = 11.sp),
-                                color = if (selected) MaterialTheme.colorScheme.onPrimary
-                                else MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    }
-                }
-                if (selectedLanguage == "Manual / Other") {
-                    Spacer(Modifier.height(8.dp))
+                // KO: an import under way is past choosing a link; only its state is shown.
+                if (asking == null) {
                     PillTextField(
-                        value = customLanguageInput,
-                        onValueChange = { customLanguageInput = it },
-                        placeholder = stringResource(R.string.spotify_import_language_hint),
+                        value = link,
+                        onValueChange = {
+                            link = it
+                            if (failed) {
+                                status = null
+                                failed = false
+                            }
+                        },
+                        placeholder = stringResource(R.string.spotify_import_hint),
                         enabled = !working,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text, imeAction = ImeAction.Done),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Done),
+                        keyboardActions = KeyboardActions(onDone = { if (link.isNotBlank() && !working) start() }),
                     )
-                }
-                if (signedIn) {
                     Text(
-                        text = stringResource(R.string.who_can_see_it),
+                        text = stringResource(R.string.spotify_import_language_preference),
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(top = 14.dp, bottom = 6.dp),
@@ -277,8 +324,8 @@ fun SpotifyImportAlert(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        PlaylistPrivacy.entries.forEach { option ->
-                            val selected = option == privacy
+                        IMPORT_LANGUAGES.forEach { (lang, labelRes) ->
+                            val selected = lang == selectedLanguage
                             Box(
                                 modifier = Modifier
                                     .heightIn(min = 40.dp)
@@ -287,22 +334,72 @@ fun SpotifyImportAlert(
                                         if (selected) MaterialTheme.colorScheme.primary
                                         else MaterialTheme.colorScheme.surfaceVariant,
                                     )
-                                    .clickable(enabled = !working) { privacy = option }
-                                    .padding(horizontal = 12.dp, vertical = 7.dp),
+                                    .clickable(enabled = !working) {
+                                        selectedLanguage = lang
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 6.dp),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Text(
-                                    text = stringResource(
-                                        when (option) {
-                                            PlaylistPrivacy.PRIVATE -> R.string.playlist_privacy_private
-                                            PlaylistPrivacy.UNLISTED -> R.string.playlist_privacy_unlisted
-                                            PlaylistPrivacy.PUBLIC -> R.string.playlist_privacy_public
-                                        },
-                                    ),
-                                    style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.sp),
+                                    text = stringResource(labelRes),
+                                    style = MaterialTheme.typography.labelLarge.copy(fontSize = 11.sp),
                                     color = if (selected) MaterialTheme.colorScheme.onPrimary
                                     else MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
+                            }
+                        }
+                    }
+                    if (selectedLanguage == "Manual / Other") {
+                        Spacer(Modifier.height(8.dp))
+                        PillTextField(
+                            value = customLanguageInput,
+                            onValueChange = { customLanguageInput = it },
+                            placeholder = stringResource(R.string.spotify_import_language_hint),
+                            enabled = !working,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text, imeAction = ImeAction.Done),
+                        )
+                    }
+                    if (signedIn) {
+                        Text(
+                            text = stringResource(R.string.who_can_see_it),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 14.dp, bottom = 6.dp),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            PlaylistPrivacy.entries.forEach { option ->
+                                val selected = option == privacy
+                                Box(
+                                    modifier = Modifier
+                                        .heightIn(min = 40.dp)
+                                        .clip(RoundedCornerShape(percent = 50))
+                                        .background(
+                                            if (selected) MaterialTheme.colorScheme.primary
+                                            else MaterialTheme.colorScheme.surfaceVariant,
+                                        )
+                                        .clickable(enabled = !working) { privacy = option }
+                                        .padding(horizontal = 12.dp, vertical = 7.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = stringResource(
+                                            when (option) {
+                                                PlaylistPrivacy.PRIVATE -> R.string.playlist_privacy_private
+                                                PlaylistPrivacy.UNLISTED -> R.string.playlist_privacy_unlisted
+                                                PlaylistPrivacy.PUBLIC -> R.string.playlist_privacy_public
+                                            },
+                                        ),
+                                        style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.sp),
+                                        color = if (selected) MaterialTheme.colorScheme.onPrimary
+                                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
                             }
                         }
                     }

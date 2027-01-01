@@ -1427,7 +1427,9 @@ object YtMusicRepository {
                 // once and retry; never loop or silently sign the listener out.
                 // Anonymous web fallbacks carry no account cookie, so a 401/403
                 // from them must never trigger an account session refresh/retry.
-                val rejected = failure !is AnonymousFallbackException && (
+                // Nor from being turned away for asking too much (429, Google's block
+                // page): asking again at once only keeps the block going.
+                val rejected = failure !is AnonymousFallbackException && !YouTubeRefusal.isBlock(failure) && (
                     failure.message?.contains("401") == true ||
                         failure.message?.contains("403") == true ||
                         failure.message?.contains("rejected", true) == true

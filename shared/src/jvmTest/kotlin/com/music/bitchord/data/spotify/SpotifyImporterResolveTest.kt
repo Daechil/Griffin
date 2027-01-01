@@ -1,0 +1,271 @@
+package com.music.bitchord.data.spotify
+
+import com.music.bitchord.data.model.Song
+import com.music.bitchord.data.spotify.SpotifyMatchReport.Stop
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.okhttp.OkHttp
+import io.ktor.client.request.get
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.yield
+import mockwebserver3.MockResponse
+import mockwebserver3.MockWebServer
+import java.io.IOException
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
+
+/** KO: a public playlist link's songs looked up: failed searches are not missing songs. */
+class SpotifyImporterResolveTest {
+
+    private fun track(n: Int) = SpotifyImportTrack("Title$n", "Artist$n")
+    private fun song(track: SpotifyImportTrack) =
+        Song(videoId = "v${track.title}", title = track.title, artist = track.artist, thumbnailUrl = null)
+    private fun query(track: SpotifyImportTrack) = "${track.title} ${track.artist}"
+    private val blocked = IllegalStateException("Client request invalid: 403 Forbidden. Text: \"<html><title>Sorry...</title></html>\"")
+
+    /** Time that only moves when the importer waits, so the spacing is exact. */
+    private class FakeTime {
+        var nowMs = 0L
+        val clock = { nowMs * 1_000_000 }
+        val wait: suspend (Long) -> Unit = { ms -> nowMs += ms; yield() }
+    }
+
+    private suspend fun resolve(
+        tracks: List<SpotifyImportTrack>,
+        previous: SpotifyMatchReport? = null,
+        time: FakeTime = FakeTime(),
+        onProgress: (Int, Int) -> Unit = { _, _ -> },
+        search: suspend (String) -> List<Song>,
+    ) = SpotifyImporter.resolveToSongs(
+        tracks, previous = previous, search = search, nanoTime = time.clock, pause = time.wait, onProgress = onProgress,
+    )
+
+    @Test
+    fun `a 403 on the third of five leaves two found and three unsettled`() = runBlocking {
+        val tracks = (1..5).map(::track)
+        val searched = mutableListOf<String>()
+        val report = resolve(tracks) { q ->
+            searched += q
+            if (q == query(tracks[2])) throw blocked
+            tracks.filter { query(it) == q }.map(::song)
+        }
+        assertEquals(tracks.take(2).map(::song), report.found)
+        assertEquals(emptyList(), report.notFound)
+        assertEquals(tracks.drop(2), report.unsettled)
+        assertEquals(Stop.BLOCKED, report.stop)
+        // No search goes out after the first refusal.
+        assertEquals(tracks.take(3).map(::query), searched)
+    }
+
+    @Test
+    fun `a 429 stops the searches too`() = runBlocking {
+        val tracks = (1..4).map(::track)
+        var searches = 0
+        val report = resolve(tracks) { searches++; throw IllegalStateException("HTTP 429 Too Many Requests") }
+        assertEquals(1, searches)
+        assertEquals(tracks, report.unsettled)
+        assertEquals(Stop.BLOCKED, report.stop)
+    }
+
+    @Test
+    fun `the status is read from the client's own exception`() = runBlocking {
+        MockWebServer().use { server ->
+            server.start()
+            server.enqueue(MockResponse.Builder().code(403).body("<html><title>Sorry...</title></html>").build())
+            HttpClient(OkHttp) { expectSuccess = true }.use { client ->
+                val url = server.url("/youtubei/v1/search").toString()
+                val report = resolve(listOf(track(1))) { client.get(url); emptyList() }
+                assertEquals(Stop.BLOCKED, report.stop)
+                assertEquals(1, server.requestCount)
+            }
+        }
+    }
+
+    @Test
+    fun `an empty answer is not found and a dropped connection is unsettled`() = runBlocking {
+        val tracks = (1..3).map(::track)
+        val report = resolve(tracks) { q ->
+            when (q) {
+                query(tracks[0]) -> emptyList()
+                query(tracks[1]) -> throw IOException("Unable to resolve host")
+                else -> listOf(song(tracks[2]))
+            }
+        }
+        assertEquals(listOf(tracks[0]), report.notFound)
+        assertEquals(listOf(tracks[1]), report.unsettled)
+        // One dropped search does not end the import.
+        assertEquals(listOf(song(tracks[2])), report.found)
+        assertEquals(Stop.OFFLINE, report.stop)
+    }
+
+    @Test
+    fun `a connection that stays down stops the searches`() = runBlocking {
+        val tracks = (1..20).map(::track)
+        var searches = 0
+        val report = resolve(tracks) { searches++; throw IOException("Unable to resolve host") }
+        assertTrue(searches <= 4, "$searches searches with no connection")
+        assertEquals(20, report.unsettled.size)
+        assertEquals(Stop.OFFLINE, report.stop)
+    }
+
+    @Test
+    fun `any other failed search is unsettled as well`() = runBlocking {
+        val report = resolve(listOf(track(1))) { error("HTTP 500") }
+        assertEquals(listOf(track(1)), report.unsettled)
+        assertEquals(emptyList(), report.notFound)
+        assertEquals(Stop.OTHER, report.stop)
+    }
+
+    @Test
+    fun `resuming searches only the unsettled and keeps the playlist's order`() = runBlocking {
+        val tracks = (1..5).map(::track)
+        val first = resolve(tracks) { q ->
+            when (q) {
+                query(tracks[0]) -> emptyList()
+                query(tracks[2]) -> throw blocked
+                else -> tracks.filter { query(it) == q }.map(::song)
+            }
+        }
+        assertEquals(tracks.drop(2), first.unsettled)
+
+        val searched = mutableListOf<String>()
+        val progress = mutableListOf<Pair<Int, Int>>()
+        val second = resolve(tracks, previous = first, onProgress = { done, total -> progress += done to total }) { q ->
+            searched += q
+            tracks.filter { query(it) == q }.map(::song)
+        }
+        assertEquals(tracks.drop(2).map(::query), searched)
+        assertEquals(tracks.drop(1).map(::song), second.found)
+        assertEquals(listOf(tracks[0]), second.notFound)
+        assertEquals(emptyList(), second.unsettled)
+        assertEquals(Stop.NONE, second.stop)
+        // Counted on from where it stopped.
+        assertEquals(listOf(3 to 5, 4 to 5, 5 to 5), progress)
+    }
+
+    @Test
+    fun `a track listed twice is there twice after resuming`() = runBlocking {
+        val (a, b, c) = (1..3).map(::track)
+        val tracks = listOf(a, b, a, c, b)
+        var refuse = true
+        val search: suspend (String) -> List<Song> = { q ->
+            if (refuse && q == query(b)) throw blocked
+            tracks.distinct().filter { query(it) == q }.map(::song)
+        }
+        val first = resolve(tracks, search = search)
+        assertEquals(listOf(song(a)), first.found)
+        assertEquals(listOf(b, a, c, b), first.unsettled)
+        refuse = false
+        assertEquals(tracks.map(::song), resolve(tracks, previous = first, search = search).found)
+    }
+
+    @Test
+    fun `searches start half a second apart`() = runBlocking {
+        val tracks = (1..6).map(::track)
+        val time = FakeTime()
+        val starts = mutableListOf<Long>()
+        resolve(tracks, time = time) { starts += time.nowMs; emptyList() }
+        assertEquals(6, starts.size)
+        assertTrue(starts.zipWithNext().all { (a, b) -> b - a >= 500 }, "starts at $starts")
+    }
+
+    @Test
+    fun `never more than two searches at once`() = runBlocking {
+        val tracks = (1..8).map(::track)
+        var running = 0
+        var most = 0
+        resolve(tracks) {
+            running++
+            most = maxOf(most, running)
+            delay(20)
+            running--
+            emptyList()
+        }
+        assertEquals(2, most)
+    }
+
+    @Test
+    fun `cancelling drops the searches under way and starts no more`() = runBlocking {
+        val tracks = (1..10).map(::track)
+        val underWay = CompletableDeferred<Unit>()
+        var started = 0
+        var dropped = 0
+        var finished = false
+        val job = launch {
+            resolve(tracks) {
+                started++
+                if (started == 2) underWay.complete(Unit)
+                try { awaitCancellation() } finally { dropped++ }
+            }
+            finished = true
+        }
+        underWay.await()
+        job.cancelAndJoin()
+        assertEquals(2, started)
+        assertEquals(2, dropped)
+        assertFalse(finished)
+    }
+
+    // ---- With Claude choosing ----
+
+    private suspend fun resolveWithClaude(
+        tracks: List<SpotifyImportTrack>,
+        time: FakeTime = FakeTime(),
+        answer: SpotifyClaudeMatch.Answer?,
+        search: suspend (String) -> List<Song>,
+    ) = SpotifyImporter.resolveToSongs(
+        tracks, useClaude = true, search = search, nanoTime = time.clock, pause = time.wait,
+        claudeMatch = { track, lookUp ->
+            SpotifyClaudeMatch.match(track, useClaude = true, search = lookUp, askClaude = { _, _, _ -> answer })
+        },
+        onProgress = { _, _ -> },
+    )
+
+    private val none = SpotifyClaudeMatch.Answer()
+
+    @Test
+    fun `with Claude a refused search is unsettled and stops the rest`() = runBlocking {
+        val tracks = (1..3).map(::track)
+        var searches = 0
+        val report = resolveWithClaude(tracks, answer = none) { searches++; throw blocked }
+        assertEquals(1, searches)
+        assertEquals(tracks, report.unsettled)
+        assertEquals(emptyList(), report.notFound)
+        assertEquals(Stop.BLOCKED, report.stop)
+    }
+
+    @Test
+    fun `with Claude a failed second look is unsettled though Claude said none`() = runBlocking {
+        val track = SpotifyImportTrack("Karma - Remastered", "Someone")
+        val other = Song(videoId = "other", title = "Else", artist = "Nobody", thumbnailUrl = null)
+        val report = resolveWithClaude(listOf(track), answer = none) { q ->
+            if (q == "Karma") throw IOException("reset") else listOf(other)
+        }
+        assertEquals(listOf(track), report.unsettled)
+        assertEquals(Stop.OFFLINE, report.stop)
+    }
+
+    @Test
+    fun `with Claude a track it looked for and did not find is not found`() = runBlocking {
+        val report = resolveWithClaude(listOf(track(1)), answer = none) { emptyList() }
+        assertEquals(listOf(track(1)), report.notFound)
+        assertEquals(Stop.NONE, report.stop)
+    }
+
+    @Test
+    fun `Claude's own searches keep the spacing`() = runBlocking {
+        val time = FakeTime()
+        val starts = mutableListOf<Long>()
+        val other = Song(videoId = "other", title = "Else", artist = "Nobody", thumbnailUrl = null)
+        val answer = SpotifyClaudeMatch.Answer(searches = listOf("one", "two"))
+        resolveWithClaude((1..2).map(::track), time, answer) { starts += time.nowMs; listOf(other) }
+        assertEquals(8, starts.size)
+        assertTrue(starts.zipWithNext().all { (a, b) -> b - a >= 500 }, "starts at $starts")
+    }
+}

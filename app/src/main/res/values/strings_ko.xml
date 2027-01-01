@@ -1108,4 +1108,11 @@ Adding: %4$s
     <string name="lossless_cut_warning_dont_show">Don’t show again</string>
     <string name="ko_lyrics_sync_stats">Show lyrics sync info</string>
     <string name="ko_lyrics_sync_stats_subtitle">Lyrics source, time after the last line and sync value on the player</string>
+    <string name="spotify_import_blocked">YouTube Music has paused searches for now. Wait a little, then keep looking. (%2$d of %1$d songs checked)</string>
+    <string name="spotify_import_offline">The connection dropped. Check it, then keep looking. (%2$d of %1$d songs checked)</string>
+    <string name="spotify_import_unsettled">Some songs couldn’t be checked yet. Keep looking to try them again. (%2$d of %1$d songs checked)</string>
+    <string name="spotify_import_partial">Only the first %1$d songs could be read. The rest didn’t load from Spotify.</string>
+    <string name="spotify_import_resume">Keep looking</string>
+    <string name="spotify_import_save_found">Save only the songs found</string>
+    <string name="spotify_import_saved_partly">Saved %2$d songs to “%1$s”. %3$d songs couldn’t be saved.</string>
 </resources>

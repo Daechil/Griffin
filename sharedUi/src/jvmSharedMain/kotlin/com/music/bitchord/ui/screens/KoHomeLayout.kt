@@ -108,7 +108,7 @@ data class HomePlaylist(val id: String, val title: String, val image: String?, v
                 // copy (with its cover) when it is one of the listener's.
                 val mine = runCatching { SpotifyLibrary.playlists().firstOrNull { it.id == id } }.getOrNull()
                 if (mine != null) return fromSpotify(mine)
-                val name = SpotifyImporter.fetchPlaylistTracks(id).first.ifBlank { error("Playlist unavailable") }
+                val name = SpotifyImporter.fetchPlaylistTracks(id).title.ifBlank { error("Playlist unavailable") }
                 return HomePlaylist(SPOTIFY_PAGE_PREFIX + id, name, null, "Spotify")
             }
             val browseId = youtubeBrowseId(link) ?: return null

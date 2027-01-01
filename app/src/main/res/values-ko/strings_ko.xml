@@ -1107,4 +1107,11 @@
     <string name="lossless_cut_warning_dont_show">다시 보지 않기</string>
     <string name="ko_lyrics_sync_stats">가사 싱크 정보 표시</string>
     <string name="ko_lyrics_sync_stats_subtitle">플레이어에 가사 제공처, 마지막 줄 뒤에 남는 시간, 싱크 값을 보여줘요</string>
+    <string name="spotify_import_blocked">YouTube Music이 검색을 잠시 막았어요. 조금 뒤에 이어서 찾아 주세요. (%1$d곡 중 %2$d곡 확인)</string>
+    <string name="spotify_import_offline">인터넷 연결이 끊겨서 멈췄어요. 연결을 확인하고 이어서 찾아 주세요. (%1$d곡 중 %2$d곡 확인)</string>
+    <string name="spotify_import_unsettled">아직 확인하지 못한 곡이 있어요. 이어서 찾아 주세요. (%1$d곡 중 %2$d곡 확인)</string>
+    <string name="spotify_import_partial">앞의 %1$d곡만 읽었어요. 나머지 곡은 Spotify에서 불러오지 못했어요.</string>
+    <string name="spotify_import_resume">이어서 찾기</string>
+    <string name="spotify_import_save_found">찾은 곡만 저장</string>
+    <string name="spotify_import_saved_partly">“%1$s”에 %2$d곡을 저장했어요. %3$d곡은 저장하지 못했어요.</string>
 </resources>

@@ -1311,8 +1311,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         privacy: PlaylistPrivacy,
         videoIds: List<String>,
         songs: List<Song> = emptyList(),
-        /** [savedLocally] is true when the playlist went to this device, not YouTube Music. */
-        onResult: ((browseId: String?, title: String, savedLocally: Boolean) -> Unit)? = null,
+        /**
+         * [savedLocally] is true when the playlist went to this device, not YouTube Music.
+         * KO: [saved] songs are in it; [failed] could not be added.
+         */
+        onResult: ((browseId: String?, title: String, savedLocally: Boolean, saved: Int, failed: Int) -> Unit)? = null,
     ) {
         val name = title.trim().ifBlank { text(R.string.new_playlist) }
         viewModelScope.launch {
@@ -1324,15 +1327,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     videoIds = batches.firstOrNull().orEmpty(),
                 ).fold(
                     onSuccess = { playlistId ->
-                        batches.drop(1).forEach { chunk ->
-                            YtMusicRepository.addToPlaylist(playlistId, chunk)
+                        val failed = addPlaylistBatches(batches.drop(1), PORT_RETRY_MS) {
+                            YtMusicRepository.addToPlaylist(playlistId, it).isSuccess
                         }
+                        val saved = batches.sumOf { it.size } - failed
                         setPlaylistOwned("VL$playlistId", true)
                         libraryStale = true
                         val created = UserPlaylist(
                             playlistId = playlistId,
                             title = name,
-                            subtitle = "${batches.sumOf { it.size }} songs",
+                            subtitle = "$saved songs",
                             thumbnailUrl = null,
                         )
                         _playlists.value = listOf(created) +
@@ -1348,16 +1352,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                                 ),
                             ) + items.filterNot { it.browseId == created.browseId }
                         }
-                        onResult?.invoke(created.browseId, created.title, false)
+                        onResult?.invoke(created.browseId, created.title, false, saved, failed)
                     },
                     onFailure = {
                         val local = com.music.bitchord.data.spotify.LocalPlaylistStore.savePlaylist(name, songs)
-                        onResult?.invoke(local.browseId, local.title, true)
+                        onResult?.invoke(local.browseId, local.title, true, songs.size, 0)
                     },
                 )
             } else {
                 val local = com.music.bitchord.data.spotify.LocalPlaylistStore.savePlaylist(name, songs)
-                onResult?.invoke(local.browseId, local.title, true)
+                onResult?.invoke(local.browseId, local.title, true, songs.size, 0)
             }
         }
     }
@@ -3600,15 +3604,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Adds [videoIds] [PORT_CHUNK] at a time, a failed chunk tried once more; how many did not go in. */
-    private suspend fun addInChunks(playlistId: String, videoIds: List<String>, onAdded: (List<String>) -> Unit): Int {
-        var failed = 0
-        for (chunk in videoIds.chunked(PORT_CHUNK)) {
-            val ok = YtMusicRepository.addToPlaylist(playlistId, chunk).isSuccess ||
-                (delay(PORT_RETRY_MS).let { YtMusicRepository.addToPlaylist(playlistId, chunk).isSuccess })
-            if (ok) onAdded(chunk) else failed += chunk.size
+    private suspend fun addInChunks(playlistId: String, videoIds: List<String>, onAdded: (List<String>) -> Unit): Int =
+        addPlaylistBatches(videoIds.chunked(PORT_CHUNK), PORT_RETRY_MS, onAdded) {
+            YtMusicRepository.addToPlaylist(playlistId, it).isSuccess
         }
-        return failed
-    }
 
     /**
      * KO: whether a saved playlist is gone from YouTube Music: it cannot be opened for a
@@ -4619,3 +4618,18 @@ internal fun lyricsLookupKey(
  */
 internal fun playlistImportBatches(videoIds: List<String>): List<List<String>> =
     videoIds.distinct().chunked(50)
+
+/** KO: [add]s each of [batches], a failed one tried once more after [retryMs]; how many videos did not go in. */
+internal suspend fun addPlaylistBatches(
+    batches: List<List<String>>,
+    retryMs: Long,
+    onAdded: (List<String>) -> Unit = {},
+    add: suspend (List<String>) -> Boolean,
+): Int {
+    var failed = 0
+    for (batch in batches) {
+        val ok = add(batch) || delay(retryMs).let { add(batch) }
+        if (ok) onAdded(batch) else failed += batch.size
+    }
+    return failed
+}
