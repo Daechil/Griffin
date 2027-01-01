@@ -9,8 +9,10 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.selection.selectable
@@ -34,6 +36,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -50,6 +53,7 @@ import com.music.bitchord.R
 import com.music.bitchord.data.lyrics.AiProviderId
 import com.music.bitchord.data.settings.AppSettings
 import com.music.bitchord.ui.icons.SfIcons
+import com.music.bitchord.ui.utils.keepAboveKeyboard
 
 internal enum class AiKeySave { SAVED, FORMAT, OTHER_AI, STORAGE }
 
@@ -307,38 +311,43 @@ private fun AiKeyForm(
             }
         }
         GuidePillButton(stringResource(R.string.ai_choice_how_to_key), trailingIcon = SfIcons.ChevronRight, onClick = onKeyGuide)
-        PillTextField(
-            value = typed,
-            onValueChange = { typed = it; result = null },
-            placeholder = stringResource(text.keyLabel),
-            isPassword = true,
-            // The card is already surfaceVariant.
-            container = MaterialTheme.colorScheme.surface,
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
-            keyboardActions = KeyboardActions(onDone = { save() }),
-        )
-        val problem = when (result) {
-            AiKeySave.FORMAT -> text.format
-            AiKeySave.OTHER_AI -> text.looksOther
-            AiKeySave.STORAGE -> R.string.ai_choice_storage_failed
-            else -> null
-        }
-        if (problem != null) {
-            FlowRow(
-                Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-                horizontalArrangement = buttons,
-                itemVerticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(stringResource(problem), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-                if (result == AiKeySave.OTHER_AI) {
-                    GuidePillButton(stringResource(text.switchOther)) { onSwitch(typed) }
+        // The box, what is wrong with it and its button: typing scrolls only the line being typed clear of the keyboard.
+        val ime = WindowInsets.ime
+        val density = LocalDensity.current
+        Column(Modifier.keepAboveKeyboard { ime.getBottom(density) }, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            PillTextField(
+                value = typed,
+                onValueChange = { typed = it; result = null },
+                placeholder = stringResource(text.keyLabel),
+                isPassword = true,
+                // The card is already surfaceVariant.
+                container = MaterialTheme.colorScheme.surface,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(onDone = { save() }),
+            )
+            val problem = when (result) {
+                AiKeySave.FORMAT -> text.format
+                AiKeySave.OTHER_AI -> text.looksOther
+                AiKeySave.STORAGE -> R.string.ai_choice_storage_failed
+                else -> null
+            }
+            if (problem != null) {
+                FlowRow(
+                    Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                    horizontalArrangement = buttons,
+                    itemVerticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(stringResource(problem), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                    if (result == AiKeySave.OTHER_AI) {
+                        GuidePillButton(stringResource(text.switchOther)) { onSwitch(typed) }
+                    }
                 }
             }
-        }
-        Row(horizontalArrangement = buttons, verticalAlignment = Alignment.CenterVertically) {
-            GuidePrimaryButton(stringResource(R.string.ai_choice_save), enabled = typed.isNotBlank(), compact = true, onClick = ::save)
-            if (changing) {
-                TextButton(onClick = { changing = false; typed = ""; result = null }) { Text(stringResource(R.string.cancel)) }
+            Row(horizontalArrangement = buttons, verticalAlignment = Alignment.CenterVertically) {
+                GuidePrimaryButton(stringResource(R.string.ai_choice_save), enabled = typed.isNotBlank(), compact = true, onClick = ::save)
+                if (changing) {
+                    TextButton(onClick = { changing = false; typed = ""; result = null }) { Text(stringResource(R.string.cancel)) }
+                }
             }
         }
     }

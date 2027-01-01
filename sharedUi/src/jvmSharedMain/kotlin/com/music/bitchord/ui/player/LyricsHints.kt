@@ -70,7 +70,8 @@ internal object LyricsHints {
     }
 
     fun unregister(token: Long) {
-        present.remove(token)
+        val gone = present.remove(token)
+        if (gone != null && gone !in present.values) defer(gone)
         if (present.isEmpty()) closedThisVisit = false
     }
 
@@ -116,6 +117,20 @@ internal object LyricsHints {
  */
 @Composable
 internal fun LyricsHintAnchor(hint: LyricsHint, text: String, enabled: Boolean, content: @Composable () -> Unit) {
+    val visible = rememberLyricsHintTurn(hint, enabled)
+    Box {
+        content()
+        if (visible) {
+            Popup(popupPositionProvider = AboveAnchor, onDismissRequest = { LyricsHints.close(hint) }) {
+                HintBubble(text = text, onClick = { LyricsHints.close(hint) })
+            }
+        }
+    }
+}
+
+/** Whether [hint] is up now; it closes by itself after [HINT_SHOWN_MS]. */
+@Composable
+internal fun rememberLyricsHintTurn(hint: LyricsHint, enabled: Boolean): Boolean {
     val token = remember { LyricsHints.token() }
     DisposableEffect(hint, enabled) {
         if (enabled) LyricsHints.register(token, hint)
@@ -147,13 +162,21 @@ internal fun LyricsHintAnchor(hint: LyricsHint, text: String, enabled: Boolean, 
         visible = false
         LyricsHints.close(hint)
     }
-    Box {
-        content()
-        if (visible && LyricsHints.showing == hint) {
-            Popup(popupPositionProvider = AboveAnchor, onDismissRequest = { LyricsHints.close(hint) }) {
-                HintBubble(text = text, onClick = { LyricsHints.close(hint) })
-            }
-        }
+    return visible && LyricsHints.showing == hint
+}
+
+/**
+ * KO: puts the player under the lyrics away once it has been [idle] a while; [touches] starts the wait over.
+ * Never from under a hint: the discs go with it, so a hint up for longer than the wait was cut off before it
+ * counted as seen, came back on every visit and kept the ones after it from their turn.
+ */
+@Composable
+internal fun LyricsControlsIdle(idle: Boolean, touches: Int, hide: () -> Unit) {
+    val hint = LyricsHints.showing
+    LaunchedEffect(idle, touches, hint) {
+        if (!idle || hint != null) return@LaunchedEffect
+        delay(LYRICS_CONTROLS_IDLE_MS)
+        hide()
     }
 }
 

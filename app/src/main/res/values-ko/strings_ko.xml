@@ -1153,7 +1153,7 @@
     <string name="guide_check_outside_app">앱 밖에서 보는 가사 (선택)</string>
     <string name="ai_choice_ahead">앨범이나 재생목록의 ⋯ 메뉴에서 ‘가사 미리 번역’을 누르면 한꺼번에 번역해 둬요</string>
     <string name="help_ai_4">앨범째 미리 번역은 Claude로 돼요</string>
-    <string name="help_outside_title">화면 밖에서 보는 가사</string>
+    <string name="help_outside_title">앱 밖에서도 보는 가사</string>
     <string name="help_outside_1">플로팅 가사는 권한을 한 번 허용해요</string>
     <string name="help_outside_2">잠금화면 가사는 크게 보여요</string>
     <string name="help_outside_3">블루투스 가사는 차에 따라 늦을 수 있어요</string>

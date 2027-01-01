@@ -40,7 +40,9 @@ internal object EncryptedPrefs {
      * Encrypted-only store for secrets that must never have a plaintext
      * fallback. Returns null when the Keystore/keyset cannot initialize or
      * read; callers must fail closed rather than write a plaintext copy.
+     * One at a time with [open]: several stores open at launch, and each may make the master key.
      */
+    @Synchronized
     fun openSecure(context: Context, name: String): SharedPreferences? =
         runCatching { create(context.applicationContext, name) }.getOrNull()
 

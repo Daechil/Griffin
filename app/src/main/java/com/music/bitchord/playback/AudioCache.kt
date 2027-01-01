@@ -253,6 +253,7 @@ object AudioCache {
         // moves by mutating this evictor rather than reopening the cache —
         // see [DynamicLruCacheEvictor].
         scope.launch {
+            sweep.ready()
             AppSettings.audioCacheLimitBytes.collect { maxBytes ->
                 evictor.maxBytes = maxBytes
                 evictor.applyNow(cache)

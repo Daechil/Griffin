@@ -73,8 +73,11 @@ object BoundedContextPersistence {
     /** Bumped by every clear and queue replacement, so an older queued write is dropped. */
     private var generation = 0L
 
-    fun save(state: State) {
+    fun save(state: State) = save(state, replaces = false)
+
+    private fun save(state: State, replaces: Boolean) {
         synchronized(this) {
+            if (replaces) generation += 1
             val queued = pending != null
             pending = state
             if (queued) return
@@ -96,10 +99,7 @@ object BoundedContextPersistence {
     }
 
     /** A new queue in place of whatever was saved: an older save still being encoded no longer counts. */
-    fun saveImmediately(state: State) {
-        synchronized(this) { generation += 1 }
-        save(state)
-    }
+    fun saveImmediately(state: State) = save(state, replaces = true)
 
     private fun write(state: State, encoded: String): SharedPreferences.Editor =
         prefs.edit()

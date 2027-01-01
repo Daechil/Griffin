@@ -26,6 +26,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Velocity
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
@@ -58,7 +59,7 @@ private fun rubberBand(rawDistance: Float, containerPx: Float): Float {
  * It replaces Android's stretch/glow with a UIScrollView-like rubber band during a
  * drag, then critically damps the content back to its resting position on release.
  */
-private class IosOverscrollEffect : OverscrollEffect {
+internal class IosOverscrollEffect : OverscrollEffect {
     private val rawPullX = mutableFloatStateOf(0f)
     private val rawPullY = mutableFloatStateOf(0f)
     private var containerWidthPx = 0f
@@ -109,8 +110,18 @@ private class IosOverscrollEffect : OverscrollEffect {
         velocity: Velocity,
         performFling: suspend (Velocity) -> Velocity,
     ) {
-        val consumed = performFling(velocity)
-        val leftover = velocity - consumed
+        val consumed = try {
+            performFling(velocity)
+        } catch (e: CancellationException) {
+            // Cut short from inside, by pull-to-refresh as the refresh starts or ends, say: the pull still
+            // has to come back. A new drag that did it takes the content over in applyToScroll.
+            settleBoth(Velocity.Zero)
+            throw e
+        }
+        settleBoth(velocity - consumed)
+    }
+
+    private suspend fun settleBoth(leftover: Velocity) {
         stopSettling()
         if (!isInProgress && leftover == Velocity.Zero) return
 
