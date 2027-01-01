@@ -7,6 +7,7 @@ import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.SystemClock
 import com.music.bitchord.R
+import com.music.bitchord.data.StoreGate
 import com.music.bitchord.data.TrackLog
 import com.music.bitchord.playback.smart.AutomixAnalysisSource
 import androidx.media3.common.C
@@ -247,6 +248,26 @@ object AudioCache {
         migrateFromCacheDir(File(context.cacheDir, LEGACY_CACHE_DIR_NAME), dir, databaseProvider)
         keyIndex.clear()
         cache = SimpleCache(dir, IndexingCacheEvictor(evictor, keyIndex), databaseProvider)
+        sweep.load("song-cache-sweep") { sweepKept(context) }
+        // A SimpleCache can only be opened once per process, so the ceiling
+        // moves by mutating this evictor rather than reopening the cache —
+        // see [DynamicLruCacheEvictor].
+        scope.launch {
+            AppSettings.audioCacheLimitBytes.collect { maxBytes ->
+                evictor.maxBytes = maxBytes
+                evictor.applyNow(cache)
+            }
+        }
+    }
+
+    /**
+     * Going over what earlier sessions kept, which takes longer the more songs there are: behind the launch,
+     * and before anything is read. A track that opened first could lose the entry it was filling to
+     * [dropForeign] and be fetched twice, so [keyFactory] and the index wait for this.
+     */
+    internal val sweep = StoreGate()
+
+    private fun sweepKept(context: Context) {
         // Old substitutions can be served straight from disk without consulting the new matcher.
         val state = context.getSharedPreferences(CACHE_STATE_PREFS, Context.MODE_PRIVATE)
         // Replaces wiping the whole cache on every app update, which emptied
@@ -282,16 +303,7 @@ object AudioCache {
         }
         // Nothing is playing yet, so a partial addon file has nobody to finish
         // it — see [dropForeignEntries]. Whole ones stay.
-        dropForeignEntries(keep = emptySet())
-        // A SimpleCache can only be opened once per process, so the ceiling
-        // moves by mutating this evictor rather than reopening the cache —
-        // see [DynamicLruCacheEvictor].
-        scope.launch {
-            AppSettings.audioCacheLimitBytes.collect { maxBytes ->
-                evictor.maxBytes = maxBytes
-                evictor.applyNow(cache)
-            }
-        }
+        dropForeign(keep = emptySet(), keepAnalysis = false)
     }
 
     /**
@@ -328,6 +340,7 @@ object AudioCache {
         analysisHeadsInFlight.clear()
         analysisHeadWant.clear()
         scope.launch {
+            sweep.ready()
             cache.keys.toList().forEach { key ->
                 runCatching { cache.removeResource(key) }
                     .onSuccess { keyIndex.removeKey(key) }
@@ -368,7 +381,7 @@ object AudioCache {
         val exact = keyFactory.buildCacheKey(DataSpec(uri))
         val about = mediaIdIn(uri)
         val family = uri.getQueryParameter("v")?.let { videoId ->
-            keyIndex.keysFor(videoId, videoId)
+            keysIn(videoId, videoId)
         } ?: emptySet()
         (family + exact).distinct().forEach { key ->
             if (keepComplete && isComplete(key)) {
@@ -470,6 +483,7 @@ object AudioCache {
     const val WATCH_READ_PARAM = "watch_read"
 
     private val keyFactory = CacheKeyFactory { spec ->
+        sweep.await()
         val key = phoneKey(spec)
         if (spec.uri.getQueryParameter(WATCH_READ_PARAM) != null) "$key#watch" else key
     }
@@ -733,7 +747,7 @@ object AudioCache {
         scope.launch {
             playable.forEach { song ->
                 val base = cacheKeyBaseOf(song.videoId)
-                keyIndex.keysFor(song.videoId, base).forEach { key ->
+                keysIn(song.videoId, base).forEach { key ->
                     runCatching {
                         val meta = cache.getContentMetadata(key)
                         if (meta.get(META_ORIGIN, null as String?) == null) return@runCatching
@@ -882,6 +896,7 @@ object AudioCache {
      */
     suspend fun cachedSongs(): List<CachedSong> = withContext(Dispatchers.IO) {
         if (!::cache.isInitialized) return@withContext emptyList()
+        sweep.ready()
         class Entry(
             val origin: Origin,
             val meta: ContentMetadata,
@@ -946,7 +961,12 @@ object AudioCache {
     /** Every cache key holding a rendition of [mediaId]; see [keyFactory]. */
     private fun keysOf(mediaId: String): List<String> {
         val base = cacheKeyBaseOf(mediaId)
-        return keyIndex.keysFor(mediaId, base).toList()
+        return keysIn(mediaId, base).toList()
+    }
+
+    private fun keysIn(mediaId: String, base: String): Set<String> {
+        sweep.await()
+        return keyIndex.keysFor(mediaId, base)
     }
 
     /**
@@ -1117,31 +1137,36 @@ object AudioCache {
     fun dropForeignEntries(keep: Set<String>, keepAnalysis: Boolean = false) {
         if (!::cache.isInitialized) return
         scope.launch {
-            var dropped = 0
-            cache.keys.toList().forEach { key ->
-                val meta = runCatching { cache.getContentMetadata(key) }.getOrNull() ?: return@forEach
-                val foreign = meta.get(META_ORIGIN, null as String?)?.let(::originTag) == Origin.OTHER &&
-                    !keepsAddonCopy(key)
-                val analysisOnly = !keepAnalysis &&
-                    meta.get(META_ANALYSIS, null as String?) != null &&
-                    meta.get(META_PLAYBACK, null as String?) == null &&
-                    meta.get(META_PLAYED, null as String?) == null
-                if (!foreign && !analysisOnly) return@forEach
-                val mediaId = meta.get(META_MEDIA_ID, null as String?)
-                if (mediaId != null && mediaId in keep) return@forEach
-                runCatching { cache.removeResource(key) }
-                    .onSuccess {
-                        keyIndex.removeKey(key)
-                        dropped++
-                        mediaId?.let { id ->
-                            analysisHeads.remove(id)
-                            analysisHeadWant.remove(id)
-                        }
-                    }
-                    .onFailure { TrackLog.d(TAG, "unkept cache entry $key still in use: ${it.message}") }
-            }
-            if (dropped > 0) TrackLog.d(TAG, "dropped $dropped addon / analysis-only cache entries")
+            sweep.ready()
+            dropForeign(keep, keepAnalysis)
         }
+    }
+
+    private fun dropForeign(keep: Set<String>, keepAnalysis: Boolean) {
+        var dropped = 0
+        cache.keys.toList().forEach { key ->
+            val meta = runCatching { cache.getContentMetadata(key) }.getOrNull() ?: return@forEach
+            val foreign = meta.get(META_ORIGIN, null as String?)?.let(::originTag) == Origin.OTHER &&
+                !keepsAddonCopy(key)
+            val analysisOnly = !keepAnalysis &&
+                meta.get(META_ANALYSIS, null as String?) != null &&
+                meta.get(META_PLAYBACK, null as String?) == null &&
+                meta.get(META_PLAYED, null as String?) == null
+            if (!foreign && !analysisOnly) return@forEach
+            val mediaId = meta.get(META_MEDIA_ID, null as String?)
+            if (mediaId != null && mediaId in keep) return@forEach
+            runCatching { cache.removeResource(key) }
+                .onSuccess {
+                    keyIndex.removeKey(key)
+                    dropped++
+                    mediaId?.let { id ->
+                        analysisHeads.remove(id)
+                        analysisHeadWant.remove(id)
+                    }
+                }
+                .onFailure { TrackLog.d(TAG, "unkept cache entry $key still in use: ${it.message}") }
+        }
+        if (dropped > 0) TrackLog.d(TAG, "dropped $dropped addon / analysis-only cache entries")
     }
 
     /**
@@ -2313,7 +2338,7 @@ object AudioCache {
      * Which cache keys belong to [videoId], served directly from [keyIndex] in O(1).
      */
     private fun renditionKeysFor(videoId: String): List<String> =
-        keyIndex.keysFor(videoId, videoId).toList()
+        keysIn(videoId, videoId).toList()
 
     /** The cache key [uri] itself resolves to right now — the rendition the player is using. */
     fun cacheKeyOf(uri: Uri): String = keyFactory.buildCacheKey(DataSpec(uri))
