@@ -635,14 +635,27 @@ fun rememberPlayerState(controller: MediaController?): PlayerState {
     // events, and the first thing that happens on the way back is a fresh read.
     val foreground = rememberIsForeground()
     LaunchedEffect(controller, state.isPlaying, foreground) {
+        val steady = FrozenPosition()
         while (controller != null && state.isPlaying && foreground) {
             // The service's own reading when it runs here: in a car the session shows controllers
             // a steadied position, and this estimate drifted from the song with it.
-            val live = StableSessionPlayer.running?.currentPosition ?: controller.currentPosition
-            position.report(live.coerceAtLeast(0L), isPlaying = controller.isPlaying)
+            fun read() = steady.read(
+                liveMs = (StableSessionPlayer.running?.currentPosition ?: controller.currentPosition).coerceAtLeast(0L),
+                nowNanos = System.nanoTime(),
+                speed = controller.playbackParameters.speed,
+                running = controller.isPlaying,
+                seeks = position.seeks,
+            )
+            position.report(read(), isPlaying = controller.isPlaying)
             val duration = controller.duration.coerceAtLeast(0L)
             if (duration != state.durationMs) state = state.copy(durationMs = duration)
-            delay(500)
+            val reportAgainAt = System.nanoTime() + 500_000_000L
+            // Over Bluetooth, looked at more often than it is reported: the next move is then dated when it was made.
+            while (steady.standing && reportAgainAt - System.nanoTime() > 100_000_000L) {
+                delay(100)
+                read()
+            }
+            delay(((reportAgainAt - System.nanoTime()) / 1_000_000L).coerceAtLeast(0L))
         }
     }
     return state

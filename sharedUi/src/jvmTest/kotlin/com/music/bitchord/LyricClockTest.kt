@@ -3,6 +3,7 @@ package com.music.bitchord
 import androidx.compose.runtime.mutableStateOf
 import com.music.bitchord.data.lyrics.LyricLine
 import com.music.bitchord.data.lyrics.LyricWord
+import com.music.bitchord.playback.FrozenPosition
 import com.music.bitchord.playback.PlaybackPosition
 import com.music.bitchord.ui.player.LyricClock
 import com.music.bitchord.ui.player.LyricPlayhead
@@ -78,6 +79,62 @@ class LyricClockTest {
     private fun assertNeverBack(run: Run) {
         for (i in 1 until run.shown.size) {
             assertTrue("went back at ${run.frames[i]}", run.shown[i] >= run.shown[i - 1])
+        }
+    }
+
+    /**
+     * BitChord #2763. Over Bluetooth the player's position can move only every [stepMs], so the 500 ms poll
+     * reads the same value again with a new time on it. The worst the words are off after the first seconds.
+     */
+    private fun worstOverBluetooth(stepMs: Double, phaseMs: Double, rate: Double = 1.0): Double {
+        val startMs = 44_500L
+        fun songAt(nowMs: Double) = startMs + nowMs * rate
+        val clock = LyricClock(startMs)
+        var now = 0.0
+        var nextPoll = 0.0
+        var nextReport = 0.0
+        var reading = startMs
+        var readAt = 0.0
+        var worst = 0.0
+        val position = FrozenPosition()
+        while (now <= 60_000) {
+            while (nextPoll <= now) {
+                val refreshed = Math.floor((nextPoll - phaseMs) / stepMs) * stepMs + phaseMs
+                val live = songAt(refreshed.coerceAtLeast(0.0)).toLong()
+                val read = position.read(live, (nextPoll * 1_000_000).toLong(), rate.toFloat(), running = true, seeks = 0)
+                if (nextPoll >= nextReport) {
+                    reading = read
+                    readAt = nextPoll
+                    nextReport += 500.0
+                }
+                // As PlayerConnection polls: closer while the position stands still.
+                nextPoll += if (position.standing) 100.0 else nextReport - nextPoll
+            }
+            val shown = clock.frame(now, reading, readAt, discontinuity = 0)
+            if (now > 5_000) worst = maxOf(worst, abs(shown - songAt(now)))
+            now += frameMs
+        }
+        return worst
+    }
+
+    @Test fun aPositionThatMovesOncePerSecondKeepsTheWordsWithTheSong() {
+        for (phase in listOf(0.0, 130.0, 260.0, 390.0)) {
+            val worst = worstOverBluetooth(stepMs = 1_000.0, phaseMs = phase)
+            assertTrue("off by $worst at phase $phase", worst <= 150.0)
+        }
+    }
+
+    @Test fun aPositionThatMovesEveryTwoSecondsKeepsTheWordsWithTheSong() {
+        for (phase in listOf(0.0, 130.0, 260.0, 390.0)) {
+            val worst = worstOverBluetooth(stepMs = 2_000.0, phaseMs = phase)
+            assertTrue("off by $worst at phase $phase", worst <= 150.0)
+        }
+    }
+
+    @Test fun aPositionThatMovesOncePerSecondIsCarriedAtThePlaybackSpeed() {
+        for (rate in listOf(0.75, 1.5)) {
+            val worst = worstOverBluetooth(stepMs = 1_000.0, phaseMs = 130.0, rate = rate)
+            assertTrue("off by $worst at rate $rate", worst <= 150.0)
         }
     }
 
