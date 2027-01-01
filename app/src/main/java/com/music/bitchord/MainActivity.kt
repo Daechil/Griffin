@@ -455,6 +455,13 @@ internal fun inPageOrder(shown: List<String>, page: List<String>): Boolean {
 internal fun <T> loadedWhole(songs: List<T>, continuation: String?): List<T> =
     if (continuation == null) songs else emptyList()
 
+/**
+ * Whether the intent a fresh [MainActivity] holds is a request made just now. Coming back from Recents, or
+ * after the system closed the app, hands over the one it was first started with again.
+ */
+internal fun shouldConsumeLaunchLink(hasSavedState: Boolean, intentFlags: Int): Boolean =
+    !hasSavedState && intentFlags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0
+
 
 class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -462,12 +469,14 @@ class MainActivity : AppCompatActivity() {
         enableEdgeToEdge()
         // Before the composition, so a cold launch from a widget's artwork has
         // the request already standing by the time BitChordApp first reads it.
-        PlayerDeepLink.consume(intent)
-        JamInviteLink.consume(intent)
-        openTranslateAheadLog(intent)
-        // Likewise for a link tapped or shared from another app — see [MusicLink].
-        MusicLink.consume(intent)
-        com.music.bitchord.data.sources.LosslessRenewLink.consume(this, intent)
+        if (shouldConsumeLaunchLink(savedInstanceState != null, intent.flags)) {
+            PlayerDeepLink.consume(intent)
+            JamInviteLink.consume(intent)
+            openTranslateAheadLog(intent)
+            // Likewise for a link tapped or shared from another app — see [MusicLink].
+            MusicLink.consume(intent)
+            com.music.bitchord.data.sources.LosslessRenewLink.consume(this, intent)
+        }
         setContent {
             val theme by AppSettings.themeMode.collectAsStateWithLifecycle()
             val appFont by AppSettings.appFont.collectAsStateWithLifecycle()
