@@ -342,7 +342,19 @@ internal class LyricsCardPainter internal constructor(
                 cachedCanvasTarget = bitmap
             }
         }
-        drawOn(canvas, positionMs)
+        // A smaller frame gets the whole card, scaled; a side rounded down to even only loses that pixel.
+        val smaller = bitmap.width < width - 1 || bitmap.height < height - 1
+        if (!smaller) {
+            drawOn(canvas, positionMs)
+            return bitmap
+        }
+        canvas.save()
+        try {
+            canvas.scale(bitmap.width / width.toFloat(), bitmap.height / height.toFloat())
+            drawOn(canvas, positionMs)
+        } finally {
+            canvas.restore()
+        }
         return bitmap
     }
 

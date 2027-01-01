@@ -56,7 +56,10 @@ import java.io.File
 import java.util.Locale
 import kotlin.coroutines.resume
 import kotlin.math.ceil
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -155,10 +158,13 @@ internal suspend fun exportLyricsVideo(
     val folder = File(context.cacheDir, SHARE_FOLDER).apply { mkdirs() }
     val out = File(folder, VIDEO_FILE_NAME)
     val timeline = shareTimeline(request.lines)
-    // H.264 wants even sides; the card's height is whatever its lines came to.
-    val width = painter.width and 1.inv()
-    val height = painter.height and 1.inv()
-    val overlay = SyncedOverlay(painter, timeline, width, height)
+    val tiers = withContext(Dispatchers.IO) {
+        LyricsVideoProfileSelector.buildFallbackLadder(
+            painter.width,
+            painter.height,
+            LyricsVideoProfileSelector.probeAvcEncoderCaps(painter.width, painter.height),
+        )
+    }
     val lengthMs = timeline?.durationMs ?: MIN_LENGTH_MS
 
     // The still backdrop, as an image the export can hold for the video's length.
@@ -166,8 +172,13 @@ internal suspend fun exportLyricsVideo(
         withContext(Dispatchers.IO) {
             runCatching {
                 val file = File(folder, BACKDROP_FILE_NAME)
-                val picture = renderLyricsShareBackdrop(request, height)
-                file.outputStream().use { picture.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                // At the card's own height: each tier scales it down to its frame.
+                val picture = renderLyricsShareBackdrop(request, painter.height)
+                try {
+                    file.outputStream().use { picture.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                } finally {
+                    picture.recycle()
+                }
                 file
             }.getOrNull()
         } ?: return null
@@ -183,8 +194,19 @@ internal suspend fun exportLyricsVideo(
         ShareAudio(factory, uri, timeline)
     }
 
-    suspend fun attempt(withAudio: Boolean): Boolean {
+    var overlay: SyncedOverlay? = null
+
+    /** The card at [tier]'s size, the last size's bitmap let go first. */
+    fun overlayFor(tier: LyricsVideoExportProfile): SyncedOverlay {
+        overlay?.let { if (it.width == tier.width && it.height == tier.height) return it }
+        overlay?.recycle()
+        overlay = null
+        return SyncedOverlay(painter, timeline, tier.width, tier.height).also { overlay = it }
+    }
+
+    suspend fun attempt(withAudio: Boolean, tier: LyricsVideoExportProfile): Boolean {
         val audio = if (withAudio) opus ?: return false else null
+        val card = overlayFor(tier)
         if (backdrop != null) {
             val still = EditedMediaItem.Builder(
                 MediaItem.Builder()
@@ -193,16 +215,16 @@ internal suspend fun exportLyricsVideo(
                     .setImageDurationMs(lengthMs)
                     .build(),
             )
-                .setFrameRate(FRAME_RATE)
-                .setEffects(Effects(emptyList(), listOf(fit(width, height))))
+                .setFrameRate(tier.frameRate)
+                .setEffects(Effects(emptyList(), listOf(fit(tier.width, tier.height))))
                 .build()
-            return transform(context, EditedMediaItemSequence.Builder(still).build(), audio, overlay, out, onProgress)
+            return transform(context, EditedMediaItemSequence.Builder(still).build(), audio, card, out, tier, onProgress)
         }
         for (url in urls.orEmpty()) {
             val item = EditedMediaItem.Builder(MediaItem.fromUri(url))
-                .setFrameRate(FRAME_RATE)
+                .setFrameRate(tier.frameRate)
                 .setRemoveAudio(true)
-                .setEffects(clipEffects(width, height))
+                .setEffects(clipEffects(tier.width, tier.height))
                 .build()
             val video = if (audio != null) {
                 // The song sets the length; the cover loops under it.
@@ -212,13 +234,43 @@ internal suspend fun exportLyricsVideo(
                 val repeats = ceil(lengthMs / length.toDouble()).toInt().coerceAtLeast(1)
                 EditedMediaItemSequence.Builder(List(repeats) { item }).build()
             }
-            if (transform(context, video, audio, overlay, out, onProgress)) return true
+            if (transform(context, video, audio, card, out, tier, onProgress)) return true
         }
         return false
     }
 
-    if (opus != null && attempt(withAudio = true)) return out
-    return if (attempt(withAudio = false)) out else null
+    return try {
+        out.takeIf { firstTierToExport(tiers, hasAudio = opus != null, ::attempt) }
+    } finally {
+        overlay?.recycle()
+        backdrop?.delete()
+    }
+}
+
+/**
+ * Whether [attempt] got a video out of one of [tiers], best first. All of them are tried with the song before
+ * any without it: a phone that can only encode 30 fps must not lose the sound over it.
+ */
+internal suspend fun firstTierToExport(
+    tiers: List<LyricsVideoExportProfile>,
+    hasAudio: Boolean,
+    attempt: suspend (withAudio: Boolean, tier: LyricsVideoExportProfile) -> Boolean,
+): Boolean {
+    for (withAudio in if (hasAudio) listOf(true, false) else listOf(false)) {
+        for (tier in tiers) {
+            currentCoroutineContext().ensureActive()
+            try {
+                if (attempt(withAudio, tier)) return true
+            } catch (closed: CancellationException) {
+                throw closed
+            } catch (error: Exception) {
+                Log.w(TAG, "lyrics video not made (audio=$withAudio, $tier)", error)
+            } catch (error: OutOfMemoryError) {
+                Log.w(TAG, "no memory for the lyrics video (audio=$withAudio, $tier)", error)
+            }
+        }
+    }
+    return false
 }
 
 /** Scaled and cropped to fill the card's frame. */
@@ -253,8 +305,8 @@ private fun clipEffects(width: Int, height: Int) = Effects(
 private class SyncedOverlay(
     private val painter: LyricsCardPainter,
     private val timeline: ShareTimeline?,
-    width: Int,
-    height: Int,
+    val width: Int,
+    val height: Int,
 ) : BitmapOverlay() {
     private val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
     private var drawnAt: Long? = Long.MIN_VALUE
@@ -262,11 +314,25 @@ private class SyncedOverlay(
     override fun getBitmap(presentationTimeUs: Long): Bitmap {
         val at = timeline?.trackMsAt(presentationTimeUs)
         if (at != drawnAt) {
-            painter.render(at, bitmap)
+            try {
+                painter.render(at, bitmap)
+            } catch (error: OutOfMemoryError) {
+                // The export catches exceptions on its GL thread, not errors: as one, it is a failed tier.
+                throw IllegalStateException("no memory to draw the lyrics card", error)
+            }
             drawnAt = at
         }
         return bitmap
     }
+
+    /** One export is over and its texture gone: the next one has to be given the card again. */
+    override fun release() {
+        super.release()
+        drawnAt = Long.MIN_VALUE
+    }
+
+    /** Only once no export is drawing it. */
+    fun recycle() = bitmap.recycle()
 }
 
 /**
@@ -379,6 +445,7 @@ private suspend fun transform(
     audio: ShareAudio?,
     overlay: BitmapOverlay,
     out: File,
+    tier: LyricsVideoExportProfile,
     onProgress: ((Int) -> Unit)? = null,
 ): Boolean {
     val sequences = mutableListOf(video)
@@ -448,15 +515,16 @@ private suspend fun transform(
                 .setEncoderFactory(
                     DefaultEncoderFactory.Builder(context)
                         .setRequestedVideoEncoderSettings(
-                            VideoEncoderSettings.Builder().setBitrate(VIDEO_BITRATE).build(),
+                            VideoEncoderSettings.Builder().setBitrate(tier.bitrate).build(),
                         )
                         .build(),
                 )
                 .addListener(object : Transformer.Listener {
                     override fun onCompleted(composition: Composition, exportResult: ExportResult) {
                         handler.removeCallbacks(progressRunnable)
-                        onProgress?.invoke(100)
-                        if (cont.isActive) cont.resume(true)
+                        val written = out.length() > 0L
+                        if (written) onProgress?.invoke(100)
+                        if (cont.isActive) cont.resume(written)
                     }
 
                     override fun onError(
@@ -465,20 +533,26 @@ private suspend fun transform(
                         exportException: ExportException,
                     ) {
                         handler.removeCallbacks(progressRunnable)
-                        Log.w(TAG, "lyrics video export failed (audio=${audio != null})", exportException)
+                        Log.w(TAG, "lyrics video export failed (audio=${audio != null}, $tier)", exportException)
                         if (cont.isActive) cont.resume(false)
                     }
                 })
                 .build()
             transformerRef = transformer
             out.delete()
-            transformer.start(composition, out.path)
+            try {
+                transformer.start(composition, out.path)
+            } catch (error: Throwable) {
+                runCatching { transformer.cancel() }
+                throw error
+            }
             handler.post(progressRunnable)
 
             // The sheet closed mid-export: stop encoding, on the thread it runs on.
             cont.invokeOnCancellation {
                 handler.removeCallbacks(progressRunnable)
-                Handler(Looper.getMainLooper()).post { transformer.cancel() }
+                // At once when closed from there, as it is: the card's bitmap goes right after.
+                if (Looper.myLooper() == handler.looper) transformer.cancel() else handler.post { transformer.cancel() }
             }
         }
     }
@@ -549,7 +623,6 @@ private const val MAX_SHARE_MS = 180_000L
 /** Shorter than this and a "line" is a stamp glitch, not something sung. */
 private const val MIN_LINE_MS = 300L
 
-private const val FRAME_RATE = 60
 private const val BACKDROP_FILE_NAME = "lyrics-backdrop.png"
 private const val TAG = "LyricsShareVideo"
 private const val PROBE_TIMEOUT_MS = 10_000L
@@ -562,6 +635,3 @@ private const val BLUR_SIGMA = 12f
  * Canvas sits under the words the way the gradient does.
  */
 private const val DIM = 0.6f
-
-/** Comfortably past what Instagram re-encodes a 1080p story to. */
-private const val VIDEO_BITRATE = 10_000_000

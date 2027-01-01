@@ -72,6 +72,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.ui.platform.LocalConfiguration
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -166,6 +167,7 @@ internal fun AndroidLyricsShareSheet(
         exported?.takeIf { it.first == look && it.second.exists() }?.let { return it.second }
         exporting = true
         exportProgress = 0
+        failed = false
         return try {
             // The export lays its own background — the clip, or the backdrop —
             // so the card it is handed is always the bare one.
@@ -173,6 +175,12 @@ internal fun AndroidLyricsShareSheet(
             exportLyricsVideo(context, request, clip, overlay, portrait = story) { progress ->
                 exportProgress = progress
             }?.also { exported = look to it }
+        } catch (closed: CancellationException) {
+            throw closed
+        } catch (_: Exception) {
+            null
+        } catch (_: OutOfMemoryError) {
+            null
         } finally {
             exporting = false
             exportProgress = null
