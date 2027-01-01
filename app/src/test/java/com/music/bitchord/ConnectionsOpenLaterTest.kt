@@ -70,6 +70,21 @@ class ConnectionsOpenLaterTest {
         assertFalse("switched off stays off", LanConnect.enabled.value)
     }
 
+    /**
+     * Every encrypted store shares one Keystore key, made by whichever is opened first. Two threads making it
+     * at once on a first launch could leave the login wrapped by the key that lost, and signed out the next time.
+     */
+    @Test
+    fun `nothing opens an encrypted store in the background before the login store is open`() {
+        val path = "src/main/java/com/music/bitchord/BitChordApplication.kt"
+        val launch = listOf(java.io.File(path), java.io.File("app/$path")).first { it.exists() }.readText()
+        val login = launch.indexOf("authStore = AuthStore(this)")
+        assertTrue(login > 0)
+        for (background in listOf("LanConnect.init(this)", "ListenTogether.init(this)", "thread(name = \"startup-init\")")) {
+            assertTrue(background, launch.indexOf(background) > login)
+        }
+    }
+
     private companion object {
         const val SLOW_MS = 2_000L
     }
