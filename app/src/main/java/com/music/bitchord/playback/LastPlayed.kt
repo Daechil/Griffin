@@ -52,9 +52,10 @@ object LastPlayed {
     }
 
     /**
-     * Atomically replaces the restart snapshot and waits until it reaches disk.
-     * Used at an explicit queue boundary, where restoring the queue from before
-     * that boundary would be worse than the small cost of a synchronous write.
+     * Atomically replaces the restart snapshot, position included, at an explicit queue boundary.
+     *
+     * Called on the main thread, so it doesn't wait for the disk: preferences take each change in at once
+     * and write them down in the order they were made, so a clear before this can't land after it.
      */
     fun saveQueueImmediately(songs: List<Song>, index: Int, positionMs: Long) {
         if (songs.isEmpty()) {
@@ -73,7 +74,7 @@ object LastPlayed {
             .putString(KEY_QUEUE, encoded)
             .putInt(KEY_INDEX, safeIndex - bounds.first)
             .putLong(KEY_POSITION, positionMs.coerceAtLeast(0L))
-            .commit()
+            .apply()
     }
 
     /** Update only cheap scalar state; this performs no queue conversion or JSON work. */
@@ -112,10 +113,8 @@ object LastPlayed {
         prefs.edit().clear().apply()
     }
 
-    /** Remove a stale queue before another one is installed. */
-    fun clearImmediately() {
-        prefs.edit().clear().commit()
-    }
+    /** Remove a stale queue before another one is installed; see [saveQueueImmediately]. */
+    fun clearImmediately() = clear()
 
     @Serializable
     private data class StoredQueue(

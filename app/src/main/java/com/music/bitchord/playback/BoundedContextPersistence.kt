@@ -70,7 +70,7 @@ object BoundedContextPersistence {
     }
     private var pending: State? = null
 
-    /** Bumped by every clear and synchronous write, so an older queued write is dropped. */
+    /** Bumped by every clear and queue replacement, so an older queued write is dropped. */
     private var generation = 0L
 
     fun save(state: State) {
@@ -95,13 +95,10 @@ object BoundedContextPersistence {
         }
     }
 
+    /** A new queue in place of whatever was saved: an older save still being encoded no longer counts. */
     fun saveImmediately(state: State) {
-        synchronized(this) {
-            generation += 1
-            pending = null
-        }
-        val encoded = encode(state) ?: return
-        synchronized(this) { write(state, encoded).commit() }
+        synchronized(this) { generation += 1 }
+        save(state)
     }
 
     private fun write(state: State, encoded: String): SharedPreferences.Editor =
@@ -147,12 +144,8 @@ object BoundedContextPersistence {
         prefs.edit().clear().apply()
     }
 
-    @Synchronized
-    fun clearImmediately() {
-        generation += 1
-        pending = null
-        prefs.edit().clear().commit()
-    }
+    /** As [clear], at a queue boundary. Neither waits for the disk, and no later save can land before it. */
+    fun clearImmediately() = clear()
 
     /** Visible to JVM tests; the Android wrapper above remains the only writer. */
     internal fun encode(state: State): String? = runCatching {

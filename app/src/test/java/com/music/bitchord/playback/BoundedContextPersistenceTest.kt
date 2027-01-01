@@ -298,6 +298,39 @@ class BoundedContextPersistenceTest {
     }
 
     @Test
+    fun `a new queue is saved behind the tap, and nothing cleared comes back`() {
+        val prefs = com.music.bitchord.FakePreferences(diskMs = 400)
+        BoundedContextPersistence.initForTesting(prefs)
+        val writes = ArrayDeque<Runnable>()
+        BoundedContextPersistence::class.java.getDeclaredField("writer").apply { isAccessible = true }
+            .set(BoundedContextPersistence, java.util.concurrent.Executor { writes.addLast(it) })
+        fun saved(id: String): BoundedContextPersistence.State {
+            val source = QueueSource("Radio", PlaybackSourceType.BROWSE, "radio")
+            val canonical = listOf(song("track-0"))
+            return state(
+                canonical, source, QueueWindow(1, shuffleSeed = 1L).startAt(0, shuffle = false).snapshot(),
+                entries = listOf(entry(id, QueueTier.CONTEXT, 0, 0L)),
+                currentIndex = 0,
+                sourceSnapshot = context(canonical, source),
+            )
+        }
+
+        BoundedContextPersistence.save(saved("old"))
+        val from = System.nanoTime()
+        BoundedContextPersistence.clearImmediately()
+        BoundedContextPersistence.saveImmediately(saved("new"))
+        val took = (System.nanoTime() - from) / 1_000_000
+        assertTrue("$took ms on the main thread", took < 200)
+        while (writes.isNotEmpty()) writes.removeFirst().run()
+        assertEquals("new", BoundedContextPersistence.load()!!.entries.single().song.queueEntryId)
+
+        BoundedContextPersistence.save(saved("late"))
+        BoundedContextPersistence.clearImmediately()
+        while (writes.isNotEmpty()) writes.removeFirst().run()
+        assertNull(BoundedContextPersistence.load())
+    }
+
+    @Test
     fun `projection remains bounded for large canonical contexts`() {
         listOf(100, 1_000, 10_000).forEach { size ->
             val source = QueueSource("Large", PlaybackSourceType.BROWSE, "large")
