@@ -534,4 +534,82 @@ class TrackMatcherAccentsTest {
         // The engines disagree on which capital sigma ends a word.
         assertEquals(TrackMatcher.foldLatin("ασ’β"), TrackMatcher.foldLatin("ας’β"))
     }
+
+    // ── Official uploads named after their artist; the same cases as Desktop's trackMatcher.test.ts ──
+
+    private fun core(title: String, artist: String = "") = TrackMatcher.parseTitle(title, artist).core
+
+    @Test
+    fun aSongNamedLikeItsArtistKeepsItsTitle() {
+        for (title in listOf(
+            "Crush", "Crush (크러쉬)", "Crush (크러쉬) - Crush (Official Audio)", "Crush (크러쉬) 'Crush' MV",
+            "Crush (크러쉬) - Official Audio", "Crush (크러쉬) 'Official Audio'",
+        )) {
+            assertTrue(core(title, "크러쉬").startsWith("crush"), title)
+        }
+        assertEquals("비", core("비 (RAIN) '비'", "비"))
+        // Both readings are "Crush", so no length is asked for.
+        assertTrue(TrackMatcher.matches(song("Crush", "크러쉬"), "Crush (크러쉬) - Crush (Official Audio)", "크러쉬"))
+    }
+
+    @Test
+    fun anApostropheInsideATitleIsReadAsBefore() {
+        val title = "Don't Stop 'Til You Get Enough"
+        for (artist in listOf("", "Michael Jackson", "Don't Stop")) assertEquals("dontstoptilyougetenough", core(title, artist))
+        assertEquals("dontstoptilyougetenough", core("Michael Jackson '$title' Official Video", "Michael Jackson"))
+        assertEquals("dontstop", core("IU 'Don't Stop' (Director's Cut) MV", "IU"))
+    }
+
+    @Test
+    fun aNameComesOffOnlyOnProofThatItIsTheArtist() {
+        val upload = "ISEGYE IDOL (이세계아이돌) ‘Smile For You’ (Official Audio)"
+        assertEquals("isegyeidolsmileforyou", core(upload))
+        assertEquals("isegyeidolsmileforyou", core(upload, "Other Singer"))
+        assertEquals("nxde", core("(여자)아이들 ((G)I-DLE) 'Nxde' Official Music Video", "(G)I-DLE"))
+        // A guest is not another name of the title, and a teaser or a live clip is not the song.
+        assertEquals("soulmate", core("Soulmate (feat. IU) - Single (Official Audio)", "ZICO, IU"))
+        assertEquals("soulmate", core("Soulmate (Zion.T feat. IU) - Single (Official Audio)", "IU"))
+        assertEquals("iucelebritymvteaser", core("IU (아이유) 'Celebrity' MV Teaser", "IU"))
+        assertEquals("iucelebrityliveclip", core("IU (아이유) 'Celebrity' Live Clip", "IU"))
+        // "Official" in the name itself is no label, and a quote inside an aside opens nothing.
+        assertEquals("official髭男dism", core("Official髭男dism (Official HIGE DANdism) - Pretender", "Official HIGE DANdism"))
+        assertEquals("crush", core("Crush (From \"Movie\")", "Crush"))
+    }
+
+    @Test
+    fun theDashFormIsHeldToTenSeconds() {
+        val title = "Crush (크러쉬) - may i be your may (Official Audio)"
+        val row = song("may i be your may", "크러쉬").copy(durationText = "2:58")
+        fun hit(durationSec: Int? = null, uploadSec: Int? = null) =
+            TrackMatcher.score(row, TrackMatcher.Target(title, "크러쉬", durationSec, isVideo = true, uploadSec = uploadSec)) != null
+        assertTrue(hit(uploadSec = 188))
+        assertFalse(hit(uploadSec = 189))
+        assertTrue(hit(uploadSec = 168))
+        assertFalse(hit(durationSec = 189))
+        assertFalse(hit())
+        assertFalse(TrackMatcher.matches(row.copy(durationText = null), title, "크러쉬", 178))
+        // The upload as the row, and the upload against itself.
+        assertTrue(TrackMatcher.matches(song(title, "크러쉬").copy(durationText = "3:08"), "may i be your may", "크러쉬", 178))
+        assertFalse(TrackMatcher.matches(song(title, "크러쉬").copy(durationText = "3:09"), "may i be your may", "크러쉬", 178))
+        assertTrue(TrackMatcher.matches(song(title, "크러쉬"), title, "크러쉬"))
+        // Quoted titles, and an artist named without its alias, never needed the length.
+        assertTrue(TrackMatcher.matches(song("Love wins all", "아이유"), "IU (아이유) 'Love wins all' MV", "아이유"))
+        assertTrue(TrackMatcher.matches(row, title, "Crush, 크러쉬"))
+        val nxde = song("Nxde", "(여자)아이들").copy(durationText = "2:58")
+        assertTrue(TrackMatcher.matches(nxde, "(여자)아이들 - Nxde (Official Video)", "(여자)아이들", 200))
+    }
+
+    @Test
+    fun theAudioOfAVideoIsHeldToTheLengthTheVideoHad() {
+        val rows = listOf("Crush", "may i be your may").map { song(it, "크러쉬").copy(durationText = "2:58") }
+        fun audioFor(seconds: Int?) = TrackMatcher.Target(
+            "Crush (크러쉬) - may i be your may (Official Audio)", "크러쉬", seconds, isVideo = true,
+        ).let { target ->
+            TrackMatcher.bestOfficialAudioForVideo(rows, target).also { assertEquals(it, TrackMatcher.audioReplacement(rows, target)) }
+        }?.title
+        assertEquals("may i be your may", audioFor(178))
+        assertEquals("may i be your may", audioFor(188))
+        assertNull(audioFor(189))
+        assertNull(audioFor(null))
+    }
 }

@@ -56,6 +56,8 @@ object TrackMatcher {
         val isVideo: Boolean = false,
         /** The YouTube video behind the request, for asking its names in another language. */
         val videoId: String? = null,
+        /** KO: runtime of the upload itself, for when [durationSec] is left out. See [TitleParts.needsRuntime]. */
+        val uploadSec: Int? = null,
     )
 
     fun targetOf(song: Song) = Target(
@@ -186,7 +188,8 @@ object TrackMatcher {
         if (wanted.core.isEmpty()) return null
         // Never waive the credit, version, album or synthetic-vocal guards for a video.
         // Only the running time may include footage absent from the audio release.
-        return rankedForSource(candidates.filterNot { it.isVideo }, target.copy(durationSec = null))
+        val untimed = target.copy(durationSec = null, uploadSec = target.uploadSec ?: target.durationSec)
+        return rankedForSource(candidates.filterNot { it.isVideo }, untimed)
             .map { it.song }
             .mapNotNull { candidate ->
                 val got = parseTitle(candidate.title, candidate.artist)
@@ -288,6 +291,7 @@ object TrackMatcher {
         // side's context is accepted — but only across scripts (CJK-only vs
         // Latin), so same-script packaging never rescues a different title.
         if (!sameCore(wanted, got) && !sameReading(wanted, got) && !isTranslationMatch(wanted, got)) return null
+        if ((wanted.needsRuntime || got.needsRuntime) && !isSameUpload(candidate, target)) return null
         // Check raw fields before packaging and guest credits disappear from the parsed title.
         if (hasVoiceSynth(target.title, target.artist, target.album) !=
             hasVoiceSynth(candidate.title, candidate.artist, candidate.albumName)
@@ -362,6 +366,14 @@ object TrackMatcher {
             candidate, BASE + artist + duration + album + metadataBonus,
             tier, target.album.isNullOrBlank() || album == ALBUM_EXACT, duration == DURATION_TIGHT, metadataBonus,
         )
+    }
+
+    /** KO: the proof [TitleParts.needsRuntime] asks for. One title printed twice needs none. */
+    private fun isSameUpload(candidate: Song, target: Target): Boolean {
+        if (normalize(candidate.title) == normalize(target.title)) return true
+        val wanted = target.uploadSec ?: target.durationSec ?: return false
+        val got = secondsOf(candidate.durationText) ?: return false
+        return abs(wanted - got) <= UPLOAD_DRIFT_SEC
     }
 
     /**
@@ -452,6 +464,11 @@ object TrackMatcher {
         val voices: Set<String> = emptySet(),
         /** Whether a wave dash or a hyphen follows kana, where another listing may print `ー`: "ラ〜メン". */
         val wave: Boolean = false,
+        /**
+         * KO: whether "Name (Alias) - " was taken off as the artist. "Title (Artist) - Album"
+         * looks the same, so such a title only matches a row of the same length.
+         */
+        val needsRuntime: Boolean = false,
     ) {
         /** [voices] for comparing, with no accents or spaces. */
         val voiceKeys: Set<String> get() = voices.mapTo(mutableSetOf()) { foldLatin(it.replace(" ", "")) }
@@ -475,6 +492,12 @@ object TrackMatcher {
         // title ("Part of Me"), and a numeral after it is still the title
         // ("Part. 2").
         text = text.replace(PT_BR_FEATURING, " ")
+
+        // KO: an official upload printed as "Name (Alias) 'Title'" or "Name (Alias) - Title".
+        // Before the bracket pass, which would drop the alias that says the name is the artist.
+        val quoted = quotedTitle(text, artist)
+        val dashed = if (quoted == null) dashedTitle(text, artist) else null
+        text = quoted ?: dashed ?: text
 
         // Bracketed asides, innermost first: "(From "Satyamev Jayate")",
         // "[Official Audio]", "(Live at Wembley)".
@@ -566,7 +589,67 @@ object TrackMatcher {
             context = context,
             voices = voices,
             wave = KANA_WAVE.containsMatchIn(text),
+            needsRuntime = dashed != null,
         )
+    }
+
+    /**
+     * KO: the title in "ISEGYE IDOL (이세계아이돌) ‘Smile For You’ (Official Audio)", with the
+     * asides after it, or null unless the name ahead is [artist]'s and only asides and
+     * [UPLOAD_LABELS] follow. A quote inside a word ("Don't") does not open a title.
+     */
+    private fun quotedTitle(text: String, artist: String): String? {
+        val open = OPENING_QUOTE.find(text)?.range?.first ?: return null
+        if (!namesArtist(text.substring(0, open), artist)) return null
+        val close = CLOSING_QUOTES.getValue(text[open])
+        var end = text.lastIndexOf(close)
+        while (end > open) {
+            val title = text.substring(open + 1, end)
+            val rest = text.substring(end + 1)
+            if (!isLabelOnly(titleWords(title)) && titleWords(BRACKETED.replace(rest, " ")).all { it in UPLOAD_LABELS }) {
+                return title + " " + BRACKETED.findAll(rest).joinToString(" ") { it.value }
+            }
+            end = text.lastIndexOf(close, end - 1)
+        }
+        return null
+    }
+
+    /**
+     * KO: the title in "Crush (크러쉬) - may i be your may (Official Audio)", or null unless the alias
+     * ahead is [artist]'s, the rest says it is an official upload and is more than that label.
+     * A head that is the artist without its alias is left to the dash pass of [parseTitle], and so is
+     * "Crush (크러쉬) - Crush", which reads the same either way.
+     */
+    private fun dashedTitle(text: String, artist: String): String? {
+        val dash = DASH.find(text) ?: return null
+        val head = text.substring(0, dash.range.first)
+        val tail = text.substring(dash.range.last + 1)
+        val name = BRACKETED.replace(head, " ")
+        if (!OFFICIAL_LABEL.containsMatchIn(tail) || isArtistName(name, artist) || !namesArtist(head, artist, byAlias = true)) return null
+        if (isLabelOnly(titleWords(BRACKETED.replace(tail, " ")))) return null
+        val title = tail.replace(TRAILING_UPLOAD_LABELS, "")
+        return title.takeIf { titleWords(BRACKETED.replace(it, " ")) != titleWords(name) }
+    }
+
+    /** KO: "Official Audio" and the like, which is no title. A song may still be called "Music" or "Video". */
+    private fun isLabelOnly(words: List<String>): Boolean =
+        words.isEmpty() || (words.all { it in UPLOAD_LABELS } && words.any { it == "official" || it == "mv" })
+
+    /**
+     * KO: whether [head] is one name, or a name and its aliases, and one of them is credited in [artist];
+     * with [byAlias], only when it is the alias that says so.
+     */
+    private fun namesArtist(head: String, artist: String, byAlias: Boolean = false): Boolean {
+        val credited = artistNames(artist).mapTo(mutableSetOf()) { it.joinToString("") }
+        val (name, asides) = splitAsides(head)
+        // An open bracket: the quote or the dash was inside an aside.
+        if (name.any { it == '(' || it == '[' }) return false
+        val names = namesIn(listOf(name)).map { it.joinToString("") }
+        if (names.isEmpty()) return false
+        if (names.all { it in credited }) return !byAlias
+        // "Soulmate (feat. IU)" is a title and its guest, not IU under another name.
+        val aliases = asides.filterNot { GUEST_ASIDE.matches(it.trim()) }.mapNotNull { namesIn(listOf(it)).singleOrNull() }
+        return names.size == 1 && aliases.any { it.joinToString("") in credited }
     }
 
     private fun withoutLongVowels(text: String): String = text.replace("ー", "")
@@ -1116,6 +1199,9 @@ object TrackMatcher {
     /** Visual intros/outros can make the video substantially longer than its audio master. */
     private const val VIDEO_DURATION_LIMIT_SEC = 90
 
+    /** KO: how far an upload and its song may differ when the length is what tells them apart. */
+    private const val UPLOAD_DRIFT_SEC = 10
+
     private const val BRACKET_PASSES = 3
     private const val DASH_PASSES = 3
 
@@ -1203,6 +1289,12 @@ object TrackMatcher {
         """\s*(?:[,&/;·|、，×]|(?<![a-z0-9_])(?:and|vs|feat|ft|featuring|with)(?![a-z0-9_])\.?)\s*|\s+x\s+|""" +
             """(?<=[\u3040-\u30FF\u4E00-\u9FFF\uAC00-\uD7AF])x(?=[\u3040-\u30FF\u4E00-\u9FFF\uAC00-\uD7AF])""",
     )
+
+    private val CLOSING_QUOTES = mapOf('\'' to '\'', '"' to '"', '‘' to '’', '“' to '”')
+    private val OPENING_QUOTE = Regex("""(?<=[ )\]])['"‘“]""")
+    private val OFFICIAL_LABEL = Regex("""(?<![a-z0-9_])(?:official|m/?v)(?![a-z0-9_])""")
+    private val TRAILING_UPLOAD_LABELS =
+        Regex("""(?:\s+(?:official|audio|m/?v|(?:music\s+|lyrics?\s+)?video))+\s*$""")
 
     /** A bracket that starts a name rather than following one. */
     private val OPENING_BRACKET =
@@ -1342,6 +1434,11 @@ object TrackMatcher {
         "featuring", "with", "new", "latest", "free", "download", "remaster",
         "remastered", "explicit", "clean", "bonus", "track", "deluxe", "original",
         "album", "single", "hd", "hq", "4k", "mp3",
+    )
+
+    /** KO: what an official upload prints after a quoted title. A teaser or a live clip is not one. */
+    private val UPLOAD_LABELS = setOf(
+        "official", "audio", "video", "music", "mv", "lyric", "lyrics", "lyrical", "visualizer", "hd", "hq", "4k",
     )
 
     /** The take words that can stand beside a singer's name without naming another take. */
