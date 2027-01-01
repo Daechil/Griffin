@@ -46,7 +46,6 @@ import com.music.bitchord.data.stats.ListeningStats
 import com.music.bitchord.download.Downloads
 import com.music.bitchord.download.PlaylistSync
 import androidx.work.Configuration
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -287,25 +286,10 @@ class BitChordApplication : Application(), SingletonImageLoader.Factory, Configu
         // by [Song.toMediaItem], so it has to be open before the restart
         // snapshot below is turned back into queue items.
         OriginalVersion.init(this)
-        // What's already saved to Downloads, and the playlist sync that reads
-        // it. Parsed on its own thread: [Downloads.init] decodes three JSON
-        // blobs whose size follows the size of someone's download library, and
-        // doing that between process start and the first frame is a cost that
-        // only grows with use.
-        //
-        // Started here rather than in [backgroundInit] because PlaylistSync
-        // reads a setting as well as the record, so it has to follow
-        // [AppSettings.init] above; [downloadsReady] gates every background
-        // store and orphan reclamation that depends on it, and [recordInit.join]
-        // ensures main-thread [PlaylistSync.init] sees the loaded record.
-        val downloadsReady = CompletableDeferred<Unit>()
-        val recordInit = thread(name = "startup-records") {
-            try {
-                Downloads.init(this)
-            } finally {
-                downloadsReady.complete(Unit)
-            }
-        }
+        // What's already saved to Downloads. Returns at once and reads it on a
+        // thread of its own: three JSON blobs whose size follows the size of
+        // someone's download library. Whatever needs the record waits for it.
+        Downloads.init(this)
         // Background-safe stores (verified no main-thread Android/Lifecycle API calls):
         // opened off the main thread right after AppSettings so they do not stall
         // cold start before the first frame.
@@ -360,10 +344,10 @@ class BitChordApplication : Application(), SingletonImageLoader.Factory, Configu
             }
         }
         // Post-downloads background stores (verified no ProcessLifecycleOwner / main-thread
-        // Android API calls) and orphan reclamation, strictly gated behind [downloadsReady]
+        // Android API calls) and orphan reclamation, strictly after the record is in,
         // so none can race with [Downloads.init].
         startupScope.launch {
-            downloadsReady.await()
+            Downloads.awaitLoaded()
             com.music.bitchord.download.PlayedLyrics.init(this@BitChordApplication)
             com.music.bitchord.download.Waveforms.init(this@BitChordApplication)
             com.music.bitchord.download.DownloadTranslations.init(this@BitChordApplication)
@@ -373,7 +357,7 @@ class BitChordApplication : Application(), SingletonImageLoader.Factory, Configu
             // startup path: a save interrupted by process death, or a re-download
             // whose directory moved, leaves the whole package — segments, lyrics
             // and cover — with nothing that will ever read it. Strictly after
-            // [Downloads.init] (the record is the reference) via [downloadsReady].
+            // the record is in, which is the reference.
             Downloads.reclaimOrphanedPackages(this@BitChordApplication)
             Downloads.reclaimOrphanedArtwork(this@BitChordApplication)
         }
@@ -385,10 +369,9 @@ class BitChordApplication : Application(), SingletonImageLoader.Factory, Configu
         // suspend call chain that reaches it (a track's canvas lookup) has
         // one to hand — see SpotifyToken's doc for why.
         SpotifyToken.init(this)
-        recordInit.join()
         // Deliberately on the main thread: each of these registers a
         // ProcessLifecycleOwner observer, which Android refuses off main.
-        // The join above guarantees PlaylistSync reads a loaded Downloads record.
+        // PlaylistSync waits for the Downloads record itself, before its first check.
         PlaylistSync.init(this)
         com.music.bitchord.download.TranslateAhead.init(this)
         com.music.bitchord.download.ExchangeRates.init(this)

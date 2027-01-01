@@ -121,7 +121,7 @@ object Waveforms {
         scope.launch {
             try {
                 while (AppSettings.waveformSeekBar.value) {
-                    val next = Downloads.saved.value.keys.firstOrNull { id ->
+                    val next = Downloads.savedNow.keys.firstOrNull { id ->
                         id !in failed && downloadedFile(id)?.isFile == false
                     } ?: break
                     analyzeDownloaded(next)
@@ -182,7 +182,7 @@ object Waveforms {
         val id = videoId?.takeIf { it.isNotBlank() && !it.contains("://") } ?: return
         if (!AppSettings.waveformSeekBar.value || !AppSettings.waveformPlayed.value) return
         playingJob = scope.launch {
-            if (known(id) || id in failed || id in Downloads.saved.value) return@launch
+            if (known(id) || id in failed || id in Downloads.savedNow) return@launch
             val target = playedFile(id) ?: return@launch
             val waitUntil = System.currentTimeMillis() + CACHE_WAIT_MS
             while (System.currentTimeMillis() < waitUntil && AppSettings.waveformSeekBar.value && AppSettings.waveformPlayed.value) {

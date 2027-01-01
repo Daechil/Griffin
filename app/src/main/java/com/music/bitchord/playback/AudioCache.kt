@@ -1480,7 +1480,7 @@ object AudioCache {
             // fetching a second copy of a file the listener deliberately saved,
             // then cache it under a key playback is never going to ask for —
             // it plays the download instead. See [Song.toMediaItem].
-            .filter { it !in Downloads.saved.value }
+            .filter { it !in Downloads.savedNow }
         // With substitution possible, only the *bytes* half drops out. Read-
         // ahead builds its own spec below from an id alone and carries none of
         // the title and artist a substitution is matched on — so it resolves
@@ -1633,7 +1633,7 @@ object AudioCache {
             directJob?.cancel()
             // A source-backed row resolves through its own source when opened, and
             // a downloaded or reverted track never reads this entry at all.
-            if (SourceRegistry.parseTrackKey(id) != null || id in Downloads.saved.value || OriginalVersion.isPinned(id)) {
+            if (SourceRegistry.parseTrackKey(id) != null || id in Downloads.savedNow || OriginalVersion.isPinned(id)) {
                 directJob = null
                 return
             }

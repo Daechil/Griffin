@@ -3077,7 +3077,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             // the same prefix, and its page should read as the album it is.
             browseId.startsWith(Downloads.PLAYLIST_PREFIX) ->
                 Downloads.recordIdOf(browseId)
-                    ?.let { Downloads.collections.value[it] }
+                    ?.let { Downloads.collectionsNow[it] }
                     ?.takeIf { !it.playlist }
                     ?.let { BrowseType.ALBUM }
                     ?: BrowseType.PLAYLIST
@@ -3222,7 +3222,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             // YouTube or Apple ever lends it a cover. It takes the cover and
             // credit its own card had instead.
             if (local is UiState.Success) {
-                val record = Downloads.recordIdOf(browseId)?.let { Downloads.collections.value[it] }
+                val record = Downloads.recordIdOf(browseId)?.let { Downloads.collectionsNow[it] }
                 val group = LocalGroups.groupOf(browseId, local.data)
                 if (thumbnailUrl == null) artwork = record?.thumbnailUrl ?: group?.thumbnailUrl
                 if (subtitle.isBlank()) credit = (record?.subtitle ?: group?.subtitle)?.ifBlank { null }
@@ -3790,7 +3790,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      */
     private suspend fun downloadedCopyOf(browseId: String): List<Song> {
         val bare = browseId.removePrefix("VL")
-        val id = Downloads.collections.value.keys.firstOrNull { it.removePrefix("VL") == bare } ?: return emptyList()
+        val id = Downloads.collectionsNow.keys.firstOrNull { it.removePrefix("VL") == bare } ?: return emptyList()
         return Downloads.getCollectionSongs(getApplication(), id)
     }
 

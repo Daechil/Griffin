@@ -2326,7 +2326,7 @@ private fun BitChordApp(
     // track, which is not a release however many of them are asked for one at a
     // time.
     val startDownload: (List<Song>, DownloadTarget?) -> Unit = { requested, from ->
-        val saved = Downloads.saved.value
+        val saved = Downloads.savedNow
         // Already on disk, and already queued or running: neither needs asking
         // again. What's left is what a tap on "Download" actually means.
         //

@@ -46,7 +46,7 @@ object DownloadTranslations {
         // store too, so one translated before this existed — or before its
         // download — is kept from its next play.
         LyricsTranslation.keepTranslationFor = { trackId ->
-            AppSettings.keepDownloadTranslations.value && Downloads.saved.value.containsKey(trackId)
+            AppSettings.keepDownloadTranslations.value && Downloads.savedNow.containsKey(trackId)
         }
         // Songs gathered before the app last closed go up now.
         gatherScope.launch {

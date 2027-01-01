@@ -26,7 +26,7 @@ class OfflineExplicitMetadataTest {
     private val createdPlaylists = mutableListOf<String>()
 
     @Suppress("UNCHECKED_CAST")
-    private val records = Downloads::class.java.getDeclaredField("_savedMetadata")
+    private val records = Downloads::class.java.getDeclaredField("metadataFlow")
         .apply { isAccessible = true }.get(Downloads) as MutableStateFlow<Map<String, SavedSongMetadata>>
     private val prefs = Downloads::class.java.getDeclaredField("prefs").apply { isAccessible = true }
 

@@ -79,7 +79,7 @@ class DownloadService : Service() {
             // Records the id without starting a drain: this request is the user
             // asking for everything in flight to stop.
             supervisor.onStartCommand(startId, drain = false)
-            Downloads.active.value.keys.toList().forEach(Downloads::cancel)
+            Downloads.cancelAll()
             supervisor.cancelAll()
             return START_NOT_STICKY
         }

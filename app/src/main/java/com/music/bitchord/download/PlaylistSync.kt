@@ -230,15 +230,17 @@ object PlaylistSync {
         // repeat that check.
         if (approved || likedOnly) running.lock() else if (!running.tryLock()) return
         try {
+            // A check can start with the process, before the record of what is downloaded is in.
+            Downloads.awaitLoaded()
             if (!storageWritable(context)) return
             var whole = true
             if (!likedOnly && AppSettings.syncDownloadedPlaylists.value) {
-                for (id in Downloads.collections.value.keys) {
+                for (id in Downloads.collectionsNow.keys) {
                     if (!AppSettings.syncDownloadedPlaylists.value || !AppSettings.downloadsAllowedNow) {
                         whole = false
                         break
                     }
-                    val record = Downloads.collections.value[id] ?: continue
+                    val record = Downloads.collectionsNow[id] ?: continue
                     val browseId = syncableBrowseId(record) ?: continue
                     // Its own pass below while that setting is on.
                     if (browseId == YtMusicRepository.LIKED_MUSIC && AppSettings.downloadLikedSongs.value) continue
@@ -273,7 +275,7 @@ object PlaylistSync {
      * @return whether the list was read to its end.
      */
     private suspend fun checkLiked(context: Context, approved: Boolean, newestOnly: Boolean): Boolean {
-        val existing = Downloads.collections.value[YtMusicRepository.LIKED_MUSIC]
+        val existing = Downloads.collectionsNow[YtMusicRepository.LIKED_MUSIC]
         val listing = if (newestOnly && existing != null) {
             val page = YtMusicRepository.browseSongs(YtMusicRepository.LIKED_MUSIC).getOrNull()
                 ?: return false
@@ -329,7 +331,7 @@ object PlaylistSync {
         }
         // Already on the device for some other reason: joins the playlist
         // without being fetched again.
-        val saved = Downloads.saved.value
+        val saved = Downloads.savedNow
         val (onDevice, missing) = fresh.partition { it.videoId in saved }
         val cover = listing.cover ?: record.thumbnailUrl?.takeIf { it.startsWith("http") }
         val fetch = missing.map { song ->
@@ -341,7 +343,7 @@ object PlaylistSync {
 
         // Read again: the listener may have deleted this download meanwhile, and
         // writing the record back would bring it back from the dead.
-        val current = Downloads.collections.value[record.id] ?: record.takeIf { create } ?: return
+        val current = Downloads.collectionsNow[record.id] ?: record.takeIf { create } ?: return
         val order = listingToRecord(listing.songs, current, handled)
         Downloads.rememberCollection(
             DownloadTarget(
@@ -353,7 +355,7 @@ object PlaylistSync {
             ),
             order,
         )
-        val arrived = missing.count { it.videoId in handled && it.videoId in Downloads.saved.value }
+        val arrived = missing.count { it.videoId in handled && it.videoId in Downloads.savedNow }
         if (announce && arrived > 0) post(context, notification, doneNotification(context, record.title, arrived))
     }
 

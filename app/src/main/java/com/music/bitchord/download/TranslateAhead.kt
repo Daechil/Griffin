@@ -877,7 +877,7 @@ object TranslateAhead {
 
     private suspend fun prepare(app: Context, job: Job) {
         if (!available()) return
-        val saved = Downloads.saved.value
+        val saved = Downloads.savedNow
         pauseUnsentTracks(job.id)
         val pending = Pending()
         var stopped: ClaudeFailure? = null

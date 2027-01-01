@@ -16,6 +16,7 @@ import androidx.work.OutOfQuotaPolicy
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import com.music.bitchord.data.ProgressThrottle
+import com.music.bitchord.data.StoreGate
 import com.music.bitchord.data.innertube.StreamResolver
 import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.settings.AppSettings
@@ -52,6 +53,7 @@ import kotlinx.serialization.json.Json
 import java.io.OutputStream
 import java.io.File
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.TimeUnit
 
 /** Where a track is between "not on this device" and "on it". */
@@ -91,6 +93,9 @@ object Downloads {
     private const val KEY_SAVED_METADATA = "downloaded_tracks_metadata"
     private const val KEY_SAVED_COLLECTIONS = "downloaded_collections"
     private const val KEY_PENDING_JOBS = "pending_download_jobs_v1"
+
+    /** Called off, and maybe still in [KEY_PENDING_JOBS]; see [callOff]. */
+    private const val KEY_CANCELLED_JOBS = "download_cancelled_jobs"
     private const val RECOVERY_WORK = "download-recovery"
     private const val RECOVERY_PERIODIC_WORK = "download-recovery-periodic"
 
@@ -128,16 +133,46 @@ object Downloads {
 
     private val pendingJobs = LinkedHashMap<String, PendingDownload>()
 
-    private val _saved = MutableStateFlow<Map<String, String>>(emptyMap())
+    /**
+     * The record is read in the background at launch, and everything that asks it something or adds to it
+     * waits for that here: an answer from an empty record streams a downloaded song, and an edit to one
+     * would be written over the real one. Only [saved] and [collections] don't wait; they fill in.
+     */
+    private val gate = StoreGate()
 
-    /** videoId to the uri of the file saved for it. */
-    val saved: StateFlow<Map<String, String>> = _saved.asStateFlow()
+    private val savedFlow = MutableStateFlow<Map<String, String>>(emptyMap())
+    private val _saved: MutableStateFlow<Map<String, String>>
+        get() {
+            gate.await()
+            return savedFlow
+        }
 
-    private val _savedMetadata = MutableStateFlow<Map<String, SavedSongMetadata>>(emptyMap())
+    /** videoId to the uri of the file saved for it; empty until the record is in. To ask it something, [savedNow]. */
+    val saved: StateFlow<Map<String, String>> = savedFlow.asStateFlow()
+
+    /** [saved] once the record is in. */
+    val savedNow: Map<String, String> get() = _saved.value
+
+    private val metadataFlow = MutableStateFlow<Map<String, SavedSongMetadata>>(emptyMap())
+    private val _savedMetadata: MutableStateFlow<Map<String, SavedSongMetadata>>
+        get() {
+            gate.await()
+            return metadataFlow
+        }
 
     internal fun savedMetadataSnapshot(): Map<String, SavedSongMetadata> = _savedMetadata.value
 
-    private val _collections = MutableStateFlow<Map<String, SavedCollection>>(emptyMap())
+    private val collectionsFlow = MutableStateFlow<Map<String, SavedCollection>>(emptyMap())
+    private val _collections: MutableStateFlow<Map<String, SavedCollection>>
+        get() {
+            gate.await()
+            return collectionsFlow
+        }
+
+    /** [collections] once the record is in. */
+    val collectionsNow: Map<String, SavedCollection> get() = _collections.value
+
+    suspend fun awaitLoaded() = gate.ready()
 
     /**
      * The releases that were downloaded *as* releases, by the id they were asked
@@ -148,7 +183,7 @@ object Downloads {
      * snapshot and has to be retaken when this changes — see
      * [collectionsAmong], which is what turns it into something drawable.
      */
-    val collections: StateFlow<Map<String, SavedCollection>> = _collections.asStateFlow()
+    val collections: StateFlow<Map<String, SavedCollection>> = collectionsFlow.asStateFlow()
 
     /** Waiting, in the order asked for. Guarded by [lock]. */
     private val pending = LinkedHashMap<String, Song>()
@@ -184,9 +219,15 @@ object Downloads {
     internal val enqueueDispatcher: CoroutineDispatcher
         get() = enqueueScope.coroutineContext[ContinuationInterceptor] as CoroutineDispatcher
 
+    /** Returns at once: three JSON blobs the size of the listener's library are decoded in the background. */
     fun init(context: Context) {
-        appContext = context.applicationContext
-        prefs = context.getSharedPreferences("bitchord_settings", Context.MODE_PRIVATE)
+        val app = context.applicationContext
+        appContext = app
+        open(recover = { scheduleRecovery(app) }) { app.getSharedPreferences("bitchord_settings", Context.MODE_PRIVATE) }
+    }
+
+    internal fun open(recover: () -> Unit = {}, store: () -> SharedPreferences) = gate.load("startup-records") {
+        prefs = store()
         _saved.value = runCatching {
             json.decodeFromString(serializer, prefs.getString(KEY_SAVED, null) ?: "{}")
         }.getOrDefault(emptyMap())
@@ -197,7 +238,10 @@ object Downloads {
             json.decodeFromString(collectionSerializer, prefs.getString(KEY_SAVED_COLLECTIONS, null) ?: "{}")
         }.getOrDefault(emptyMap())
 
+        // Called off just before the app died, with the journal still naming them.
+        val calledOff = prefs.getStringSet(KEY_CANCELLED_JOBS, null).orEmpty().toSet()
         val restored = DownloadJobCodec.decode(prefs.getString(KEY_PENDING_JOBS, null))
+            .filterNot { it.videoId in calledOff }
         if (restored.isNotEmpty()) {
             synchronized(lock) {
                 pendingJobs.clear()
@@ -209,12 +253,19 @@ object Downloads {
             }
             _active.update { active -> active + restored.associate { it.videoId to DownloadState.Queued } }
             restored.forEach { DownloadSession.queued(it.toSong(), it.from) }
-            scheduleRecovery(context.applicationContext)
+            recover()
             Log.d(TAG, "restored ${restored.size} pending download job(s)")
+        }
+        if (calledOff.isNotEmpty()) {
+            synchronized(lock) { cancelled += calledOff }
+            persistPending()
         }
     }
 
-    internal fun hasPersistedJobs(): Boolean = synchronized(lock) { pendingJobs.isNotEmpty() }
+    internal fun hasPersistedJobs(): Boolean {
+        gate.await()
+        return synchronized(lock) { pendingJobs.isNotEmpty() }
+    }
 
     /** Set by [DownloadService] for its lifetime. */
     @Volatile
@@ -243,17 +294,49 @@ object Downloads {
 
     private var appContext: Context? = null
 
-    private fun persistPendingLocked() {
+    /** Ids called off whose journal is not down yet. Guarded by [lock], and so is every write of it. */
+    private val cancelled = LinkedHashSet<String>()
+
+    /** One journal written at a time, each from what is newest when its turn comes. Never taken inside [lock]. */
+    private val journalLock = Any()
+    private val journalDue = AtomicBoolean(false)
+
+    /** Writes the journal and waits until it reaches disk. Off the main thread. */
+    private fun persistPending() {
         if (!::prefs.isInitialized) return
-        prefs.edit()
-            .putString(KEY_PENDING_JOBS, DownloadJobCodec.encode(pendingJobs.values))
-            .commit()
-        // Nothing left to recover: stop the 15-minute safety net, or it would
-        // wake the app for the rest of the install after the first download.
-        if (pendingJobs.isEmpty()) {
-            appContext?.let { context ->
-                runCatching { WorkManager.getInstance(context).cancelUniqueWork(RECOVERY_PERIODIC_WORK) }
+        synchronized(journalLock) {
+            journalDue.set(false)
+            val (jobs, settled) = synchronized(lock) { pendingJobs.values.toList() to cancelled.toList() }
+            prefs.edit().putString(KEY_PENDING_JOBS, DownloadJobCodec.encode(jobs)).commit()
+            synchronized(lock) { if (cancelled.removeAll(settled.toSet())) noteCancelledLocked() }
+            // Nothing left to recover: stop the 15-minute safety net, or it would
+            // wake the app for the rest of the install after the first download.
+            if (jobs.isEmpty()) {
+                appContext?.let { context ->
+                    runCatching { WorkManager.getInstance(context).cancelUniqueWork(RECOVERY_PERIODIC_WORK) }
+                }
             }
+        }
+    }
+
+    private fun noteCancelledLocked() {
+        if (!::prefs.isInitialized) return
+        prefs.edit().putStringSet(KEY_CANCELLED_JOBS, cancelled.toHashSet()).apply()
+    }
+
+    /**
+     * Takes [videoId] out of the journal without waiting for the disk, for the main thread. The journal is
+     * written once for however many are called off together; until it is, a short list of the ids called off
+     * is what keeps them from coming back should the app die first.
+     */
+    private fun callOff(videoId: String) {
+        synchronized(lock) {
+            if (pendingJobs.remove(videoId) == null) return
+            cancelled += videoId
+            noteCancelledLocked()
+        }
+        if (journalDue.compareAndSet(false, true)) {
+            enqueueScope.launch { if (journalDue.get()) persistPending() }
         }
     }
 
@@ -338,8 +421,9 @@ object Downloads {
             // Persist before scheduling. A process death between these two
             // operations leaves recoverable work, never an invisible queued row.
             pendingJobs[id] = PendingDownload.from(song, from)
-            persistPendingLocked()
+            if (cancelled.remove(id)) noteCancelledLocked()
         }
+        persistPending()
         _active.update { it + (id to DownloadState.Queued) }
         DownloadSession.queued(song, from)
         // Marked before the recovery work is enqueued, so the worker it starts
@@ -360,7 +444,6 @@ object Downloads {
             synchronized(lock) {
                 pending.remove(id)
                 pendingJobs.remove(id)
-                persistPendingLocked()
             }
             fail(id, "Downloads can't start right now")
         }
@@ -402,17 +485,25 @@ object Downloads {
      * told to run is no longer wanted, and stops it on arrival.
      */
     fun cancel(videoId: String) {
+        gate.await()
         val job = synchronized(lock) {
             pending.remove(videoId)
             if (videoId !in running) return@synchronized null
             running.remove(videoId)
         }
         job?.cancel()
-        clear(videoId)
+        callOff(videoId)
+        _active.update { it - videoId }
         // A download the user called off is not something they need reminding to
         // check on, so it leaves the manager rather than sitting in it as a
         // permanent "cancelled" row.
         DownloadSession.forget(videoId)
+    }
+
+    /** Everything queued or running; waits for the record, which may still hold a queue from before. */
+    internal fun cancelAll() {
+        gate.await()
+        _active.value.keys.toList().forEach(::cancel)
     }
 
     /**
@@ -432,6 +523,7 @@ object Downloads {
      *   never reached, is not among them.
      */
     internal suspend fun downloadNow(context: Context, songs: List<Song>, from: String?): Set<String> {
+        gate.ready()
         val handled = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
         val claimed = synchronized(lock) {
             songs.filter { song ->
@@ -1103,11 +1195,14 @@ object Downloads {
      * instant where a track is in neither the queue nor the running slot and a
      * [cancel] for it would quietly do nothing.
      */
-    internal fun takeNext(): Song? = synchronized(lock) {
-        val entry = pending.entries.firstOrNull() ?: return null
-        pending.remove(entry.key)
-        running[entry.key] = null
-        entry.value
+    internal fun takeNext(): Song? {
+        gate.await()
+        return synchronized(lock) {
+            val entry = pending.entries.firstOrNull() ?: return null
+            pending.remove(entry.key)
+            running[entry.key] = null
+            entry.value
+        }
     }
 
     /** Attach the job fetching [videoId], unless it has been cancelled meanwhile. */
@@ -1126,7 +1221,10 @@ object Downloads {
     }
 
     /** Whether anything is still queued or in flight — see [DownloadService]'s workers. */
-    internal fun busy(): Boolean = synchronized(lock) { pending.isNotEmpty() || running.isNotEmpty() }
+    internal fun busy(): Boolean {
+        gate.await()
+        return synchronized(lock) { pending.isNotEmpty() || running.isNotEmpty() }
+    }
 
     /**
      * The service is gone, so nothing is running any more.
@@ -1146,6 +1244,7 @@ object Downloads {
      * interrupted as before.
      */
     internal fun onStopped(context: Context) {
+        gate.await()
         val (recoverable, abandoned) = synchronized(lock) {
             val ids = LinkedHashSet(pending.keys)
             ids += running.keys
@@ -1852,16 +1951,16 @@ object Downloads {
     private fun clear(videoId: String) {
         synchronized(lock) {
             pendingJobs.remove(videoId)
-            persistPendingLocked()
         }
+        persistPending()
         _active.update { it - videoId }
     }
 
     private fun fail(videoId: String, reason: String) {
         synchronized(lock) {
             pendingJobs.remove(videoId)
-            persistPendingLocked()
         }
+        persistPending()
         _active.update { it + (videoId to DownloadState.Failed(reason)) }
         DownloadSession.failed(videoId, reason)
     }
@@ -1956,7 +2055,9 @@ object Downloads {
 
     /** Dropped when the sheet is reopened; a failure is worth showing once. */
     fun dismissFailure(videoId: String) {
-        if (_active.value[videoId] is DownloadState.Failed) clear(videoId)
+        if (_active.value[videoId] !is DownloadState.Failed) return
+        callOff(videoId)
+        _active.update { it - videoId }
     }
 
     private const val KEY_SAVED = "downloaded_tracks"
