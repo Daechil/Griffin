@@ -9,7 +9,9 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.OkHttpClient
 import okhttp3.Request
+import java.io.IOException
 import java.util.Base64
 import java.util.Locale
 
@@ -36,6 +38,42 @@ object AppleMusicCanvas {
     private const val AMP = "https://amp-api.music.apple.com/v1/catalog"
     private const val WEB_PLAYER = "https://music.apple.com/us/browse"
 
+    /** A seam for JVM unit tests. */
+    internal var client: () -> OkHttpClient = { Http.client }
+
+    internal fun resetForTest() {
+        client = { Http.client }
+        cachedToken = null
+        tokenExpiresAtMs = 0L
+        retryTokenAfterMs = 0L
+        quietUntilMs = 0L
+        rejected.clear()
+    }
+
+    /** KO: nothing is asked of Apple before this, once it has answered 429. */
+    @Volatile
+    private var quietUntilMs = 0L
+
+    /**
+     * KO: one read of Apple's. Null is a 404, the only refusal that says something about what was asked for.
+     * Any other failure throws, so [CanvasRepository] does not remember it as "no cover".
+     */
+    private fun read(url: String, headers: Map<String, String>, onUnauthorized: () -> Unit = {}): String? {
+        if (CanvasRepository.clock() < quietUntilMs) throw IOException("Apple Music asked for a pause")
+        val request = Request.Builder().url(url).apply { headers.forEach { (name, value) -> header(name, value) } }.build()
+        return client().newCall(request).execute().use { response ->
+            if (response.isSuccessful) return@use response.body.string()
+            when (response.code) {
+                404 -> return@use null
+                401 -> onUnauthorized()
+                429 -> quietUntilMs = CanvasRepository.clock() + QUIET_MS
+            }
+            throw IOException("Apple Music answered ${response.code}")
+        }
+    }
+
+    private const val QUIET_MS = 60_000L
+
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
 
     /** Motion artwork is per storefront; use the device's if it looks sane. */
@@ -44,7 +82,7 @@ object AppleMusicCanvas {
     }
 
     fun search(title: String, artist: String, album: String?): CanvasArtwork? {
-        val bearer = token() ?: return null
+        val bearer = token()
 
         // The catalog search is term-based, so fold everything we know into
         // the term — an artist name alone pulls in their whole discography and
@@ -79,6 +117,7 @@ object AppleMusicCanvas {
             score to song
         }.sortedByDescending { it.first }
 
+        var failure: IOException? = null
         for ((score, song) in ranked) {
             if (score < MIN_SCORE) {
                 Log.d(TAG, "no hit scored above $MIN_SCORE for '$title' (best was $score)")
@@ -103,8 +142,16 @@ object AppleMusicCanvas {
             }
 
             val albumId = albumId(song) ?: continue
-            fetchAlbum(albumId, bearer, songName, songArtist)?.let { return it }
+            // KO: one album out of reach leaves the next hit its turn, but not a settled "no cover".
+            val found = try {
+                fetchAlbum(albumId, bearer, songName, songArtist)
+            } catch (e: IOException) {
+                failure = e
+                null
+            }
+            if (found != null) return found
         }
+        failure?.let { throw it }
         return null
     }
 
@@ -115,7 +162,7 @@ object AppleMusicCanvas {
      * search result, so there is no second lookup to resolve an id first.
      */
     fun searchAlbum(album: String, artist: String): CanvasArtwork? {
-        val bearer = token() ?: return null
+        val bearer = token()
         val term = if (album.contains(artist, ignoreCase = true)) album else "$artist $album"
 
         val url = "$AMP/$storefront/search".toHttpUrl().newBuilder()
@@ -351,22 +398,36 @@ object AppleMusicCanvas {
      * A failed scrape backs off for [TOKEN_RETRY_MS] rather than retrying per
      * track: if Apple has changed the page shape, hammering it on every skip
      * fixes nothing and makes every canvas lookup pay for the round trip.
+     *
+     * KO: throws when there is no token to be had, which says nothing about any cover. A page that
+     * couldn't be read at all is tried again after [QUIET_MS].
      */
     @Synchronized
-    private fun token(): String? {
+    private fun token(): String {
         val now = System.currentTimeMillis()
         cachedToken?.let { if (now < tokenExpiresAtMs - 60_000) return it }
-        if (now < retryTokenAfterMs) return null
+        val uptime = CanvasRepository.clock()
+        if (uptime < retryTokenAfterMs) throw IOException("no web player token yet")
 
-        val html = canvasGet(WEB_PLAYER, mapOf("User-Agent" to CANVAS_UA))
+        val html = try {
+            read(WEB_PLAYER, mapOf("User-Agent" to CANVAS_UA))
+        } catch (e: IOException) {
+            retryTokenAfterMs = uptime + QUIET_MS
+            throw e
+        }
         val scripts = html?.let {
             Regex("""/assets/index(?:-legacy)?[~-][A-Za-z0-9_-]+\.js""")
                 .findAll(it).map(MatchResult::value).distinct().toList()
         }.orEmpty()
 
+        var unread = false
         for (path in scripts) {
-            val script = canvasGet("https://music.apple.com$path", mapOf("User-Agent" to CANVAS_UA))
-                ?: continue
+            val script = try {
+                read("https://music.apple.com$path", mapOf("User-Agent" to CANVAS_UA))
+            } catch (e: IOException) {
+                unread = true
+                null
+            } ?: continue
             val candidates = Regex("""ey[A-Za-z0-9_-]+\.ey[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+""")
                 .findAll(script)
                 .map(MatchResult::value)
@@ -388,8 +449,8 @@ object AppleMusicCanvas {
         }
 
         Log.w(TAG, "no usable web player token in ${scripts.size} bundle(s); backing off")
-        retryTokenAfterMs = now + TOKEN_RETRY_MS
-        return null
+        retryTokenAfterMs = uptime + if (unread) QUIET_MS else TOKEN_RETRY_MS
+        throw IOException("no web player token")
     }
 
     private const val TOKEN_RETRY_MS = 30L * 60 * 1000
@@ -400,29 +461,15 @@ object AppleMusicCanvas {
      * the next lookup re-scrapes and picks a different one — the alternative
      * is being locked out until the app restarts.
      */
-    private fun get(url: String, bearer: String): String? {
-        val request = Request.Builder().url(url).apply {
-            authHeaders(bearer).forEach { (name, value) -> header(name, value) }
-        }.build()
-        return runCatching {
-            Http.client.newCall(request).execute().use { response ->
-                when {
-                    response.isSuccessful -> response.body.string()
-                    response.code == 401 -> {
-                        Log.w(TAG, "token rejected by the catalog API; will re-scrape")
-                        synchronized(this) {
-                            rejected += bearer
-                            if (cachedToken == bearer) {
-                                cachedToken = null
-                                tokenExpiresAtMs = 0L
-                            }
-                        }
-                        null
-                    }
-                    else -> null
-                }
+    private fun get(url: String, bearer: String): String? = read(url, authHeaders(bearer)) {
+        Log.w(TAG, "token rejected by the catalog API; will re-scrape")
+        synchronized(this) {
+            rejected += bearer
+            if (cachedToken == bearer) {
+                cachedToken = null
+                tokenExpiresAtMs = 0L
             }
-        }.getOrNull()
+        }
     }
 
     /** The web player's token names itself in the header `kid` and payload `iss`. */
