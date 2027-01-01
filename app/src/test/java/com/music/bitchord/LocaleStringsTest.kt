@@ -114,6 +114,9 @@ class LocaleStringsTest(private val tag: String) {
             "replay_year_unmute",
             "show_best_part",
             "show_best_part_subtitle",
+            // Marked untranslatable upstream; KO translates them (values-ko), the rest stay English.
+            "spotify_import_language_hint",
+            "spotify_import_language_preference",
         )
 
         /**
@@ -142,7 +145,8 @@ class LocaleStringsTest(private val tag: String) {
         val localeFile = File(resDir, "values-$qualifier/strings.xml")
         assertTrue("values-$qualifier/strings.xml must exist (for language tag $tag)", localeFile.exists())
 
-        val missingKeys = baseKeys - translatableKeys(parse(localeFile)) - UPSTREAM_UNTRANSLATED
+        val excused = if (tag == "ko") UPSTREAM_UNTRANSLATED.filterNot { it.startsWith("spotify_import_") }.toSet() else UPSTREAM_UNTRANSLATED
+        val missingKeys = baseKeys - translatableKeys(parse(localeFile)) - excused
         assertTrue(
             "values-$qualifier/strings.xml (language $tag) is missing ${missingKeys.size} keys from values/strings.xml: $missingKeys",
             missingKeys.isEmpty(),

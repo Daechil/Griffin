@@ -13,6 +13,7 @@ import kotlinx.coroutines.sync.withLock
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStream
+import java.net.URI
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
@@ -99,8 +100,69 @@ object MediaTagger {
             Log.d(TAG, "no artwork url for ${track.videoId}; saving it without a cover")
             return null
         }
-        cachedArtwork(context, thumbnailUrl)?.let { return it }
-        return fetchCover(track)
+        return artworkFrom(File(context.filesDir, "download-artwork"), track) { fetchCover(it, track.videoId) }
+    }
+
+    /**
+     * KO: [track]'s cover: the copy already saved in [folder] if it is a whole picture, or the web's.
+     *
+     * A song saved before carries its saved cover's `file://` address, which no web request can
+     * open. Only files of [folder] are read; when that one is gone or broken, the song's own
+     * YouTube thumbnail stands in.
+     */
+    internal fun artworkFrom(
+        folder: File,
+        track: Song,
+        decodes: (ByteArray) -> Boolean = ::decodes,
+        fetch: (url: String) -> Artwork?,
+    ): Artwork? {
+        val url = track.thumbnailUrl ?: return null
+        if (!url.startsWith("file:", ignoreCase = true)) {
+            return readSavedCover(File(folder, artworkName(url)), decodes) ?: track.artworkAt(1200)?.let(fetch)
+        }
+        savedCoverFile(folder, url)?.let { readSavedCover(it, decodes) }?.let { return it }
+        if (!YOUTUBE_ID.matches(track.videoId)) return null
+        return YOUTUBE_COVERS.firstNotNullOfOrNull { fetch("https://i.ytimg.com/vi/${track.videoId}/$it.jpg") }
+    }
+
+    private val YOUTUBE_ID = Regex("[A-Za-z0-9_-]{11}")
+
+    /** Largest first; only the last is there for every video. */
+    private val YOUTUBE_COVERS = listOf("maxresdefault", "hqdefault")
+
+    /** The file [url] names, only if it sits in [folder] itself once links and `..` are followed. */
+    private fun savedCoverFile(folder: File, url: String): File? = runCatching {
+        val uri = URI(url)
+        if (uri.rawAuthority != null) return null
+        File(uri.path).canonicalFile.takeIf { it.parentFile == folder.canonicalFile }
+    }.getOrNull()
+
+    /** [file] as a cover, or null when it is missing, over [MAX_COVER_BYTES], cut short or no picture. */
+    private fun readSavedCover(file: File, decodes: (ByteArray) -> Boolean): Artwork? = runCatching {
+        if (!file.isFile || file.length() > MAX_COVER_BYTES) return null
+        file.inputStream().use { readBounded(it, MAX_COVER_BYTES) }
+            ?.takeIf { isWholeJpeg(it) && decodes(it) }
+            ?.let { Artwork(it, "image/jpeg") }
+    }.getOrNull()
+
+    /** Android draws a JPEG cut short as far as it goes, so its end is looked for as well as its start. */
+    private fun isWholeJpeg(bytes: ByteArray): Boolean {
+        fun at(index: Int) = bytes[index].toInt() and 0xFF
+        return bytes.size > 4 && at(0) == 0xFF && at(1) == 0xD8 &&
+            at(bytes.size - 2) == 0xFF && at(bytes.size - 1) == 0xD9
+    }
+
+    private fun decodes(bytes: ByteArray): Boolean {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return false
+        // Small is enough to know it can be drawn.
+        val options = BitmapFactory.Options().apply {
+            inSampleSize = computeInSampleSize(bounds.outWidth, bounds.outHeight, COVER_MAX_SIDE / 8)
+        }
+        val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options) ?: return false
+        bitmap.recycle()
+        return true
     }
 
     /**
@@ -171,13 +233,6 @@ object MediaTagger {
         return persistArtwork(context, sourceUrl, artwork)
     }
 
-    private fun cachedArtwork(context: Context, sourceUrl: String): Artwork? = runCatching {
-        artworkFile(context, sourceUrl).takeIf { it.isFile }
-            ?.readBytes()
-            ?.takeIf { it.isNotEmpty() }
-            ?.let { Artwork(it, "image/jpeg") }
-    }.getOrNull()
-
     /**
      * Sidecars no download record points at, older than a download could still
      * be running. Deleting a track forgets its metadata but not the shared
@@ -222,12 +277,16 @@ object MediaTagger {
                 .digest(artwork?.bytes ?: byteArrayOf())
                 .joinToString("") { "%02x".format(it.toInt() and 0xFF) } + ".jpg"
         } else {
-            name = MessageDigest.getInstance("SHA-256")
-                .digest(sourceUrl.toByteArray(Charsets.UTF_8))
-                .joinToString("") { "%02x".format(it.toInt() and 0xFF) } + ".jpg"
+            name = artworkName(sourceUrl)
         }
         return File(File(context.filesDir, "download-artwork"), name)
     }
+
+    /** The sidecar's file name for the cover at [sourceUrl]. */
+    internal fun artworkName(sourceUrl: String): String =
+        MessageDigest.getInstance("SHA-256")
+            .digest(sourceUrl.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it.toInt() and 0xFF) } + ".jpg"
 
     internal suspend fun embed(
         context: Context,
@@ -512,11 +571,6 @@ object MediaTagger {
             if (read() == -1) error("file ended ${left}B before its audio frames")
             left--
         }
-    }
-
-    private fun fetchCover(track: Song): Artwork? {
-        val url = track.artworkAt(1200) ?: return null
-        return fetchCover(url, track.videoId)
     }
 
     private fun fetchCover(url: String, logId: String): Artwork? {
