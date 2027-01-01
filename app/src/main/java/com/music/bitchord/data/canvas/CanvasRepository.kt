@@ -5,12 +5,15 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.async
 import com.music.bitchord.data.DebugLog as Log
+import com.music.bitchord.data.lyrics.OriginalNames
 import com.music.bitchord.data.model.Song
+import com.music.bitchord.data.runCatchingCancellable
 import com.music.bitchord.data.settings.AppSettings
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Finds the looping video that belongs behind a track's or a release's cover
@@ -50,6 +53,16 @@ object CanvasRepository {
 
     /** Monotonic deep-sleep-aware clock seam in milliseconds for deterministic JVM unit tests. */
     internal var clock: () -> Long = SystemClock::elapsedRealtime
+
+    /** KO: what a catalogue is asked for, and what its answer is held to. */
+    private data class Asked(val title: String, val artist: String, val album: String?)
+
+    /** KO: the song's English name, out of the free lookup and its disk cache; a seam for JVM unit tests. */
+    internal var originalName: suspend (Song) -> OriginalNames.Name? =
+        { OriginalNames.forArtwork(it.videoId, it.title, it.artist) }
+
+    /** KO: how long [originalName] may hold up the lookups waiting behind [lock]. */
+    internal var nameTimeoutMs = 5_000L
 
     internal sealed interface LookupResult {
         data class Hit(val artwork: CanvasArtwork) : LookupResult
@@ -108,22 +121,54 @@ object CanvasRepository {
         val key = cacheKey("song|${song.videoId}", spotifyFirst, spotifyDisabled)
 
         return resolve(key, withAlbum = !album.isNullOrBlank()) {
-            if (spotifyFirst) {
-                firstHitOutcome(
-                    { if (AppSettings.disableSpotifyCanvas.value) null else SpotifyCanvas.search(title, artist, album) },
-                    { AppleMusicCanvas.search(title, artist, album) },
-                    { TidalCanvas.search(title, artist, album) },
-                    { CommunityCanvas.search(title, artist, album) },
-                ) { it.matches(title, artist, album) }
-            } else {
-                firstHitOutcome(
-                    { AppleMusicCanvas.search(title, artist, album) },
-                    { TidalCanvas.search(title, artist, album) },
-                    { CommunityCanvas.search(title, artist, album) },
-                    { if (AppSettings.disableSpotifyCanvas.value) null else SpotifyCanvas.search(title, artist, album) },
-                ) { it.matches(title, artist, album) }
-            }
+            val asked = Asked(title, artist, album)
+            val outcome = searchSong(asked, spotifyFirst)
+            if (outcome is LookupResult.Hit) return@resolve outcome
+            val english = englishOf(song, asked) ?: return@resolve outcome
+            val second = searchSong(english, spotifyFirst, checked = true)
+            // A source that failed under either name leaves the miss unsettled.
+            if (second is LookupResult.Hit || outcome is LookupResult.CleanMiss) second else outcome
         }
+    }
+
+    /** KO: every source in turn for one way of writing a song; [checked] as in [SpotifyCanvas.search]. */
+    private suspend fun searchSong(asked: Asked, spotifyFirst: Boolean, checked: Boolean = false): LookupResult {
+        val (title, artist, album) = asked
+        return if (spotifyFirst) {
+            firstHitOutcome(
+                { if (AppSettings.disableSpotifyCanvas.value) null else SpotifyCanvas.search(title, artist, album, checked) },
+                { AppleMusicCanvas.search(title, artist, album) },
+                { TidalCanvas.search(title, artist, album) },
+                { CommunityCanvas.search(title, artist, album) },
+            ) { it.matches(title, artist, album) }
+        } else {
+            firstHitOutcome(
+                { AppleMusicCanvas.search(title, artist, album) },
+                { TidalCanvas.search(title, artist, album) },
+                { CommunityCanvas.search(title, artist, album) },
+                { if (AppSettings.disableSpotifyCanvas.value) null else SpotifyCanvas.search(title, artist, album, checked) },
+            ) { it.matches(title, artist, album) }
+        }
+    }
+
+    /**
+     * KO: [asked] as the catalogues file it, for a song written in another script ("레몬 · 요네즈 켄시"
+     * is "Lemon · Kenshi Yonezu"). Null when there is no other name to try. An album in that script
+     * can't be compared with the English one, so it is left out, as one not known yet is.
+     */
+    private suspend fun englishOf(song: Song, asked: Asked): Asked? {
+        val name = withTimeoutOrNull(nameTimeoutMs) {
+            runCatchingCancellable { originalName(song) }.getOrNull()
+        } ?: return null
+        val title = name.title.cleaned()
+        val artist = name.artist.cleaned()
+        if (title.isBlank() || artist.isBlank()) return null
+        if (title.normalizeForMatch() == asked.title.normalizeForMatch() &&
+            artist.normalizeForMatch() == asked.artist.normalizeForMatch()
+        ) {
+            return null
+        }
+        return Asked(title, artist, asked.album?.takeUnless(OriginalNames::beyondLatin))
     }
 
     /**
@@ -146,16 +191,21 @@ object CanvasRepository {
             return@coroutineScope playing?.let { mapOf(it.source to it) }.orEmpty()
         }
         val album = song.albumName ?: playing?.album
-        fun CanvasArtwork?.ok() = this?.takeIf { it.matches(title, artist, album) }
+        val asked = Asked(title, artist, album)
+        suspend fun find(search: suspend (Asked, checked: Boolean) -> CanvasArtwork?): CanvasArtwork? {
+            suspend fun ask(what: Asked, checked: Boolean) = runCatchingCancellable { search(what, checked) }.getOrNull()
+                ?.takeIf { it.matches(what.title, what.artist, what.album) }
+            return ask(asked, false) ?: englishOf(song, asked)?.let { ask(it, true) }
+        }
         val apple = async(Dispatchers.IO) {
             if (playing?.source == CanvasSource.APPLE) playing
-            else runCatching { AppleMusicCanvas.search(title, artist, album) }.getOrNull().ok()
+            else find { it, _ -> AppleMusicCanvas.search(it.title, it.artist, it.album) }
         }
         val spotify = async(Dispatchers.IO) {
             when {
                 AppSettings.disableSpotifyCanvas.value -> null
                 playing?.source == CanvasSource.SPOTIFY -> playing
-                else -> runCatching { SpotifyCanvas.search(title, artist, album) }.getOrNull().ok()
+                else -> find { it, checked -> SpotifyCanvas.search(it.title, it.artist, it.album, checked) }
             }
         }
         buildMap {

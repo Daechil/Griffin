@@ -1,0 +1,265 @@
+package com.music.bitchord.data.canvas
+
+import com.music.bitchord.data.Http
+import com.music.bitchord.data.lyrics.OriginalNames
+import com.music.bitchord.data.model.Song
+import com.music.bitchord.data.settings.AppSettings
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import okhttp3.HttpUrl
+import okhttp3.Interceptor
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import java.util.Base64
+import java.util.concurrent.CopyOnWriteArrayList
+
+/**
+ * KO: whole lookups of a song written in Hangul, against made-up Apple, Tidal and Spotify servers
+ * that file it under its English name. What the English name is, is [OriginalNames.forArtwork]'s test.
+ */
+class CanvasOriginalNameTest {
+
+    private data class Row(val title: String, val artist: String, val album: String? = null)
+
+    private val lemon = OriginalNames.Name("Lemon", "Kenshi Yonezu")
+    private val song = Song("SX_ViT4Ra7k", "레몬", "요네즈 켄시", thumbnailUrl = null)
+
+    /** Each catalogue's rows, all of them answered to a search with an English name alone. */
+    private var apple = emptyList<Row>()
+    private var tidal = emptyList<Row>()
+    private var spotify = emptyList<Row>()
+    private var answersHangul = false
+
+    private val asked = CopyOnWriteArrayList<HttpUrl>()
+    private var namesAsked = 0
+
+    private val interceptors = Http.client.javaClass.getDeclaredField("interceptors").apply { isAccessible = true }
+    private val interceptorsBefore = interceptors.get(Http.client)
+    private val nameBefore = CanvasRepository.originalName
+    private val harvesterBefore = SpotifyToken.harvester
+    private val cookieBefore = AppSettings.spotifySpdcToken.value
+    private val disabledBefore = AppSettings.disableSpotifyCanvas.value
+
+    @Before
+    fun setUp() {
+        interceptors.set(Http.client, listOf(Interceptor { chain ->
+            val url = chain.request().url
+            asked += url
+            val body = answer(url)
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1)
+                .code(if (body == null) 404 else 200).message("fake")
+                .body(body.orEmpty().toResponseBody("text/plain".toMediaType())).build()
+        }))
+        CanvasRepository.clearCacheForTest()
+        CanvasRepository.clock = { 1_000L }
+        AppSettings.disableSpotifyCanvas.value = true
+        named { lemon }
+    }
+
+    @After
+    fun tearDown() {
+        interceptors.set(Http.client, interceptorsBefore)
+        CanvasRepository.originalName = nameBefore
+        CanvasRepository.nameTimeoutMs = 5_000
+        CanvasRepository.clearCacheForTest()
+        AppSettings.spotifySpdcToken.value = cookieBefore
+        AppSettings.disableSpotifyCanvas.value = disabledBefore
+        SpotifyToken.harvester = harvesterBefore
+    }
+
+    private fun named(answer: suspend (Song) -> OriginalNames.Name?) {
+        namesAsked = 0
+        CanvasRepository.originalName = { namesAsked++; answer(it) }
+    }
+
+    private fun searches(host: String) = asked.filter { it.host == host && it.encodedPath.endsWith("/search") }
+    private val appleSearches get() = searches("amp-api.music.apple.com").map { it.queryParameter("term") }
+    private val tidalSearches get() = searches("api.tidal.com").map { it.queryParameter("query") }
+    private val spotifySearches get() = searches("api.spotify.com").map { it.queryParameter("q") }
+
+    private fun answer(url: HttpUrl): String? {
+        fun rows(rows: List<Row>, query: String?) = if (answersHangul || "Kenshi Yonezu" in query.orEmpty()) rows else emptyList()
+        return when {
+            url.host == "music.apple.com" && url.encodedPath == "/us/browse" -> "/assets/index-fake.js"
+            url.host == "music.apple.com" -> {
+                fun part(json: String) = Base64.getUrlEncoder().withoutPadding().encodeToString(json.toByteArray())
+                "\"${part("""{"kid":"WebPlayKid"}""")}.${part("""{"exp":4102444800}""")}.c2ln\""
+            }
+            url.host == "amp-api.music.apple.com" -> rows(apple, url.queryParameter("term")).joinToString(
+                ",", """{"results":{"songs":{"data":[""", "]}}}",
+            ) {
+                """{"attributes":{"name":"${it.title}","artistName":"${it.artist}","albumName":"${it.album.orEmpty()}",""" +
+                    """"editorialVideo":{"motionDetailSquare":{"video":"https://clips.test/apple.m3u8"}}}}"""
+            }
+            url.host == "api.tidal.com" -> rows(tidal, url.queryParameter("query")).joinToString(
+                ",", """{"tracks":{"items":[""", "]}}",
+            ) {
+                """{"title":"${it.title}","artists":[{"name":"${it.artist}"}],"album":{"title":"${it.album.orEmpty()}","videoCover":"a-b-c-d-e"}}"""
+            }
+            url.host == "api.spotify.com" -> rows(spotify, url.queryParameter("q")).joinToString(
+                ",", """{"tracks":{"items":[""", "]}}",
+            ) {
+                """{"name":"${it.title}","artists":[{"name":"${it.artist}"}],"uri":"spotify:track:1","album":{"name":"${it.album.orEmpty()}"}}"""
+            }
+            url.host == "clienttoken.spotify.com" ->
+                """{"granted_token":{"token":"fake","refresh_after_seconds":3600,"expires_after_seconds":3600}}"""
+            url.queryParameter("operationName") == "searchTracks" -> rows(spotify, url.queryParameter("variables")).joinToString(
+                ",", """{"data":{"searchV2":{"tracksV2":{"items":[""", "]}}}}",
+            ) {
+                """{"item":{"data":{"uri":"spotify:track:${it.title}","name":"${it.title}",""" +
+                    """"artists":{"items":[{"profile":{"name":"${it.artist}"}}]}}}}"""
+            }
+            url.host == "spclient.wg.spotify.com" -> "https://canvaz.scdn.co/lemon.cnvs.mp4"
+            else -> null
+        }
+    }
+
+    private fun signInToSpotify(clientId: String?) {
+        AppSettings.disableSpotifyCanvas.value = false
+        AppSettings.spotifySpdcToken.value = "canvas-name-test-$clientId"
+        SpotifyToken.harvester = { SpotifyToken.Harvested("fake", Long.MAX_VALUE, clientId) }
+    }
+
+    private fun canvas(of: Song = song) = runBlocking { CanvasRepository.canvasFor(of) }
+
+    @Test
+    fun `Apple is found under the English name, and the clip is kept`() {
+        apple = listOf(Row("Lemon", "Kenshi Yonezu"))
+        assertEquals("https://clips.test/apple.m3u8", canvas()?.url)
+        assertEquals(listOf("요네즈 켄시 레몬", "Kenshi Yonezu Lemon"), appleSearches)
+        canvas()
+        assertEquals(2, appleSearches.size)
+        assertEquals(1, namesAsked)
+        assertNotNull(CanvasRepository.cached(song))
+    }
+
+    @Test
+    fun `Tidal is found under the English name`() {
+        tidal = listOf(Row("Lemon", "Kenshi Yonezu"))
+        assertEquals("https://resources.tidal.com/videos/a/b/c/d/e/1280x1280.mp4", canvas()?.url)
+        assertEquals(listOf("요네즈 켄시 레몬", "Kenshi Yonezu Lemon"), tidalSearches)
+    }
+
+    @Test
+    fun `Spotify is found under the English name`() {
+        signInToSpotify(clientId = null)
+        spotify = listOf(Row("Lemon", "Kenshi Yonezu"))
+        assertEquals(CanvasSource.SPOTIFY, canvas()?.source)
+        assertEquals(listOf("레몬 요네즈 켄시", "Lemon Kenshi Yonezu"), spotifySearches)
+    }
+
+    /** The web player's own search names no track it found, so there a row has to prove itself. */
+    @Test
+    fun `Spotify's web search is held to the English name`() {
+        signInToSpotify(clientId = "fake-client")
+        spotify = listOf(Row("Flamingo", "Kenshi Yonezu"), Row("Lemon", "Somebody Else"), Row("Lemon (Live)", "Kenshi Yonezu"))
+        assertNull(canvas())
+        spotify += Row("Lemon", "Kenshi Yonezu")
+        assertEquals("https://canvaz.scdn.co/lemon.cnvs.mp4", canvas(song.copy(videoId = "ddddddddddd"))?.url)
+    }
+
+    @Test
+    fun `the lyrics share finds its Apple clip under the English name`() = runBlocking {
+        apple = listOf(Row("Lemon", "Kenshi Yonezu"))
+        assertEquals(setOf(CanvasSource.APPLE), CanvasRepository.shareClipsFor(song).keys)
+    }
+
+    @Test
+    fun `an album in Hangul is not held against the English one, and a Latin one still is`() {
+        apple = listOf(Row("Lemon", "Kenshi Yonezu", "STRAY SHEEP"))
+        assertNotNull(canvas(song.copy(videoId = "aaaaaaaaaa1", albumName = "스트레이 쉽")))
+        assertEquals("Kenshi Yonezu Lemon", appleSearches.last())
+        assertNotNull(canvas(song.copy(videoId = "aaaaaaaaaa2", albumName = "STRAY SHEEP")))
+        assertNull(canvas(song.copy(videoId = "aaaaaaaaaa3", albumName = "BOOTLEG")))
+    }
+
+    @Test
+    fun `another artist, song or take is refused under the English name too`() {
+        listOf(
+            Row("Lemon", "Somebody Else"),
+            Row("Flamingo", "Kenshi Yonezu"),
+            Row("Lemon (Live)", "Kenshi Yonezu"),
+            Row("Lemon (Instrumental)", "Kenshi Yonezu"),
+            Row("Lemon (Remix)", "Kenshi Yonezu"),
+        ).forEachIndexed { index, row ->
+            apple = listOf(row)
+            tidal = listOf(row)
+            assertNull(row.toString(), canvas(song.copy(videoId = "bbbbbbbbbb$index")))
+            assertEquals(2 * (index + 1), tidalSearches.size)
+        }
+    }
+
+    @Test
+    fun `a clip found at once asks for no name`() {
+        answersHangul = true
+        apple = listOf(Row("레몬", "요네즈 켄시"))
+        assertNotNull(canvas())
+        assertEquals(1, appleSearches.size)
+        assertEquals(0, namesAsked)
+    }
+
+    @Test
+    fun `no name, the same name and a failed lookup search once, and the miss is kept as before`() {
+        val answers = listOf<suspend (Song) -> OriginalNames.Name?>(
+            { null },
+            { OriginalNames.Name("레몬", "요네즈 켄시!") },
+            { OriginalNames.Name("", "") },
+            { error("offline") },
+        )
+        answers.forEachIndexed { index, answer ->
+            asked.clear()
+            named(answer)
+            val other = song.copy(videoId = "cccccccccc$index")
+            assertNull(canvas(other))
+            assertNull(canvas(other))
+            assertEquals("answer $index", 1, tidalSearches.size)
+            assertEquals("answer $index", 1, namesAsked)
+        }
+    }
+
+    @Test
+    fun `a name that never comes is given up on`() {
+        CanvasRepository.nameTimeoutMs = 50
+        named { awaitCancellation() }
+        assertNull(canvas())
+        assertEquals(1, tidalSearches.size)
+    }
+
+    @Test
+    fun `leaving the song while its name is looked up cancels the lookup and frees the next`() = runBlocking {
+        val started = CompletableDeferred<Unit>()
+        var cancelled = false
+        named {
+            started.complete(Unit)
+            try {
+                awaitCancellation()
+            } catch (e: CancellationException) {
+                cancelled = true
+                throw e
+            }
+        }
+        val leaving = launch(Dispatchers.Default) { CanvasRepository.canvasFor(song) }
+        withTimeout(10_000) { started.await() }
+        leaving.cancelAndJoin()
+        assertTrue(cancelled)
+        // Nothing was settled for it, so coming back to it asks again.
+        named { lemon }
+        apple = listOf(Row("Lemon", "Kenshi Yonezu"))
+        assertNotNull(canvas())
+    }
+}

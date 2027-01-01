@@ -170,6 +170,24 @@ object OriginalNames {
         return Name(tidyTitle, tidyArtist.ifEmpty { artist })
     }
 
+    /**
+     * KO: the name to look an animated cover up by once [title] and [artist] found none: the
+     * same video's own name in English, so never another recording's. Only for names not all in
+     * Latin letters, and never another take. This asks no AI, and no search either: for a cover
+     * version those can name the original, whose clip would be the wrong one.
+     */
+    suspend fun forArtwork(videoId: String, title: String, artist: String): Name? {
+        if (!beyondLatin(title) && !beyondLatin(artist)) return null
+        if (!englishWorthTrying(videoId)) return null
+        return fromYouTubeMusicInEnglish(videoId, title, artist)
+            ?.takeIf { takes(it.title, it.artist) == takes(title, artist) }
+    }
+
+    /** KO: whether a name has a letter outside the Latin script. */
+    fun beyondLatin(text: String): Boolean = text.codePoints().anyMatch {
+        Character.isLetter(it) && Character.UnicodeScript.of(it) != Character.UnicodeScript.LATIN
+    }
+
     private val BRACKET_ASIDE = Regex("""\s*[(\[（【]([^)\]）】]*)[)\]）】]""")
 
     // (?!\w): "FTISLAND" and "Feather" are names, not a feat. credit.

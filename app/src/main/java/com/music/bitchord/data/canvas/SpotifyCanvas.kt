@@ -66,7 +66,8 @@ object SpotifyCanvas {
 
     private fun disabled(): Boolean = AppSettings.disableSpotifyCanvas.value
 
-    suspend fun search(title: String, artist: String, album: String?): CanvasArtwork? {
+    /** KO: with [checked], a track has to be read to be the one asked for, by either search. */
+    suspend fun search(title: String, artist: String, album: String?, checked: Boolean = false): CanvasArtwork? {
         if (disabled()) return null
         val token = SpotifyToken.accessToken()
         if (token == null) {
@@ -82,7 +83,7 @@ object SpotifyCanvas {
         // client token failing to mint takes Pathfinder down with it but
         // leaves REST still reachable.
         if (disabled()) return null
-        val hit = searchViaPathfinder(title, artist, album, token)
+        val hit = searchViaPathfinder(title, artist, album, token, checked)
             ?: searchViaRest(title, artist, album, token)
         if (hit == null) {
             Log.d(TAG, "no canvas for '$title' by '$artist' (no matching track found)")
@@ -114,8 +115,17 @@ object SpotifyCanvas {
      * relevance ranking on a "title artist album" query is trusted instead,
      * the same way [firstTrackUri] trusts an album's own track listing rather
      * than re-checking it.
+     *
+     * KO: unless [checked]: then the first track whose `name` and `artists` are those asked
+     * for, and none when the response doesn't say, which leaves it to [searchViaRest].
      */
-    private suspend fun searchViaPathfinder(title: String, artist: String, album: String?, token: String): TrackHit? {
+    private suspend fun searchViaPathfinder(
+        title: String,
+        artist: String,
+        album: String?,
+        token: String,
+        checked: Boolean,
+    ): TrackHit? {
         if (disabled()) return null
         val clientToken = SpotifyToken.clientToken()
         if (clientToken == null) {
@@ -164,9 +174,9 @@ object SpotifyCanvas {
             ?.get("searchV2")?.jsonObject
             ?.get("tracksV2")?.jsonObject
             ?.get("items")?.jsonArray
-            ?.firstOrNull()
-            ?.jsonObject?.get("item")?.jsonObject
-            ?.get("data")?.jsonObject
+            ?.asSequence()
+            ?.map { it.jsonObject["item"]?.jsonObject?.get("data")?.jsonObject }
+            ?.firstOrNull { !checked || (it != null && namesTrack(it, title, artist)) }
         if (firstItem == null) {
             Log.w(TAG, "pathfinder response had no hit (http $code): ${body.take(200)}")
             return null
@@ -179,6 +189,13 @@ object SpotifyCanvas {
         }
         return TrackHit(uri, title, artist, album)
     }
+
+    private fun namesTrack(track: JsonObject, title: String, artist: String): Boolean = runCatching {
+        val artists = track.getValue("artists").jsonObject.getValue("items").jsonArray.mapNotNull {
+            it.jsonObject["profile"]?.jsonObject?.get("name")?.jsonPrimitive?.contentOrNull
+        }
+        canvasMatches(track.getValue("name").jsonPrimitive.content, artists, title, artist)
+    }.getOrDefault(false)
 
     private suspend fun searchViaRest(title: String, artist: String, album: String?, token: String): TrackHit? {
         if (disabled()) return null
