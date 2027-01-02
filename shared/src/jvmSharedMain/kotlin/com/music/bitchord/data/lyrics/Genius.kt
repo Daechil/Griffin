@@ -73,7 +73,7 @@ object Genius {
         artist: String,
         englishArtist: suspend () -> String? = { null },
     ): List<LyricLine>? = withContext(Dispatchers.IO) {
-        val english = if (cannotCompare(artist, LATIN)) englishArtist() else null
+        val english = if (cannotCompare(cleanQuery(artist), LATIN)) englishArtist() else null
         runCatching {
             scrapeLyrics(title, artist, english)
         }.getOrNull()

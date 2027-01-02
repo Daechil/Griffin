@@ -173,7 +173,7 @@ object LyricsRepository {
             onSourceStarted, onSourceResult, onSourceCancelled,
             // KO: only for these names: a retry's can be the original's, whose artist is not this video's.
             englishArtist = {
-                if (!OriginalNames.englishWorthTrying(videoId)) null
+                if (!OriginalNames.englishWorthTrying(videoId, title, artist)) null
                 else OriginalNames.fromYouTubeMusicInEnglish(videoId, title, artist)?.artist
             },
         )
@@ -190,7 +190,7 @@ object LyricsRepository {
         // KO: and in a language other than English, the names may only be that language's —
         // "밤편지 · 아이유(IU)" for what the catalogues file as "Through the Night · IU".
         val hangul = OriginalNames.worthTrying(title, artist)
-        val english = OriginalNames.englishWorthTrying(videoId)
+        val english = OriginalNames.englishWorthTrying(videoId, title, artist)
         if (!hangul && !english) return null
         val byName = sources - KEYED_ON_VIDEO
         if (byName.isEmpty()) return null

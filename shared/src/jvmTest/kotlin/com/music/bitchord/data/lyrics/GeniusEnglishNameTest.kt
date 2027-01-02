@@ -75,6 +75,28 @@ class GeniusEnglishNameTest {
     }
 
     @Test
+    fun `a name with only a note beside it in Latin letters is asked about in English`() {
+        runBlocking { Genius.lyrics("Lemon", "米津玄師 (Official Audio)") { "Kenshi Yonezu" } }
+        assertEquals(listOf("/kenshi"), asked.map { it.encodedPath }.filterNot { it.startsWith("/api/") }.distinct())
+    }
+
+    @Test
+    fun `in English too, a name in another script is asked about`() {
+        Innertube.appLanguage = { "en" }
+        assertEquals(listOf("/kenshi"), pagesFor("Kenshi Yonezu"))
+    }
+
+    @Test
+    fun `in English, only Korean, Japanese and Chinese names are worth it`() {
+        Innertube.appLanguage = { "en" }
+        for ((title, artist) in listOf("밤편지" to "IU", "Lemon" to "米津玄師", "ハルカ" to "YOASOBI", "Song" to "さユり")) {
+            assertEquals(true, OriginalNames.englishWorthTrying(video, title, artist), "$title $artist")
+        }
+        assertEquals(false, OriginalNames.englishWorthTrying(video, "Déjà Vu", "Beyoncé"))
+        assertEquals(false, OriginalNames.englishWorthTrying("disk:밤편지", "밤편지", "아이유"))
+    }
+
+    @Test
     fun `no page is opened when nobody can say whose Lemon it is`() {
         assertEquals(emptyList(), pagesFor(null))
     }

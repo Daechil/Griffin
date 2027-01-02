@@ -1618,7 +1618,7 @@ object SourceResolver {
         val id = target.videoId
         !id.isNullOrBlank() &&
             OriginalNames.worthTrying(target.title, target.artist) &&
-            OriginalNames.englishWorthTrying(id)
+            OriginalNames.englishWorthTrying(id, target.title, target.artist)
     }
 
     /** What one source answered for one set of names. */

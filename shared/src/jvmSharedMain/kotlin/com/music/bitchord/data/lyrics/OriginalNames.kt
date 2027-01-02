@@ -123,10 +123,12 @@ object OriginalNames {
 
     /**
      * KO: whether [fromYouTubeMusicInEnglish] can tell anything new: the app asks YouTube
-     * Music in another language than English, so names reach it in that language.
+     * Music in another language than English, so names reach it in that language. In English
+     * too for a Korean, Japanese or Chinese [title] or [artist], as on the PC.
      */
-    fun englishWorthTrying(videoId: String): Boolean =
-        VIDEO_ID.matches(videoId) && !Innertube.currentLanguage.lowercase().startsWith("en")
+    fun englishWorthTrying(videoId: String, title: String = "", artist: String = ""): Boolean =
+        VIDEO_ID.matches(videoId) &&
+            (hasCjk(title) || hasCjk(artist) || !Innertube.currentLanguage.lowercase().startsWith("en"))
 
     private val VIDEO_ID = Regex("[A-Za-z0-9_-]{11}")
 
@@ -386,7 +388,7 @@ object OriginalNames {
         allowClaude: Boolean = true,
     ): List<suspend () -> Name?> {
         val hangul = worthTrying(title, artist)
-        val englishId = videoId?.takeIf { it.isNotBlank() && englishWorthTrying(it) }
+        val englishId = videoId?.takeIf { it.isNotBlank() && englishWorthTrying(it, title, artist) }
         val stages = mutableListOf<suspend () -> Name?>()
         if (englishId != null) stages += suspend { fromYouTubeMusicInEnglish(englishId, title, artist) }
         if (hangul) {
@@ -570,6 +572,13 @@ object OriginalNames {
             .ifEmpty { text.lowercase().trim() }
 
     private val ANY_ASIDE = Regex("""[(\[（【].*?[)\]）】]""")
+
+    private val CJK = setOf(
+        Character.UnicodeScript.HANGUL, Character.UnicodeScript.HIRAGANA,
+        Character.UnicodeScript.KATAKANA, Character.UnicodeScript.HAN,
+    )
+
+    private fun hasCjk(text: String): Boolean = text.codePoints().anyMatch { Character.UnicodeScript.of(it) in CJK }
 
     internal fun hasHangul(text: String): Boolean = text.any {
         Character.UnicodeScript.of(it.code) == Character.UnicodeScript.HANGUL
