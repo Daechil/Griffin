@@ -13,8 +13,8 @@ class GeniusMatchTest {
     private fun hit(title: String, artist: String) =
         JsonObject(mapOf("title" to JsonPrimitive(title), "artist_names" to JsonPrimitive(artist)))
 
-    private fun match(title: String, artist: String, vararg hits: JsonObject) =
-        Genius.bestMatch(hits.toList(), title, artist)
+    private fun match(title: String, artist: String, vararg hits: JsonObject, english: String? = null) =
+        Genius.bestMatch(hits.toList(), title, artist, english)
 
     @Test
     fun `the same title by another artist is rejected`() {
@@ -37,17 +37,51 @@ class GeniusMatchTest {
 
     @Test
     fun `an artist filed under a name in another script is accepted`() {
-        assertNotNull(match("Palette", "아이유", hit("Palette", "IU")))
-        assertNotNull(match("팔레트 (Palette)", "아이유", hit("팔레트 (Palette)", "IU (Ft. G-DRAGON)")))
-        assertNotNull(match("Lemon", "米津玄師", hit("Lemon", "Kenshi Yonezu")))
-        assertNotNull(match("Idol", "ヨアソビ", hit("Idol", "YOASOBI")))
+        assertNotNull(match("Palette", "아이유", hit("Palette", "IU"), english = "IU"))
+        assertNotNull(match("팔레트 (Palette)", "아이유", hit("팔레트 (Palette)", "IU (Ft. G-DRAGON)"), english = "IU"))
+        assertNotNull(match("Lemon", "米津玄師", hit("Lemon", "Kenshi Yonezu"), english = "Kenshi Yonezu"))
+        assertNotNull(match("Idol", "ヨアソビ", hit("Idol", "YOASOBI"), english = "YOASOBI"))
         assertNotNull(match("Palette", "아이유 (IU)", hit("Palette", "IU")))
+        // As Genius itself writes them: both names, so no English one is needed.
+        assertNotNull(match("밤편지", "아이유", hit("밤편지 (Through the Night)", "IU (아이유)")))
+        assertNotNull(match("Lemon", "Kenshi Yonezu", hit("Lemon", "米津玄師 (Kenshi Yonezu)")))
+    }
+
+    /** "Lemon" by N.E.R.D. & Rihanna is what Genius really answers 米津玄師's song with. */
+    @Test
+    fun `the English name tells another artist's song of the same title apart`() {
+        val stranger = hit("Lemon", "N.E.R.D. & Rihanna")
+        assertNull(match("Lemon", "米津玄師", stranger, english = "Kenshi Yonezu"))
+        assertNull(match("Hello", "아이유", hit("Hello", "Adele"), english = "IU"))
+        // Nor does a title in the artist's own script make up for a name that differs.
+        assertNull(match("좋은 날", "아이유", hit("좋은 날", "Park Hyo Shin"), english = "IU"))
+        val right = hit("Lemon", "Kenshi Yonezu")
+        assertEquals(right, match("Lemon", "米津玄師", stranger, right, english = "Kenshi Yonezu"))
+    }
+
+    @Test
+    fun `without an English name a Latin title says nothing of whose song it is`() {
+        assertNull(match("Lemon", "米津玄師", hit("Lemon", "N.E.R.D. & Rihanna")))
+        assertNull(match("Lemon", "Kenshi Yonezu", hit("Lemon", "米津玄師")))
+        assertNull(match("Hello", "아이유", hit("Hello", "Adele")))
+        assertNull(match("Hello", "아이유", hit("Hello", "Adele"), english = ""))
+        // What came back as the English name can be the same one again.
+        assertNull(match("Hello", "아이유", hit("Hello", "Adele"), english = "아이유"))
+    }
+
+    @Test
+    fun `without an English name a title in the song's own script still does, unless it is a word or two`() {
+        assertNotNull(match("밤편지", "아이유", hit("밤편지", "IU")))
+        assertNotNull(match("밤편지", "IU", hit("밤편지", "아이유")))
+        assertNotNull(match("打上花火", "米津玄師", hit("打上花火", "DAOKO")))
+        assertNull(match("안녕", "폴킴", hit("안녕", "Joy")))
+        assertNull(match("花", "藤井風", hit("花", "Orange Range")))
     }
 
     /** Names that can't be compared vouch for nothing, so the title has to be exactly this one. */
     @Test
     fun `an artist in another script is not enough for a title that only resembles this one`() {
-        assertNull(match("Palette", "아이유", hit("Palette Town", "IU")))
+        assertNull(match("팔레트", "아이유", hit("팔레트 타운", "IU")))
         assertNull(match("Lemon", "米津玄師", hit("Lemon Tree", "Fools Garden")))
     }
 
@@ -85,7 +119,8 @@ class GeniusMatchTest {
 
     @Test
     fun `a guest in this name's script does not make the artist comparable`() {
-        assertNotNull(match("Palette", "아이유", hit("Palette", "IU (Ft. 지드래곤)")))
+        assertNotNull(match("Palette", "아이유", hit("Palette", "IU (Ft. 지드래곤)"), english = "IU"))
+        assertNotNull(match("밤편지", "아이유", hit("밤편지", "IU (Ft. 지드래곤)")))
     }
 
     /** A video's channel is often not the artist. */

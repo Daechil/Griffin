@@ -171,6 +171,11 @@ object LyricsRepository {
         val first = lyricsOnce(
             videoId, title, artist, durationMs, album, sources, order, prioritizeSyllableSync, isrc,
             onSourceStarted, onSourceResult, onSourceCancelled,
+            // KO: only for these names: a retry's can be the original's, whose artist is not this video's.
+            englishArtist = {
+                if (!OriginalNames.englishWorthTrying(videoId)) null
+                else OriginalNames.fromYouTubeMusicInEnglish(videoId, title, artist)?.artist
+            },
         )
         if (first != null) return wordSyncedInEnglish(
             first, videoId, title, artist, durationMs, album, sources, order, prioritizeSyllableSync, isrc,
@@ -285,6 +290,8 @@ object LyricsRepository {
         onSourceStarted: ((LyricsSource) -> Unit)?,
         onSourceResult: ((LyricsSource, Result?) -> Unit)?,
         onSourceCancelled: ((LyricsSource) -> Unit)?,
+        /** KO: what the artist is called in English, for [Genius] to tell its names by. */
+        englishArtist: suspend () -> String? = { null },
     ): Result? = coroutineScope {
         val sequence = (order + LyricsSource.offered)
             .distinct()
@@ -338,6 +345,7 @@ object LyricsRepository {
                         album,
                         LyricsFit.isrcFor(source, known, hit, durationMs, searchTitle, searchArtist, documents::get) { remember(videoId, it) }, // KO: once its words fit
                         hit,
+                        englishArtist,
                         documents::get,
                     )?.let { LyricsFit.held(result(source, it), durationMs, searchTitle, searchArtist, LyricsFit.cutOf(it)) } // KO: null for another recording's
                     note(
@@ -414,6 +422,7 @@ object LyricsRepository {
         isrc: String?,
         /** What [identify] already found, where it ran; saves a second search. */
         hit: BiniLyrics.Hit?,
+        englishArtist: suspend () -> String?,
         /** Fetches a document once per lookup, however many sources want it. */
         get: suspend (String) -> String?,
     ): List<LyricLine>? {
@@ -434,7 +443,7 @@ object LyricsRepository {
             LyricsSource.LRCLIB -> LrcLib.lyrics(title, artist, durationMs)
             LyricsSource.KUGOU -> KuGou.lyrics(title, artist, durationMs, album)
             LyricsSource.MEGALOBIZ -> Megalobiz.lyrics(title, artist)
-            LyricsSource.GENIUS -> Genius.lyrics(title, artist)
+            LyricsSource.GENIUS -> Genius.lyrics(title, artist, englishArtist)
         }
         // An instrumental's "pure music, please enjoy" is no lyrics, whoever relays it.
         return found?.takeUnless(KuGou::isInstrumentalNotice)

@@ -53,6 +53,11 @@ object Genius {
      */
     private const val USER_AGENT = "BitChord"
 
+    private const val MIN_TELLING_LETTERS = 3
+
+    /** Any Latin letter, to ask [cannotCompare] whether a name has one. */
+    private const val LATIN = "a"
+
     private val json by lazy { Json { ignoreUnknownKeys = true; isLenient = true } }
 
     private val httpClient by lazy {
@@ -62,15 +67,21 @@ object Genius {
             .build()
     }
 
-    suspend fun lyrics(title: String, artist: String): List<LyricLine>? = withContext(Dispatchers.IO) {
+    /** KO: [englishArtist] is asked only for an [artist] with no Latin letter to compare Genius's names with. */
+    suspend fun lyrics(
+        title: String,
+        artist: String,
+        englishArtist: suspend () -> String? = { null },
+    ): List<LyricLine>? = withContext(Dispatchers.IO) {
+        val english = if (cannotCompare(artist, LATIN)) englishArtist() else null
         runCatching {
-            scrapeLyrics(title, artist)
+            scrapeLyrics(title, artist, english)
         }.getOrNull()
     }
 
-    private fun scrapeLyrics(title: String, artist: String): List<LyricLine>? {
+    private fun scrapeLyrics(title: String, artist: String, englishArtist: String?): List<LyricLine>? {
         val songUrl = searchAttempts(title, artist).asSequence()
-            .mapNotNull { attempt -> searchSongUrl(attempt.query, attempt.title, attempt.artist) }
+            .mapNotNull { attempt -> searchSongUrl(attempt.query, attempt.title, attempt.artist, englishArtist) }
             .firstOrNull() ?: return null
 
         val html = fetchHtml(songUrl)
@@ -148,10 +159,10 @@ object Genius {
      * Searches Genius for the track and returns the song's page URL.
      */
     internal fun searchSongUrl(cleanTitle: String, cleanArtist: String): String? {
-        return searchSongUrl("$cleanArtist $cleanTitle".trim(), cleanTitle, cleanArtist)
+        return searchSongUrl("$cleanArtist $cleanTitle".trim(), cleanTitle, cleanArtist, null)
     }
 
-    private fun searchSongUrl(query: String, targetTitle: String, targetArtist: String): String? {
+    private fun searchSongUrl(query: String, targetTitle: String, targetArtist: String, englishArtist: String?): String? {
         val url = "https://genius.com/api/search/multi?q=${URLEncoder.encode(query, "UTF-8")}"
         val responseBody = httpGet(url) ?: return null
 
@@ -167,20 +178,23 @@ object Genius {
             val hits = songSection["hits"]?.jsonArray ?: return null
             val candidates = hits.mapNotNull { (it as? JsonObject)?.get("result")?.jsonObject }
 
-            val best = bestMatch(candidates, targetTitle, targetArtist)
+            val best = bestMatch(candidates, targetTitle, targetArtist, englishArtist)
             best?.get("url")?.jsonPrimitive?.contentOrNull
         }.getOrNull()
     }
 
+    /** [englishArtist] is [targetArtist]'s name in English, where it is known. */
     internal fun bestMatch(
         candidates: List<JsonObject>,
         targetTitle: String,
         targetArtist: String,
+        englishArtist: String? = null,
     ): JsonObject? {
         if (candidates.isEmpty()) return null
         val normTitle = targetTitle.lowercase(Locale.ROOT)
         val titleKeys = setOf(matchKey(targetTitle), matchKey(targetTitle.replace(BRACKETED_CONTENT, " ")))
         val artistKey = matchKey(targetArtist)
+        val names = listOfNotNull(targetArtist, englishArtist?.takeIf { it.isNotBlank() })
 
         val scored = candidates.mapNotNull { item ->
             val title = item["title"]?.jsonPrimitive?.contentOrNull.orEmpty()
@@ -198,13 +212,14 @@ object Genius {
 
             var score = if (sameTitle) 50 else 25
             // And the same title by someone else is another song. Only an unknown artist is let through on
-            // the title alone, and one filed under a name in another script ("아이유" and "IU") on exactly
-            // this title: worth less than any page whose artist can be told.
+            // the title alone. One filed under a name in another script ("아이유" and "IU") is told by its
+            // English name; where no name can be compared, only exactly this title in the song's own script
+            // will do, and is worth less than any page whose artist can be told.
             if (targetArtist.isNotBlank()) {
                 when {
                     artistKey == matchKey(artist) -> score += 40
-                    TrackMatcher.sharesArtist(targetArtist, artist) -> score += 30
-                    !sameTitle || !cannotCompare(targetArtist, artist) -> return@mapNotNull null
+                    names.any { TrackMatcher.sharesArtist(it, artist) } -> score += 30
+                    !sameTitle || !tellsItself(title) || names.any { !cannotCompare(it, artist) } -> return@mapNotNull null
                 }
             }
 
@@ -236,6 +251,14 @@ object Genius {
         val right = scriptsOf(b)
         return left.isNotEmpty() && right.isNotEmpty() && left.none { it in right }
     }
+
+    /**
+     * Whether a title says which song it is without its artist: in a script of its own and not just a
+     * word or two, as "밤편지" and "打上花火" but not "안녕", or "Lemon", which anyone may have sung.
+     */
+    private fun tellsItself(title: String): Boolean = title.codePoints().filter {
+        Character.isLetter(it) && Character.UnicodeScript.of(it) != Character.UnicodeScript.LATIN
+    }.count() >= MIN_TELLING_LETTERS
 
     /** The scripts a credit is written in, its guests aside; Japanese mixes kanji and kana, so the two are one. */
     private fun scriptsOf(artist: String): Set<Character.UnicodeScript> = artist.replace(GUEST_CREDIT, " ")
