@@ -6,7 +6,7 @@
 
 # Griffin
 
-### Claude AI 가사 번역 · Tidal·Qobuz 무손실 재생 — 한국어 음악 앱
+### AI 가사 번역(Claude·Gemini) · Tidal·Qobuz 무손실 재생 — 한국어 음악 앱
 
 YouTube Music을 바탕으로, 가사를 자연스럽게 번역하고 FLAC으로 들을 수 있어요.
 
@@ -18,7 +18,7 @@ YouTube Music을 바탕으로, 가사를 자연스럽게 번역하고 FLAC으로
 [![Based on](https://img.shields.io/badge/based%20on-BitChord%201.12-6e40c9?style=for-the-badge&labelColor=0d1117)](https://github.com/kushagrasinghx/BitChord)
 [![License](https://img.shields.io/badge/license-GPLv3-blue?style=for-the-badge&labelColor=0d1117)](LICENSE)
 
-[**⬇ 다운로드**](https://github.com/Daechil/Griffin/releases/latest) · [**설치**](#설치) · [**최근 업데이트**](#최근-업데이트) · [**기능 한눈에**](#기능-한눈에) · [**자세한 기능**](#자세한-기능) · [**Claude 설정과 요금**](#claude-설정과-요금) · [**직접 빌드**](#직접-빌드하기) · [**English**](#english)
+[**⬇ 다운로드**](https://github.com/Daechil/Griffin/releases/latest) · [**설치**](#설치) · [**처음 사용 안내**](#처음-사용-안내와-도움말) · [**최근 업데이트**](#최근-업데이트) · [**기능 한눈에**](#기능-한눈에) · [**자세한 기능**](#자세한-기능) · [**Claude 설정과 요금**](#claude-설정과-요금) · [**직접 빌드**](#직접-빌드하기) · [**English**](#english)
 
 </div>
 
@@ -58,6 +58,27 @@ YouTube Music을 바탕으로, 가사를 자연스럽게 번역하고 FLAC으로
 
 ---
 
+## 처음 사용 안내와 도움말
+
+새로 설치하면 이름과 로그인 화면 다음에 **8쪽짜리 처음 사용 안내**가 한 번 나와요. 모든 쪽에서 건너뛸 수 있어요.
+
+| 쪽 | 내용 |
+|---|---|
+| 1. 환영해요 | 이 앱으로 할 수 있는 일 네 가지 |
+| 2. 가사를 우리말로 | 번역·발음·한자 읽는 법을 예문에서 눌러 봐요 |
+| 3. 더 자연스러운 번역 (AI, 선택) | Gemini나 Claude를 고르고 키를 넣어요. **키가 없어도 번역과 발음은 무료로 돼요** |
+| 4. 더 좋은 음질로 듣기 | Tidal·Qobuz 켜기, 음질 표시 읽는 법 |
+| 5. 쓰던 음악 그대로 | YouTube Music 보관함, Spotify 재생목록, 다운로드 |
+| 6. 같이 듣고, 이어서 듣기 | 함께 듣기 초대, 휴대폰과 PC 연결 |
+| 7. 앱 밖에서도 보는 가사 | 플로팅·잠금화면·블루투스 가사 |
+| 8. 준비 끝 | 내 설정 체크리스트 |
+
+- **AI는 선택이에요**: 3쪽에서 "나중에 할게요"를 누르면 무료로 시작해요. AI를 고르면 그 AI에 맞는 **키 만드는 법**이 단계별로 나와요.
+- **화면 안내**: 몇몇 화면은 처음 열 때 한 번만 짧게 알려 줘요. "알겠어요"를 누르면 다시 나오지 않아요.
+- **다시 보기**: **설정 › 도움말과 안내**에 처음 안내 다시 보기, 화면 안내 다시 보기, 주제별 설명, 키 만드는 법, 새 기능 보기가 모여 있어요.
+
+---
+
 ## 최근 업데이트
 
 > [!TIP]
@@ -66,8 +87,8 @@ YouTube Music을 바탕으로, 가사를 자연스럽게 번역하고 FLAC으로
 | | 새로 생긴 것 |
 |---|---|
 | ⚡ **2.3.3 R8·프로파일 성능 핫픽스** | 릴리스 R8 로그 제거(`proguard-griffin.pro`), Media3·OkHttp·Ktor·Haze Materials ART Baseline Profile 확장, 콜드 스타트 `startup-prof.txt` DEX 레이아웃 최적화를 적용했어요. |
-| ℹ️ **2.3.2 무손실 전환 안내** | **설정 › 소스**와 **설정 › 재생 › 무손실 재생**에 Opus → FLAC 자동 전환 시 잠깐 끊기듯이 들릴 수 있다는 안내와 끊김 줄이기 팁을 추가했어요. |
-| 🔧 **2.3.1 안정성 핫픽스** | FLAC FFmpeg 디코더 우선 전환(중간 무음 해결), 한글·로마자 아티스트 FLAC 오매칭 방지, 한 곡 반복 음질 전환 트랙 튐 수정, 크롬캐스트 검색 복구, 아티스트 인기곡 모두 보기와 원본 이슈 8건을 반영했어요. |
+| ℹ️ **2.3.2 무손실 전환 안내** | **설정 › 음원 소스**와 **설정 › 재생 › 무손실 재생**에 Opus → FLAC 자동 전환 시 잠깐 끊기듯이 들릴 수 있다는 안내와 끊김 줄이기 팁을 추가했어요. |
+| 🔧 **2.3.1 안정성 핫픽스** | FLAC FFmpeg 디코더 우선 전환(중간 무음 해결), 한글·로마자 아티스트 FLAC 오매칭 방지, 한 곡 반복 음질 전환 때 곡 튐 수정, 크롬캐스트 검색 복구, 아티스트 인기곡 모두 보기와 원본 이슈 8건을 반영했어요. |
 | 👋 **체험형 처음 사용 안내 · Claude 키 가이드** | 좌우 스와이프·가사 미리보기·체크리스트·바로가기 자동 스크롤/반짝임·뒤로가기 복귀, 3페이지 Claude API 키 등록과 5단계 발급 가이드를 추가했어요. |
 | 🎯 **한글 곡 Tidal·Qobuz 영문명 자동 매칭** | 한글 제목·괄호/1글자/맨 앞 괄호 아티스트 매칭을 보강하고, 무료 영문명 조회(YTM `hl=en` → Apple US)와 ±3초·버전 검증으로 오매칭과 재생 지연을 줄였어요. |
 | 📦 **패키지 이름 분리 (`com.griffin.music`)** | 예전(`com.music.bitchord.ko`) 앱과 따로 설치돼요. **v2.1.1**에서 바로 2.2.0으로 업데이트한 뒤 안내에 따라 백업을 복원하고 예전 앱을 지워 주세요. |
@@ -76,9 +97,9 @@ YouTube Music을 바탕으로, 가사를 자연스럽게 번역하고 FLAC으로
 | 🎧 **Tidal·Qobuz 무손실** | 소스 화면에서 켜고 한 번 인증하면 무손실 FLAC으로 찾아서 재생해요. Qobuz는 하이레조도 돼요. 인증은 끝나기 전에 알아서 연장해요. |
 | ✅ **조용한 자동 인증** | 인증이 끝나면 화면 없이 먼저 다시 인증해 보고, 확인(캡차)이 꼭 필요할 때만 인증 화면을 열어요. |
 | ⏭ **다음 곡도 처음부터 FLAC** | 지금 곡이 나오는 동안 다음 곡의 무손실 음원을 미리 받아 둬서, 곡 중간에 음질이 바뀌며 끊기는 일이 줄어요. |
-| 🧪 **무손실 재생 설정** | 설정 › 재생 › 무손실 재생에서 미리 받을 곡 수(최대 3곡)와 시점, 모바일 데이터 제한, 무손실 기다리기를 고를 수 있어요. 미리 받은 곡은 대기열에 **FLAC** 표시가 붙어요. |
+| 🧪 **무손실 재생 설정** | 설정 › 재생 › 무손실 재생에서 미리 받을 곡 수(최대 3곡)와 시점, 모바일 데이터 제한, 무손실 기다리기를 고를 수 있어요. 미리 받은 곡은 다음 곡 목록에 **FLAC** 표시가 붙어요. |
 | 🌐 **가사 자동 번역** | 설정 › 가사 › 앱 밖에서 보는 가사에서 스위치를 켜고, 번역 방법(AI만 / 안 되면 Google)을 골라요. 앱을 안 보고 있어도 곡이 바뀌면 번역해서, 플로팅 가사에도 바로 나와요. |
-| 🏠 **홈 화면 섹션 편집** | 홈 섹션을 켜고 끄고 순서를 바꿔요. 내 플레이리스트를 고정하고, 팟캐스트도 볼 수 있어요. |
+| 🏠 **홈 화면 섹션 편집** | 홈 섹션을 켜고 끄고 순서를 바꿔요. 내 재생목록을 고정하고, 팟캐스트도 볼 수 있어요. |
 | 🌍 **나라별 차트** | 둘러보기에서 60여 나라의 YouTube Music 차트를 봐요. 초성(ㅁㄱ → 미국)으로도 찾아요. |
 | 👥 **공동 작업 재생목록** | 곡마다 추가한 사람이 보이고, ▲/▼ 투표와 투표순 정렬을 할 수 있어요. |
 | 🎶 **함께 듣기 Griffin 서버** | 서울의 Griffin 전용 서버로 연결돼서 더 빨라요. 초대 링크를 누르면 바로 방에 들어가요. |
@@ -94,7 +115,8 @@ YouTube Music을 바탕으로, 가사를 자연스럽게 번역하고 FLAC으로
 | 분야 | 기능 |
 |---|---|
 | 🎧 **무손실 재생** | Tidal·Qobuz FLAC(Qobuz 하이레조), 자동 인증·연장, 다음 곡 미리 받기, 무손실 기다리기 |
-| 🌐 **가사 번역** | Claude 번역(Haiku / Sonnet), 말투·방식 선택, 번역 지시문, 번역 보기 유지 |
+| 👋 **안내와 도움말** | 처음 사용 안내 8쪽, 화면 안내, 설정 › 도움말과 안내 |
+| 🌐 **가사 번역** | 키 없이 무료 번역, AI 번역(Claude / Gemini, 선택), 말투·방식 선택, 번역 지시문, 번역 보기 유지 |
 | 🔤 **발음 표기** | 무료 한글 발음, AI 발음, 발음과 번역 함께 보기, 일본어 후리가나 |
 | 📖 **노래 이해** | 노래 해석, 곡 배경 웹 검색(나무위키·위키백과·VocaDB), 한국 제목 그대로 옮기기 |
 | 📦 **미리 번역** | 재생목록·앨범을 반값(Batch)으로 한 번에 번역, 새 곡 자동 번역, 다운로드 곡 번역 보관 |
@@ -104,7 +126,7 @@ YouTube Music을 바탕으로, 가사를 자연스럽게 번역하고 FLAC으로
 | 🔎 **가사 찾기** | 원제 찾기, 엉뚱한 가사 막기, 업로드마다 다른 길이 맞추기 |
 | 🏠 **둘러보기·함께** | 홈 섹션 편집, 나라별 차트, 팟캐스트, 공동 작업 재생목록 투표, Griffin 함께 듣기 서버 |
 | 📱 **화면** | 플로팅 가사, 잠금화면 가사, 블루투스(차량) 가사, 음파 모양 재생 막대 |
-| 🛠 **그 밖에** | 이어폰 연결 시 이어서 재생, 업데이트 확인·업데이트 소식, 베타 받기, 재생 멈춤 안내, 비정상 종료 기록 |
+| 🛠 **그 밖에** | 이어폰 연결 시 이어서 재생, 업데이트 확인·새 기능 안내, 베타 받기, 재생 멈춤 안내, 비정상 종료 기록 |
 
 원본 BitChord 1.10.1의 기능도 모두 그대로 있어요. AutoMix, Google Drive 백업, YouTube Music 싱크 가사, 다음 곡 목록 되돌리기와 여러 곡 선택, 하이라이트(Best Part), 연말 결산(Replay) 등이에요.
 
@@ -117,7 +139,7 @@ YouTube Music을 바탕으로, 가사를 자연스럽게 번역하고 FLAC으로
 
 <br/>
 
-- **켜는 방법**: 설정 › 소스에서 **Tidal**이나 **Qobuz**를 켜요. 인증 창이 열리면 확인(캡차)을 한 번 마쳐요.
+- **켜는 방법**: 설정 › 음원 소스에서 **Tidal**이나 **Qobuz**를 켜요. 인증 창이 열리면 확인(캡차)을 한 번 마쳐요.
 - **음질**: 같은 곡을 찾아 무손실 FLAC으로 재생해요. Qobuz는 하이레조(24비트)도 돼요. 찾지 못한 곡은 YouTube Music으로 재생해요.
 - **Opus → FLAC 자동 전환**: 곡을 바로 시작하기 위해 먼저 일반 음원(Opus)으로 재생한 뒤, FLAC이 준비되면 자동으로 바꿔요. 교체되는 순간 소리가 잠깐 끊기듯이 들릴 수 있으며, **다음 곡 미리 받기**나 **무손실 기다리기**를 켜면 끊김을 줄일 수 있어요.
 - **인증 연장**: 인증이 끝나기 1시간 전에 앱이 알아서 연장해요. 휴대폰을 다시 켠 뒤에도 돼요. 연장하지 못하면 알림으로 알려 줘요.
@@ -136,11 +158,11 @@ YouTube Music을 바탕으로, 가사를 자연스럽게 번역하고 FLAC으로
 </details>
 
 <details>
-<summary><b>🌐 Claude AI 가사 번역</b></summary>
+<summary><b>🌐 AI 번역</b></summary>
 
 <br/>
 
-내 Anthropic API 키를 넣으면 가사를 Google 번역 대신 **Claude**가 번역해요. 노래 전체를 읽고 말투와 흐름을 맞추기 때문에 번역이 자연스러워요.
+키가 없어도 Google 번역으로 무료로 돼요. 내 Claude API 키를 넣으면 가사를 Google 번역 대신 **Claude**가 번역해요. 노래 전체를 읽고 말투와 흐름을 맞추기 때문에 번역이 자연스러워요.
 
 - **모델**
   - Haiku 5.5: 기본, 빠르고 저렴해요.
@@ -156,12 +178,12 @@ YouTube Music을 바탕으로, 가사를 자연스럽게 번역하고 FLAC으로
 - **다시 번역**: 번역 버튼을 **길게 누르면** 저장된 번역을 무시하고 새로 받아요.
 - **Haiku가 거절하면 Sonnet으로 한 번 더**: 가끔 Haiku가 저작권을 이유로 번역을 거절해요. 그러면 Sonnet으로 한 번 더 보내요.
   - Sonnet도 거절하면 Google 번역을 써요.
-  - 이 재시도는 설정에서 끌 수 있어요.
+  - 다시 시도하지 않게 설정에서 끌 수 있어요.
 - **번역 보기 유지**: 번역을 켜 두면 다음 곡에서도 켜진 채로 나와요. 이때는 이미 저장된 번역만 보여 주기 때문에 **새로 요금이 나가지 않아요**.
 - **가사 자동 번역** (설정 › 가사 › 앱 밖에서 보는 가사): 스위치를 켜면 새 곡이 나올 때 알아서 번역해요. 앱을 안 보고 있어도 돼요.
   - **번역 방법**: **AI만** (AI를 쓸 수 있을 때만) / **안 되면 Google** (AI가 안 되면 무료 Google로) 중에 골라요.
   - 같은 언어인 곡은 건너뛰고, 한 곡은 한 번만 번역해요.
-- 키가 없거나 Claude 번역을 끄면 원래 앱처럼 Google 번역을 써요.
+- 키가 없거나 **AI 번역**을 끄면 원래 앱처럼 Google 번역을 써요.
 - Claude 대신 **Gemini**를 골라 쓸 수도 있어요. [Gemini로 쓰기](#5-gemini로-쓰기)를 보세요.
 
 </details>
@@ -181,7 +203,7 @@ YouTube Music을 바탕으로, 가사를 자연스럽게 번역하고 FLAC으로
 
 - **발음 버튼을 길게 누르면** 어떤 방식을 골랐든 그 곡만 AI 발음을 받아요.
 - AI 발음은 한 번 받으면 저장돼요. 같은 곡을 다시 볼 때는 요금이 들지 않아요.
-- 설정 › 모양 › **번역·발음 글자 크기**에서 크기를 작게 / 보통 / 크게 중에서 골라요.
+- 설정 › 가사 › **번역·발음 글자 크기**에서 크기를 작게 / 보통 / 크게 중에서 골라요.
 
 - **일본어 후리가나**: 가나와 한자가 있는 일본어 곡에서는 발음 버튼 옆에 **ふ 버튼**이 생겨요. 누르면 한자 위에 작은 글씨로 읽는 법이 나와요.
   - 처음 누를 때 Claude(Haiku)에게 받아요. 곡당 약 3~6원이고, 한 번 받은 곡은 저장돼요.
@@ -197,7 +219,7 @@ YouTube Music을 바탕으로, 가사를 자연스럽게 번역하고 FLAC으로
 - **노래 해석**: 가사 화면의 ✦ 버튼을 누르면 Claude가 노래를 해석해 줘요. 한 줄 요약, 이야기와 감정, 비유와 표현, 눈여겨볼 가사를 보여 줘요. 한 번 받은 해석은 저장돼요.
 - **곡 배경 웹 검색** (기본 꺼짐): 켜면 Claude가 곡마다 **한 번만** 나무위키·위키백과·VocaDB를 검색해요.
   - **곡 배경**: 어떤 작품의 주제가인지, 작곡가가 무슨 말을 했는지 등을 찾아요. 팬 해석이면 팬 해석이라고 구분해 줘요.
-  - **어려운 표현 해설**: 말장난, 동음이의어, 이중 의미, 가사에 숨긴 제목을 찾아요. 예: 「テトリス」 = 테트리스 + 카사네 테토.
+  - **어려운 표현 풀이**: 말장난, 동음이의어, 이중 의미, 가사에 숨긴 제목을 찾아요. 예: 「テトリス」 = 테트리스 + 카사네 테토.
   - **한국에서 쓰는 제목**: 공식 한국어 제목이나 나무위키 문서 이름을 함께 받아 둬요. 번역할 때 가사에 곡 제목이 나오면 그 이름 그대로 옮겨요. 예: 「抜錨」 → **발묘**.
   - **커버곡**: 제목에 원곡자가 붙은 커버(「抜錨 / ナナホシ管弦楽団」)는 원곡으로 조사해요.
   - 위키에 없는 곡은 전체 웹에서 한 번 더 찾아요(끌 수 있어요). 조사 모델은 Haiku가 기본이고, **Sonnet으로 조사**를 켜면 더 꼼꼼해져요.
@@ -264,7 +286,7 @@ YouTube Music을 바탕으로, 가사를 자연스럽게 번역하고 FLAC으로
 
 <br/>
 
-라디오나 자동 재생은 같은 곡의 다른 업로드를 자주 넣어요. 음원, 뮤직비디오, 가사 영상, Topic 채널 같은 것들이에요. 이런 곡을 골라내요.
+라디오나 자동 재생은 같은 곡의 다른 업로드를 자주 넣어요. 음원, 뮤직비디오, 가사 동영상, Topic 채널 같은 것들이에요. 이런 곡을 골라내요.
 
 - **겹친 곡 정리 버튼**: 다음 곡 목록 위에 있어요. 지금 곡부터 최대 200곡을 살펴봐요.
   1. 먼저 앱 규칙과 직접 묶어 둔 곡으로 찾아요. 이 단계는 무료예요.
@@ -274,7 +296,7 @@ YouTube Music을 바탕으로, 가사를 자연스럽게 번역하고 FLAC으로
 - **다른 곡으로 보는 것**: 다른 언어판(「怪物」과 영어판 「Monster」), 커버, 라이브, 리믹스, 어쿠스틱, 인스트, 스피드업, TV 사이즈예요.
 - **라디오 곡 자동 정리** (기본 꺼짐): 라디오나 자동 재생이 넣은 곡만 자동으로 빼요. 직접 넣은 곡은 건드리지 않아요. 비용은 한 번에 약 1원이에요.
 - **같은 곡으로 묶기**: 곡을 길게 눌러 같은 곡의 다른 업로드와 묶어 둘 수 있어요. 묶어 두면 라디오에 그 곡이 다시 들어오지 않아요.
-- 플레이리스트에 곡을 넣을 때도 **같은 곡의 다른 버전이 이미 있으면 물어봐요**. 재생목록 메뉴에는 **중복 곡 찾기**가 있어요.
+- 재생목록에 곡을 넣을 때도 **같은 곡의 다른 버전이 이미 있으면 물어봐요**. 재생목록 메뉴에는 **중복 곡 찾기**가 있어요.
 
 </details>
 
@@ -284,10 +306,10 @@ YouTube Music을 바탕으로, 가사를 자연스럽게 번역하고 FLAC으로
 <br/>
 
 - **원제 찾기**: 한국어로 적힌 외국 곡은 가사를 못 찾는 일이 많아요. 그러면 YouTube Music과 Claude로 원래 제목과 아티스트를 알아낸 뒤 그 이름으로 다시 찾아요. 예: '발묘 / 나나호시 관현악단' → '抜錨 / ナナホシ管弦楽団'.
-- **엉뚱한 가사 막기**: 모든 가사 제공처에서 제목·아티스트·길이가 맞는지 확인해요. 다른 녹음의 가사는 쓰지 않아요.
+- **엉뚱한 가사 막기**: 모든 가사 소스에서 제목·아티스트·길이가 맞는지 확인해요. 다른 녹음의 가사는 쓰지 않아요.
 - **업로드마다 길이가 다른 곡**: 제목과 아티스트가 완전히 같으면 6초 차이까지 같은 곡으로 봐요.
 - 제목에 `'`가 들어간 곡("Don't Stop Me Now")은 `'`를 빼고 한 번 더 찾아요.
-- **로그 복사**에 가사 제공처마다 결과가 한 줄씩 남아요. 가사 내용은 적지 않아요.
+- **로그 복사**에 가사 소스마다 결과가 한 줄씩 남아요. 가사 내용은 적지 않아요.
 
 </details>
 
@@ -340,7 +362,7 @@ YouTube Music을 바탕으로, 가사를 자연스럽게 번역하고 FLAC으로
 - **업데이트 확인**: 설정 › 앱 정보·업데이트에서 새 버전이 있는지 바로 확인해요. 바로 아래에 **베타 버전 받기**가 있어요.
 - **재생 멈춤 안내**: 곡이 5번 연달아 시작되지 않아서 재생이 멈추면 이유를 알려 줘요. 그 자리에서 로그를 복사할 수 있어요.
 - **비정상 종료 기록**: 앱이 오류로 꺼지면 다음에 열 때 알려 줘요. 기록에는 가사와 API 키가 들어가지 않아요.
-- **업데이트 소식**: 업데이트한 뒤 처음 열면 바뀐 점을 큰 화면으로 보여 줘요. 맨 위에 핵심 3가지, 그 아래 새 기능·개선·수정 묶음이 색 글자로 나와요. 베타를 건너뛰었어도 그동안의 내용을 함께 보여 줘요. **다시는 안 보기**로 끌 수 있어요.
+- **새 기능**: 업데이트한 뒤 처음 열면 바뀐 점을 큰 화면으로 보여 줘요. 맨 위에 핵심 3가지, 그 아래 새 기능·개선·수정 묶음이 색 글자로 나와요. 베타를 건너뛰었어도 그동안의 내용을 함께 보여 줘요. **다시는 안 보기**로 끌 수 있어요.
 - **쓰기 편하게**: 재생 중인 곡을 누르면 처음부터 다시 틀지 않고 플레이어를 열어요. 가사 버튼은 처음 쓸 때 한 번 설명해 줘요. KO 설정 페이지는 위쪽 칩으로 그룹을 바로 찾아가고, 긴 설명은 "자세히"로 펼쳐요.
 
 </details>
@@ -349,7 +371,15 @@ YouTube Music을 바탕으로, 가사를 자연스럽게 번역하고 FLAC으로
 
 ## Claude 설정과 요금
 
-### 1. API 키 받기
+AI는 선택이에요. 키가 없어도 번역과 발음은 무료로 돼요. 처음 사용 안내 3쪽이나 **설정 › AI 번역**에서 언제든 켤 수 있고, 키 만드는 법은 **설정 › 도움말과 안내**에도 있어요.
+
+| | Gemini (Google) | Claude (Anthropic) |
+|---|---|---|
+| 시작하기 | 카드 등록 없이 무료 | 크레딧을 먼저 충전 |
+| 특징 | 하루 횟수 제한이 있어요 | 번역이 가장 자연스러워요 |
+| 설명 | [Gemini로 쓰기](#5-gemini로-쓰기) | 아래 1~4 |
+
+### 1. Claude API 키 받기
 
 1. [console.anthropic.com](https://console.anthropic.com)에 가입하고 로그인해요.
 2. **Billing**에서 크레딧을 충전해요. 크레딧이 없으면 키가 동작하지 않아요.
@@ -360,12 +390,12 @@ YouTube Music을 바탕으로, 가사를 자연스럽게 번역하고 FLAC으로
 
 ### 2. 앱에 넣기
 
-설정 › AI 번역 › **Claude AI** › **AI 가사 번역(Claude)** 을 열고 키를 붙여 넣은 뒤 켜요.
+설정 › AI 번역에서 **AI 제공자**를 Claude로 고르고, **Claude API 키**를 붙여 넣은 뒤 **AI 번역**을 켜요. 처음 사용 안내 3쪽에서는 **저장하고 켜기** 한 번이면 돼요.
 키를 넣으면 AI 번역 화면에 아래 다섯 칸이 나타나요.
 
 | 칸 | 들어 있는 것 |
 |---|---|
-| **Claude AI** | 번역, 모델, 말투, 방식, 발음·번역 규칙, Sonnet 재시도 |
+| **Claude AI** | 번역, 모델, 말투, 방식, 발음·번역 규칙, Sonnet으로 다시 시도 |
 | **곡 배경** | 웹 검색, 전체 웹에서도 찾기, Sonnet으로 조사 |
 | **미리 번역** | 기록, 새 곡 확인 주기, 묶음 크기 |
 | **비용과 기록** | 사용량, 월 한도, 금액·한도 설정, 진단 기록 |
@@ -399,8 +429,8 @@ YouTube Music을 바탕으로, 가사를 자연스럽게 번역하고 FLAC으로
 설정 › AI 번역 › **AI 제공자**에서 Gemini를 고르고, [Google AI Studio](https://aistudio.google.com)에서 만든 키를 넣어요. 두 키는 따로 보관되고, 고른 AI 하나만 써요.
 
 - **되는 것**: 번역, 발음, 후리가나, 노래 해석, 곡 배경, 겹친 곡 정리, Spotify 곡 찾기. 반값 미리 번역(Batch)은 Claude에서만 돼요.
-- **무료 티어** (기본): 하루 요청 한도 안에서 무료예요. 보낸 내용이 Google 서비스 개선에 쓰일 수 있어요. 기본 모델로는 곡 배경 검색을 할 수 없어요.
-- **유료 티어**: 요금은 내 Google 계정에 청구돼요. 앱에서 **Gemini 무료 티어 사용 중**을 꺼야 요금을 계산해요. 월·하루 한도와 한도 알림은 Claude와 합치지 않고 따로 계산해요.
+- **무료 등급** (기본): 하루 요청 한도 안에서 무료예요. 보낸 내용이 Google 서비스 개선에 쓰일 수 있어요. 기본 모델로는 곡 배경 검색을 할 수 없어요.
+- **유료 등급**: 요금은 내 Google 계정에 청구돼요. 앱에서 **Gemini 무료 등급 사용 중**을 꺼야 요금을 계산해요. 월·하루 한도와 한도 알림은 Claude와 합치지 않고 따로 계산해요.
 
 ---
 
@@ -445,7 +475,7 @@ GitHub Actions의 **`Korean build (arm64)`** 워크플로가 빌드하고 릴리
 
 - **[kushagrasinghx/BitChord](https://github.com/kushagrasinghx/BitChord)**: 이 포크의 바탕이 된 원본 앱이에요. 마음에 드셨다면 [원작자를 후원](https://ko-fi.com/kushagrasinghx)해 주세요.
 - **[kkorii03/BitChord](https://github.com/kkorii03/BitChord)**: 노래 해석 화면, 이어폰 연결 시 재생, 잠금화면 가사를 이 포크에서 가져와 옮겼어요.
-- 가사 제공처와 그 밖의 크레딧은 [원본 README](https://github.com/kushagrasinghx/BitChord#features)에 있어요.
+- 가사 소스와 그 밖의 크레딧은 [원본 README](https://github.com/kushagrasinghx/BitChord#features)에 있어요.
 
 ## 고지 및 라이선스
 
@@ -465,6 +495,7 @@ Since 2.0.0 Griffin has its own version numbers: stable builds are `X.Y.Z` (e.g.
 
 Additions sit with the settings they belong to (Playback, Lyrics, AI translation, Player, Home), each marked with a **Griffin** tag; search Settings for "Griffin" to list them:
 
+- **Eight-page first-run guide**, skippable on any page: lyrics in your language, an optional AI (Gemini or Claude, with steps for making a key; translation and pronunciation are free without one), better sound, your own music, listening together, lyrics outside the app and a setup checklist. One-time tips on a few screens, and everything again in **Settings › Help & tips**.
 - **Lossless playback from Tidal and Qobuz** (FLAC, Qobuz hi-res) after a one-time check, renewed automatically. The next track's lossless copy is read ahead so it starts lossless; read-ahead depth, timing and a wait-for-lossless option are in Settings › Playback › Lossless playback. Tracks start immediately in Opus and switch to FLAC once ready, which may cause a brief hiccup during the handoff; enabling read-ahead or wait-for-lossless reduces it.
 - **Home section editor**, **country charts**, podcasts, **collaborative playlist votes** and a Seoul **Listen Together** server.
 - **Claude lyric translation** with your own Anthropic API key, using Haiku 5.5 or Sonnet 5.6.
@@ -476,7 +507,7 @@ Additions sit with the settings they belong to (Playback, Lyrics, AI translation
 - **Batch pre-translation** of playlists and albums at half price, plus kept offline translations for downloads.
   - Songs the app fetches on its own go through batch only, at most 30 a day.
 - **Cost controls**: usage view, monthly and daily limits, KRW display, alerts and prompt caching. The diagnostics log never contains the key or the lyrics.
-- **Queue tidy**: finds re-uploads of the same recording among the upcoming songs, using rules first and then Claude with titles and lengths only.
+- **Up Next tidy**: finds re-uploads of the same recording among the upcoming songs, using rules first and then Claude with titles and lengths only.
   - It keeps other-language versions, covers and remixes. One undo restores everything it removed.
   - An optional auto mode cleans radio additions, and you can link songs as "same song" by hand.
 - **Lyrics lookup**: original-title lookup for songs written in Hangul, and stricter matching against wrong lyrics.
