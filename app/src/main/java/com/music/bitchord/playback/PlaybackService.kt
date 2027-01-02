@@ -3279,17 +3279,18 @@ class PlaybackService : MediaLibraryService() {
             val timeoutAt = SystemClock.elapsedRealtime() + 7_000L
             var isReady = false
             var begunAgain = false
+            // KO: asked in two places.
+            fun leftBehind(): Boolean {
+                if (player === activePlayer && activePlayer.currentMediaItemIndex == currentIndex) return false
+                // Active player moved to another track or was changed
+                standbyPlayer.stop()
+                standbyPlayer.clearMediaItems()
+                standbyPlayer.volume = 1f
+                swappingMediaId = null
+                return true
+            }
             while (isActive && SystemClock.elapsedRealtime() < timeoutAt) {
-                if (player !== activePlayer ||
-                    activePlayer.currentMediaItemIndex != currentIndex
-                ) {
-                    // Active player moved to another track or was changed
-                    standbyPlayer.stop()
-                    standbyPlayer.clearMediaItems()
-                    standbyPlayer.volume = 1f
-                    swappingMediaId = null
-                    return@launch
-                }
+                if (leftBehind()) return@launch
 
                 if (standbyPlayer.playbackState == Player.STATE_READY) {
                     isReady = true
@@ -3301,6 +3302,7 @@ class PlaybackService : MediaLibraryService() {
                     if (begunAgain || cut == null || !isRenditionChange(standbyPlayer.playerError)) break
                     begunAgain = true
                     withContext(Dispatchers.IO) { AudioCache.discardRendition(cut) }
+                    if (leftBehind()) return@launch
                     standbyPlayer.prepare()
                 }
                 delay(20)
@@ -5600,10 +5602,18 @@ class PlaybackService : MediaLibraryService() {
     }
 
     /**
+     * KO: [streamToBuffer], or null when that is another file than the one the
+     * song is part cached from: the copy reaches the player past the resolver,
+     * so nothing later would refuse it. See [AudioCache.requireSameFile].
+     */
+    private suspend fun smartBufferStream(mediaId: String, uri: Uri): SmartTrackBuffer.Stream? =
+        streamToBuffer(mediaId, uri)?.takeIf { runCatching { AudioCache.requireSameFile(DataSpec(uri), it.url) }.isSuccess }
+
+    /**
      * The stream playback is actually reading, so the copy is the same audio
      * rather than a second resolution that could land on another rendition.
      */
-    private suspend fun smartBufferStream(mediaId: String, uri: Uri): SmartTrackBuffer.Stream? {
+    private suspend fun streamToBuffer(mediaId: String, uri: Uri): SmartTrackBuffer.Stream? {
         // The resolver seam recorded the exact stream the player is reading
         // for this playback URI, including forced/automatic upgrades and
         // source-backed rows. Copy that one rather than resolving a second

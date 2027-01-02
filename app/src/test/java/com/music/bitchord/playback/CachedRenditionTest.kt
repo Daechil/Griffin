@@ -8,8 +8,10 @@ import androidx.media3.datasource.cache.CacheSpan
 import androidx.media3.datasource.cache.ContentMetadata
 import androidx.media3.datasource.cache.ContentMetadataMutations
 import androidx.media3.datasource.cache.DefaultContentMetadata
+import com.music.bitchord.data.sources.SourceStream
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -35,7 +37,10 @@ class CachedRenditionTest {
     fun setUp() = field.set(AudioCache, cache)
 
     @After
-    fun tearDown() = field.set(AudioCache, null)
+    fun tearDown() {
+        field.set(AudioCache, null)
+        StreamChoice.forget(ID)
+    }
 
     /** What the resolver's seam does with the link it is about to open. */
     private fun served(url: String, position: Long) {
@@ -86,6 +91,89 @@ class CachedRenditionTest {
         served(youtube(774, 9_600_000), 0)
         cache.add(ID, 0, MIB)
         served("https://addon.example/stream/1", MIB)
+    }
+
+    @Test
+    fun `what is noted of a file with nothing of it cached holds nobody to it`() {
+        served(youtube(774, 9_600_000), 0)
+        served(youtube(251, 5_400_000), 0)
+        cache.add(ID, 0, MIB)
+        // The second is the one the entry was filled from.
+        served(youtube(251, 5_400_000), MIB)
+        assertThrows(RenditionChangedException::class.java) { served(youtube(774, 9_600_000), MIB) }
+    }
+
+    @Test
+    fun `a link that gives no usable size is neither refused nor noted`() {
+        cache.add(ID, 0, MIB)
+        cache.applyContentMetadataMutations(ID, ContentMetadataMutations().also { ContentMetadataMutations.setContentLength(it, 9_600_000) })
+        served(youtube(251, 0), MIB)
+        served(youtube(251, -1), MIB)
+        // What the entry was known by still stands.
+        assertThrows(RenditionChangedException::class.java) { served(youtube(251, 5_400_000), MIB) }
+    }
+
+    @Test
+    fun `only the app's own addresses are held to this`() {
+        served(youtube(774, 9_600_000), 0)
+        cache.add(ID, 0, MIB)
+        val segment = TestUri("https://rr1.googlevideo.com/videoplayback?v=$ID")
+        AudioCache.requireSameFile(DataSpec(segment, MIB, C.LENGTH_UNSET.toLong(), ID), youtube(251, 5_400_000))
+    }
+
+    /** Kept, it would be handed to everyone who asks for the song in the next 15 minutes. */
+    @Test
+    fun `a refused link is not remembered as the song's`() {
+        served(youtube(774, 9_600_000), 0)
+        cache.add(ID, 0, MIB)
+
+        StreamChoice.remember(ID, SourceStream(youtube(251, 5_400_000)), substituted = false)
+        assertThrows(RenditionChangedException::class.java) { served(youtube(251, 5_400_000), MIB) }
+        assertNull(StreamChoice.of(ID))
+
+        // Another link that is the song's is not what was refused.
+        StreamChoice.remember(ID, SourceStream(youtube(774, 9_600_000)), substituted = false)
+        assertThrows(RenditionChangedException::class.java) { served(youtube(251, 5_400_000), MIB) }
+        assertEquals(youtube(774, 9_600_000), StreamChoice.of(ID)?.url)
+    }
+
+    /** It asks by the song's address alone, where the player's open names the entry. */
+    @Test
+    fun `the song's address alone is told from another file too`() {
+        served(youtube(774, 9_600_000), 0)
+        cache.add(ID, 0, MIB)
+        AudioCache.requireSameFile(DataSpec(track), youtube(774, 9_600_000))
+        assertThrows(RenditionChangedException::class.java) { AudioCache.requireSameFile(DataSpec(track), youtube(251, 5_400_000)) }
+    }
+
+    /** Its copy reaches the player past the resolver, so whichever way a stream was found, it is checked. */
+    @Test
+    fun `Smart Track Buffering copies nothing that wasn't checked against the cached file`() {
+        val service = File("src/main/java/com/music/bitchord/playback/PlaybackService.kt").readText()
+        val choice = service.substringAfter("private suspend fun smartBufferStream(").substringBefore("private suspend fun ")
+        assertTrue(
+            choice.contains(
+                "streamToBuffer(mediaId, uri)?.takeIf { runCatching { AudioCache.requireSameFile(DataSpec(uri), it.url) }.isSuccess }",
+            ),
+        )
+        // Nothing else asks for one unchecked.
+        assertEquals(2, Regex("""\bstreamToBuffer\(""").findAll(service).count())
+    }
+
+    /** The watch may hang up before it is told; why the read was refused still decides whether the entry goes. */
+    @Test
+    fun `the watch's read is known by its first failure`() {
+        val bridge = File("src/main/java/com/music/bitchord/wear/WearBridge.kt").readText()
+        val ended = bridge.substringAfter("internal fun serveStream(").substringAfter("} catch (e: Exception) {").substringBefore("} finally {")
+        assertTrue(ended.contains("if (refused == null) refused = e"))
+    }
+
+    /** The song can change while the entry is dropped, which is off the main thread. */
+    @Test
+    fun `a version swap asks again whether it is still wanted after dropping the entry`() {
+        val service = File("src/main/java/com/music/bitchord/playback/PlaybackService.kt").readText()
+        val again = service.substringAfter("AudioCache.discardRendition(cut) }").substringBefore("standbyPlayer.prepare()")
+        assertTrue(again.contains("if (leftBehind()) return@launch"))
     }
 
     /** Smart Track Buffering copies the stream it is told of, and hands it to the player past the resolver. */

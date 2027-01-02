@@ -867,19 +867,22 @@ object AudioCache {
      * by it lands somewhere else in the second.
      *
      * The entry is left for whoever reads on to drop, as a player may be in the
-     * middle of it: see PlaybackService.recoverFrom and the version swap.
+     * middle of it: see PlaybackService.recoverFrom and the version swap. The
+     * link is not kept as the song's ([StreamChoice]), or it would be handed out again.
      */
     fun requireSameFile(spec: DataSpec, servedUrl: String) {
         if (!::cache.isInitialized || spec.uri.scheme != "bitchord") return
         val served = fileBytesOf(servedUrl) ?: return
         val key = spec.key ?: keyFactory.buildCacheKey(spec)
         val held = heldFileBytes(key) ?: return
-        if (held != served) throw RenditionChangedException(key, held, served)
+        if (held == served) return
+        mediaIdIn(spec.uri)?.let { if (StreamChoice.of(it)?.url == servedUrl) StreamChoice.forget(it) }
+        throw RenditionChangedException(key, held, served)
     }
 
-    /** KO: the size of the YouTube file behind [servedUrl], which its links carry. */
+    /** KO: the size of the YouTube file behind [servedUrl], which its links carry; null when one gives none that can be. */
     private fun fileBytesOf(servedUrl: String): Long? =
-        servedUrl.toHttpUrlOrNull()?.queryParameter("clen")?.toLongOrNull()
+        servedUrl.toHttpUrlOrNull()?.queryParameter("clen")?.toLongOrNull()?.takeIf { it > 0 }
 
     /** KO: the size of the file [key]'s bytes are part of; null with none cached, or when nothing says. */
     private fun heldFileBytes(key: String): Long? = runCatching {

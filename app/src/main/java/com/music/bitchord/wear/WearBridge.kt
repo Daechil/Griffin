@@ -461,7 +461,8 @@ object WearBridge {
                 output.flush()
                 Log.d(TAG, "stream done ${served / 1024}KB in ${SystemClock.elapsedRealtime() - asked}ms")
             } catch (e: Exception) {
-                refused = e
+                // KO: telling the watch of a refusal can fail as well; the refusal is the reason.
+                if (refused == null) refused = e
                 Log.d(TAG, "stream ended: ${e.javaClass.simpleName} ${e.message}")
             } finally {
                 runCatching { source?.close() }
