@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.ImageComposeScene
 import androidx.compose.ui.Modifier
@@ -27,9 +28,10 @@ import kotlin.test.assertTrue
 class KeepAboveKeyboardTest {
 
     /** How far the key's box and its button reach below the top of the keyboard, or null where nothing can be drawn. */
-    private fun hiddenBy(keyboardTop: Int, kept: Boolean): Float? {
+    private fun hiddenBy(keyboardTop: Int, kept: Boolean, problem: Int = 0): Float? {
         val scene = runCatching { ImageComposeScene(360, 800, Density(1f, fontScale = 1.3f)) }.getOrNull() ?: return null
         var keyboard by mutableIntStateOf(0)
+        var problemShown by mutableStateOf(false)
         var bottom = 0f
         val field = FocusRequester()
         return scene.use {
@@ -42,6 +44,7 @@ class KeepAboveKeyboardTest {
                                 .onGloballyPositioned { at -> bottom = at.localToRoot(Offset(0f, at.size.height.toFloat())).y },
                         ) {
                             PillTextField("", {}, placeholder = "key", modifier = Modifier.focusRequester(field))
+                            if (problemShown) Box(Modifier.fillMaxWidth().height(problem.dp))
                             Box(Modifier.fillMaxWidth().height(60.dp))
                         }
                     }
@@ -59,6 +62,9 @@ class KeepAboveKeyboardTest {
             val step = (800 - keyboardTop) / 20
             frames(20) { keyboard += step }
             frames(60)
+            // What is wrong with the key, said between the box and its button with the keyboard up all along.
+            problemShown = problem > 0
+            frames(60)
             bottom - keyboardTop
         }
     }
@@ -69,5 +75,11 @@ class KeepAboveKeyboardTest {
         assertTrue(alone > 0f, "the field alone already clears it, by ${-alone}")
         val kept = hiddenBy(keyboardTop = 400, kept = true)!!
         assertTrue(kept <= 0.5f, "$kept px still behind the keyboard")
+    }
+
+    @Test
+    fun `so they do when what is wrong with the key is said under it`() {
+        val kept = hiddenBy(keyboardTop = 400, kept = true, problem = 80) ?: return
+        assertTrue(kept <= 0.5f, "$kept px behind the keyboard once the problem is shown")
     }
 }
