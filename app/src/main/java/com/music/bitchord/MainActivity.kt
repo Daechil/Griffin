@@ -111,6 +111,7 @@ import androidx.compose.runtime.produceState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.graphicsLayer
@@ -3030,6 +3031,8 @@ private fun BitChordApp(
             Row(
                 Modifier
                     .fillMaxSize()
+                    // KO: under the welcome, touches stop at its pages and so does a screen reader.
+                    .then(if (onboardingComplete) Modifier else Modifier.clearAndSetSemantics {})
                     .snapshotBackdropSource(pageBackdrop, floor = MaterialTheme.colorScheme.background),
             ) {
                 Box(Modifier.weight(1f).fillMaxHeight()) {

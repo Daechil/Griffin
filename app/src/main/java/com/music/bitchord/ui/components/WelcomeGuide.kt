@@ -68,6 +68,9 @@ import com.music.bitchord.data.lyrics.AiProviderId
 import com.music.bitchord.data.settings.AppSettings
 import com.music.bitchord.data.settings.GuideState
 import com.music.bitchord.data.sources.SourceRegistry
+import com.music.bitchord.sharedui.resources.Res
+import com.music.bitchord.sharedui.resources.hi_res_lossless
+import com.music.bitchord.sharedui.resources.lossless
 import com.music.bitchord.ui.icons.SfIcons
 import com.music.bitchord.ui.navigation.AppNavigator
 import com.music.bitchord.ui.navigation.AppRoute
@@ -80,6 +83,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import org.jetbrains.compose.resources.StringResource
 
 /**
  * KO: the first-use guide: eight short pages on what this build adds, each a theme with a few
@@ -170,6 +174,12 @@ internal object WelcomeGuide {
             PageId.READY, SfIcons.Check, R.string.guide_ready_title,
             listOf(R.string.guide_ready_body_1, R.string.guide_ready_body_2, R.string.guide_ready_body_3),
         ),
+    )
+
+    /** By the names the player's badge has for them. */
+    val qualities: List<Pair<StringResource, Int>> = listOf(
+        Res.string.lossless to R.string.guide_sound_lossless,
+        Res.string.hi_res_lossless to R.string.guide_sound_hi_res,
     )
 
     /** Where an AI is chosen and its key entered. */
@@ -461,9 +471,9 @@ private fun GuidePage(
                     AiChooser(onKeyGuide)
                 }
             }
-            WelcomeGuide.PageId.SOUND -> windowCard(
-                rows = listOf("Lossless" to R.string.guide_sound_lossless, "Hi-Res Lossless" to R.string.guide_sound_hi_res),
-            ) { (badge, meaning) -> FactRow(badge, stringResource(meaning)) }
+            WelcomeGuide.PageId.SOUND -> windowCard(rows = WelcomeGuide.qualities) { (badge, meaning) ->
+                FactRow(org.jetbrains.compose.resources.stringResource(badge), stringResource(meaning))
+            }
             WelcomeGuide.PageId.MUSIC -> windowCard(rows = listOf(false, true)) { spotify ->
                 if (spotify) {
                     val token by AppSettings.spotifySpdcToken.collectAsStateWithLifecycle()

@@ -43,7 +43,7 @@
     <string name="listen_together_away">자리 비움 — 자리는 유지돼요</string>
     <string name="listen_together_host">방장</string>
     <string name="listen_together_in_party">방 참여 중 · %1$s</string>
-    <string name="listen_together_jam">%1$s의 잼</string>
+    <string name="listen_together_jam">%1$s의 방</string>
     <string name="listen_together_jam_unnamed">함께 듣기</string>
     <string name="listen_together_manage">관리</string>
     <string name="listen_together_open">함께 듣기</string>
@@ -147,7 +147,7 @@
     <string name="now_playing">지금 재생 중</string>
     <string name="previously_played">이전에 재생됨</string>
     <string name="open_lyrics">가사</string>
-    <string name="pause">일시중지</string>
+    <string name="pause">일시정지</string>
     <string name="play">재생</string>
     <string name="played_by">%1$s 님이 재생함</string>
     <string name="playing_from">%1$s에서 재생 중</string>

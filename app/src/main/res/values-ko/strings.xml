@@ -174,7 +174,7 @@
     <string name="widget_square_description">커버와 재생 버튼을 정사각형으로 배열해요.</string>
     <string name="widget_wide_description">커버와 재생 버튼을 가로로 넓게 배열해요.</string>
     <string name="widget_play">재생</string>
-    <string name="widget_pause">중지</string>
+    <string name="widget_pause">일시정지</string>
     <string name="widget_next">다음</string>
     <string name="widget_previous">이전</string>
     <string name="widget_artwork">커버</string>
@@ -494,7 +494,7 @@
     <string name="enter_token_to_enable">켜려면 토큰을 입력하세요</string>
     <string name="first_button">첫 번째 버튼</string>
     <string name="got_it">확인</string>
-    <string name="pause">중지</string>
+    <string name="pause">일시정지</string>
     <string name="shuffle_on">셔플 켬</string>
     <string name="shuffle_off">셔플 끔</string>
     <string name="audio_pipeline">오디오 파이프라인</string>
