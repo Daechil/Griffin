@@ -1289,8 +1289,6 @@ class PlaybackService : MediaLibraryService() {
 
     /** KO: the lyric line standing in for the title over Bluetooth, as last announced; see [BluetoothLyrics]. */
     private var lastBluetoothShown: BluetoothLyrics.Shown? = null
-    /** How long the service's own lyrics lookup waits for the track's length. */
-    private val LYRICS_DURATION_WAIT_MS = 5_000L
     private var lyricsTickerJob: Job? = null
     private val lyricTicker = com.music.bitchord.lyricsync.LyricTicker() // KO: ticks as the next line starts
 
@@ -10431,19 +10429,7 @@ class PlaybackService : MediaLibraryService() {
 
         serviceLyricsJob = scope.launch(Dispatchers.Main) {
             val localUri = currentSong.localUri
-            // The length arrives a beat after the track does. Sources match a
-            // recording by it, and without it this lookup could land on another
-            // version than the player's — or on lyrics with no timing at all,
-            // which left the floating bar stuck on one line. So it is waited for,
-            // a few seconds at most, as the player waits for it.
-            var trackDurationMs = (player?.duration ?: 0L).takeIf { it > 0 } ?: 0L
-            var waited = 0L
-            while (localUri == null && trackDurationMs <= 0L && waited < LYRICS_DURATION_WAIT_MS) {
-                delay(250L)
-                waited += 250L
-                trackDurationMs = (player?.duration ?: 0L).takeIf { it > 0 } ?: 0L
-            }
-            com.music.bitchord.data.lyrics.lookAgainOnline(AppSettings.online) { // KO
+            com.music.bitchord.lyricsync.ServiceLyrics.lookUp(AppSettings.online, currentSong, { player?.duration }) { trackDurationMs -> // KO
             val (lines, source) = withContext(Dispatchers.IO) {
                 val embedded = localUri?.let { EmbeddedLyrics.forUri(this@PlaybackService, it) }
                 // The file's plain words don't end the lookup: a source may have

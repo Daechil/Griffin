@@ -442,7 +442,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         // dropped as a duplicate, and leave the track marked as being looked up
         // by nobody — which is what left a paused track loading for ever, since
         // pausing is when the duration is most likely to arrive a frame late.
-        if (localUri == null && durationMs <= 0L) return
+        if (localUri == null && durationMs <= 0L) {
+            if (currentLyricsRequest?.videoId != videoId) forgetLyrics() // KO: the last song's may still be waiting for internet
+            return
+        }
         lyricsFor = key
         lyricsGeneration += 1
         val generation = lyricsGeneration
@@ -494,6 +497,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             }
             com.music.bitchord.data.lyrics.lookAgainOnline(AppSettings.online) { // KO: "none" with no internet is asked again with some
             _lyricsChecked.value = _lyrics.value != null
+            // KO: what could not be reached before is not known to have none: a source this look doesn't come to can be picked.
+            _lyricsProviderStates.update { states ->
+                states.mapValues { (_, state) -> if (state == LyricsProviderState.NOT_FOUND) LyricsProviderState.NOT_FETCHED else state }
+            }
             val found = com.music.bitchord.data.lyrics.sync.VideoPair.lyrics( // KO: on the video's time where one plays
                 videoId, title, artist, durationMs, album, sources,
                 AppSettings.lyricsSourceOrder.value, AppSettings.prioritizeSyllableSync.value,
@@ -520,6 +527,24 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             found != null
             }
         }
+    }
+
+    /** KO: nothing plays, or the next song is not looked up yet: the last one's lyrics go, and so does the wait for them. */
+    fun forgetLyrics() {
+        lyricsJob?.cancel()
+        lyricsJob = null
+        lyricsFor = null
+        lyricsGeneration += 1
+        currentLyricsRequest = null
+        selectedLyricsSource = null
+        manualLyricsJobs.values.forEach(Job::cancel)
+        manualLyricsJobs.clear()
+        lyricsProviderResults.clear()
+        _lyricsProviderStates.value =
+            LyricsSource.entries.associateWith { LyricsProviderState.NOT_FETCHED }
+        _lyrics.value = null
+        _lyricsSource.value = null
+        _lyricsChecked.value = false
     }
 
     /**

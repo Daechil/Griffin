@@ -4,7 +4,12 @@ import com.music.bitchord.data.lyrics.EmbeddedLyrics
 import com.music.bitchord.data.lyrics.LyricLine
 import com.music.bitchord.data.lyrics.LyricsRepository
 import com.music.bitchord.data.lyrics.LyricsSource
+import com.music.bitchord.data.lyrics.lookAgainOnline
+import com.music.bitchord.data.model.Song
+import com.music.bitchord.data.model.durationMillis
 import com.music.bitchord.lockscreen.NowPlayingLyrics
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.StateFlow
 
 /**
  * KO: which lyrics, and which of their lines, the playback service puts on the
@@ -25,6 +30,32 @@ object ServiceLyrics {
             (!EmbeddedLyrics.isSynced(embedded) && found != null && EmbeddedLyrics.isSynced(found.lines))
         return if (sourceWins) Found(found?.lines, found?.source) else Found(embedded, null)
     }
+
+    /**
+     * [look]s [song]'s lyrics up by its length, and again once there is internet: see [lookAgainOnline].
+     *
+     * The length arrives a beat after the track does. Sources match a
+     * recording by it, and without it this lookup could land on another
+     * version than the player's — or on lyrics with no timing at all,
+     * which left the floating bar stuck on one line. So it is waited for,
+     * a few seconds at most, as the player waits for it; the catalogue's
+     * stands in after that. Read at each look: a song started with no
+     * internet has none until there is some.
+     */
+    suspend fun lookUp(online: StateFlow<Boolean>, song: Song, playerMs: () -> Long?, look: suspend (Long) -> Boolean) =
+        lookAgainOnline(online) {
+            var lengthMs = playerMs()?.takeIf { it > 0 } ?: 0L
+            var waited = 0L
+            while (song.localUri == null && lengthMs <= 0L && waited < LENGTH_WAIT_MS) {
+                delay(250L)
+                waited += 250L
+                lengthMs = playerMs()?.takeIf { it > 0 } ?: 0L
+            }
+            look(if (lengthMs > 0L) lengthMs else song.durationMillis())
+        }
+
+    /** How long [lookUp] waits for the track's length. */
+    private const val LENGTH_WAIT_MS = 5_000L
 
     /**
      * The lines to follow for [videoId]: the ones the player is showing, so

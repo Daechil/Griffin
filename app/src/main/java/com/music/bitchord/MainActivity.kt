@@ -1253,7 +1253,7 @@ private fun BitChordApp(
                 it.albumName,
                 it.localUri,
             )
-        }
+        } ?: if (controller != null && controller.currentMediaItem == null) viewModel.forgetLyrics() else Unit // KO: emptied, not just not connected yet
     }
 
     val homeListState = rememberLazyListState()
