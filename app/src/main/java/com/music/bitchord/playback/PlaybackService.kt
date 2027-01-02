@@ -2385,6 +2385,8 @@ class PlaybackService : MediaLibraryService() {
                         val resolvedUrl = resolved.uri.toString()
                         lastResolvedUrl = resolvedUrl
                         val mediaId = mediaIdIn(dataSpec.uri)
+                        // KO: first, so Smart Track Buffering is never told of a stream refused here.
+                        AudioCache.requireSameFile(dataSpec, resolvedUrl)
                         // The resolver seam is the one place where the virtual
                         // playback URI and the stream the player actually opens are
                         // both in hand. Smart Track Buffering copies exactly this
@@ -3276,6 +3278,7 @@ class PlaybackService : MediaLibraryService() {
             // Wait for standby to buffer and reach STATE_READY in the background
             val timeoutAt = SystemClock.elapsedRealtime() + 7_000L
             var isReady = false
+            var begunAgain = false
             while (isActive && SystemClock.elapsedRealtime() < timeoutAt) {
                 if (player !== activePlayer ||
                     activePlayer.currentMediaItemIndex != currentIndex
@@ -3293,7 +3296,12 @@ class PlaybackService : MediaLibraryService() {
                     break
                 }
                 if (standbyPlayer.playbackState == Player.STATE_IDLE && standbyPlayer.playerError != null) {
-                    break
+                    // KO: this cut is half cached from another of YouTube's files: dropped, and loaded from the top.
+                    val cut = targetMediaItem.localConfiguration?.uri
+                    if (begunAgain || cut == null || !isRenditionChange(standbyPlayer.playerError)) break
+                    begunAgain = true
+                    withContext(Dispatchers.IO) { AudioCache.discardRendition(cut) }
+                    standbyPlayer.prepare()
                 }
                 delay(20)
             }
@@ -5773,6 +5781,8 @@ class PlaybackService : MediaLibraryService() {
             var depth = 0
             while (cause != null && depth++ < CAUSE_DEPTH) {
                 if (cause is StreamResolver.PermanentlyUnplayableException) return true
+                // KO: a retry would read on with the other file's seek table.
+                if (cause is RenditionChangedException) return true
                 cause = cause.cause?.takeIf { it !== cause }
             }
             return false

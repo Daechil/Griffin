@@ -25,6 +25,16 @@ class PlaybackFaultsTest {
         assertFalse(isConnectionFault(unspecified, null))
     }
 
+    /** Nor then is what is cached spared, or the same load tried again. */
+    @Test
+    fun `another file answering is told apart, however deeply wrapped`() {
+        val changed = RenditionChangedException("id", held = 9_600_000, served = 5_400_000)
+        assertTrue(isRenditionChange(IOException(IOException(changed))))
+        assertFalse(isRenditionChange(IOException()))
+        assertFalse(isRenditionChange(null))
+        assertFalse(isConnectionFault(unspecified, changed))
+    }
+
     @Test
     fun `network errors still are`() {
         assertTrue(isConnectionFault(PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED, null))

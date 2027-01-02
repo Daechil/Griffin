@@ -58,6 +58,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.exoplayer.ExoPlayer
 import com.music.bitchord.playback.cast.CastSink
 import com.music.bitchord.playback.cast.RemoteSpeaker
+import com.music.bitchord.playback.isRenditionChange
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -381,6 +382,9 @@ object WearBridge {
         streamPool.execute {
             val client = Wearable.getChannelClient(app)
             var source: DataSource? = null
+            // KO: why it ended, if it was refused: see [AudioCache.requireSameFile].
+            var refused: Throwable? = null
+            var spec: DataSpec? = null
             try {
                 val input = DataInputStream(Tasks.await(client.getInputStream(channel), 10, TimeUnit.SECONDS))
                 val output = DataOutputStream(
@@ -425,9 +429,13 @@ object WearBridge {
                                 )
                                 .setPosition(position)
                                 .setLength(if (length < 0) C.LENGTH_UNSET.toLong() else length)
-                                .build(),
+                                .build()
+                                .also { spec = it },
                         ) }
-                    }.onFailure { Log.w(TAG, "stream open failed: ${it.message}") }.getOrNull()
+                    }.onFailure {
+                        refused = it
+                        Log.w(TAG, "stream open failed: ${it.message}")
+                    }.getOrNull()
                 }
                 val ds = source
                 if (opened == null || ds == null) {
@@ -453,9 +461,12 @@ object WearBridge {
                 output.flush()
                 Log.d(TAG, "stream done ${served / 1024}KB in ${SystemClock.elapsedRealtime() - asked}ms")
             } catch (e: Exception) {
+                refused = e
                 Log.d(TAG, "stream ended: ${e.javaClass.simpleName} ${e.message}")
             } finally {
                 runCatching { source?.close() }
+                // KO: nothing else would drop it, and the watch could never play the song through.
+                if (isRenditionChange(refused)) spec?.let { AudioCache.discardRendition(it.uri) }
                 runCatching { Tasks.await(client.close(channel), 5, TimeUnit.SECONDS) }
             }
         }

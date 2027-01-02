@@ -56,6 +56,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.io.File
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
@@ -216,7 +217,7 @@ object AudioCache {
     /** How many upcoming tracks are worth gathering for [prefetchQueue] — the caller doesn't need to know why. */
     const val QUEUE_DEPTH = QUEUE_LOOKAHEAD + 1
 
-    private lateinit var cache: SimpleCache
+    private lateinit var cache: Cache
 
     private lateinit var appContext: Context
 
@@ -825,6 +826,7 @@ object AudioCache {
         val analysis = AutomixAnalysisSource.requestsYouTubeOpus(
             spec.uri.getQueryParameter(AutomixAnalysisSource.OPUS_QUERY_PARAMETER),
         )
+        val fileBytes = fileBytesOf(servedUrl)
         runCatching {
             val meta = cache.getContentMetadata(key)
             fun has(name: String) = meta.get(name, null as String?) != null
@@ -834,7 +836,8 @@ object AudioCache {
                 meta.get(META_MEDIA_ID, null as String?) == mediaId &&
                 has(META_PLAYBACK) == usedByPlayback &&
                 (usedByPlayback || has(META_ANALYSIS)) &&
-                has(META_PLAYED) == played
+                has(META_PLAYED) == played &&
+                (fileBytes == null || meta.get(META_FILE_BYTES, -1L) == fileBytes)
             // Every re-open — a seek, a continuation fetch — passes through
             // here. Only write when something would actually change.
             val explicit = explicitTag(explicitOf(song, spec.uri), meta.get(META_EXPLICIT, null as String?))
@@ -846,6 +849,7 @@ object AudioCache {
                     mutations.set(META_MEDIA_ID, mediaId)
                     if (usedByPlayback) mutations.set(META_PLAYBACK, "1") else mutations.set(META_ANALYSIS, "1")
                     if (played) mutations.set(META_PLAYED, "1")
+                    fileBytes?.let { mutations.set(META_FILE_BYTES, it) }
                     describe(mutations, song, spec.uri, meta)
                 },
             )
@@ -853,6 +857,37 @@ object AudioCache {
             TrackLog.d(TAG, "could not tag cache entry $key: ${it.message}", about = mediaId)
         }
     }
+
+    /**
+     * KO: refuses to fill the rest of [spec]'s entry from another file than it was begun in.
+     *
+     * YouTube has a track in several files (Premium's itag 774, 251, the low
+     * ones of a data ceiling), and which one answers can change between two
+     * opens. Whoever read the head has the first file's seek table, and a seek
+     * by it lands somewhere else in the second.
+     *
+     * The entry is left for whoever reads on to drop, as a player may be in the
+     * middle of it: see PlaybackService.recoverFrom and the version swap.
+     */
+    fun requireSameFile(spec: DataSpec, servedUrl: String) {
+        if (!::cache.isInitialized || spec.uri.scheme != "bitchord") return
+        val served = fileBytesOf(servedUrl) ?: return
+        val key = spec.key ?: keyFactory.buildCacheKey(spec)
+        val held = heldFileBytes(key) ?: return
+        if (held != served) throw RenditionChangedException(key, held, served)
+    }
+
+    /** KO: the size of the YouTube file behind [servedUrl], which its links carry. */
+    private fun fileBytesOf(servedUrl: String): Long? =
+        servedUrl.toHttpUrlOrNull()?.queryParameter("clen")?.toLongOrNull()
+
+    /** KO: the size of the file [key]'s bytes are part of; null with none cached, or when nothing says. */
+    private fun heldFileBytes(key: String): Long? = runCatching {
+        if (cache.getCachedSpans(key).isEmpty()) return null
+        val meta = cache.getContentMetadata(key)
+        // Entries from before [META_FILE_BYTES] have the length Media3 noted, if they were ever played.
+        meta.get(META_FILE_BYTES, ContentMetadata.getContentLength(meta)).takeIf { it > 0 }
+    }.getOrNull()
 
     /**
      * Whose file [servedUrl] is.
@@ -1231,6 +1266,9 @@ object AudioCache {
 
     /** Set once the player has played the track from this entry. */
     private const val META_PLAYED = "bc_played"
+
+    /** KO: the size of the YouTube file the entry is filled from: see [requireSameFile]. */
+    private const val META_FILE_BYTES = "bc_file_bytes"
     private const val MAX_NOTED_SONGS = 256
     private const val COPY_BUFFER_BYTES = 64 * 1024
 
