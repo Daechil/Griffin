@@ -12,11 +12,14 @@ import org.junit.Test
 /** KO: what two screens show, or read out, for the same thing. */
 class OneNameOnScreenTest {
 
+    /** The notification's, which Media3 names itself: its own Korean is "일시중지". */
+    private val notificationPause = "media3_controls_pause_description"
+
     @Test
     fun `every pause button is read out by one name`() {
         for ((locale, name) in listOf("ko" to "일시정지", "en" to "Pause")) {
             val app = ShownStrings.app(locale)
-            val read = listOf("pause", "widget_pause", "lock_screen_lyrics_pause").associateWith { app[it] } + ("player" to ShownStrings.shared(locale)["pause"])
+            val read = listOf("pause", "widget_pause", "lock_screen_lyrics_pause", notificationPause).associateWith { app[it] } + ("player" to ShownStrings.shared(locale)["pause"])
             assertEquals(read.mapValues { name }, read)
         }
     }

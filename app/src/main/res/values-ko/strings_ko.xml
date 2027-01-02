@@ -1169,4 +1169,5 @@
     <string name="guide_expanded">펼쳐져 있어요</string>
     <string name="guide_collapsed">접혀 있어요</string>
     <string name="key_guide_no_browser">브라우저를 열 수 없어요. %1$s에 직접 접속해 주세요</string>
+    <string name="media3_controls_pause_description">일시정지</string>
 </resources>

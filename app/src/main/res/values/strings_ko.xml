@@ -1170,4 +1170,5 @@ Adding: %4$s
     <string name="guide_expanded">Open</string>
     <string name="guide_collapsed">Closed</string>
     <string name="key_guide_no_browser">Couldn\'t open a browser. Please go to %1$s yourself</string>
+    <string name="media3_controls_pause_description">Pause</string>
 </resources>
