@@ -45,7 +45,7 @@ YouTube Music을 바탕으로, 가사를 자연스럽게 번역하고 FLAC으로
 
 | | 정식 | 베타 |
 |---|---|---|
-| 버전 이름 | `2.3.3` | `2.3.0-beta.4` |
+| 버전 이름 | `2.4.0` | `2.4.0-beta.18` |
 | GitHub | Latest 릴리스 | Pre-release |
 | 받는 방법 | 기본 | 설정 › 앱 정보·업데이트 › **베타 버전 받기** 켜기 |
 
@@ -82,10 +82,11 @@ YouTube Music을 바탕으로, 가사를 자연스럽게 번역하고 FLAC으로
 ## 최근 업데이트
 
 > [!TIP]
-> 정식 **2.3.3**까지의 내용이에요. 자세한 내용은 [Releases](https://github.com/Daechil/Griffin/releases)와 [CHANGELOG.md](CHANGELOG.md)에 있어요. Windows PC용은 [**Griffin Desktop**](https://github.com/Daechil/Griffin-Desktop) 저장소에서 받을 수 있어요.
+> 정식 **2.4.0**까지의 내용이에요. 자세한 내용은 [Releases](https://github.com/Daechil/Griffin/releases)와 [CHANGELOG.md](CHANGELOG.md)에 있어요. Windows PC용은 [**Griffin Desktop**](https://github.com/Daechil/Griffin-Desktop) 저장소에서 받을 수 있어요.
 
 | | 새로 생긴 것 |
 |---|---|
+| 🚀 **2.4.0 BitChord 1.12 · 무손실 · 가사 · AI 번역** | BitChord 1.12 기반(PC 연결·노래방·잠금화면 플레이어·새 AutoMix), Tidal·Qobuz 다국어 매칭과 24-bit 고르기, 곡마다 가사 시간 맞추기, Gemini·Claude 선택형 AI 번역, 처음 사용 안내 8쪽과 '도움말과 안내', PC 앱과 통일한 이름 34가지, Spotify 가져오기 개선을 담았어요. |
 | ⚡ **2.3.3 R8·프로파일 성능 핫픽스** | 릴리스 R8 로그 제거(`proguard-griffin.pro`), Media3·OkHttp·Ktor·Haze Materials ART Baseline Profile 확장, 콜드 스타트 `startup-prof.txt` DEX 레이아웃 최적화를 적용했어요. |
 | ℹ️ **2.3.2 무손실 전환 안내** | **설정 › 음원 소스**와 **설정 › 재생 › 무손실 재생**에 Opus → FLAC 자동 전환 시 잠깐 끊기듯이 들릴 수 있다는 안내와 끊김 줄이기 팁을 추가했어요. |
 | 🔧 **2.3.1 안정성 핫픽스** | FLAC FFmpeg 디코더 우선 전환(중간 무음 해결), 한글·로마자 아티스트 FLAC 오매칭 방지, 한 곡 반복 음질 전환 때 곡 튐 수정, 크롬캐스트 검색 복구, 아티스트 인기곡 모두 보기와 원본 이슈 8건을 반영했어요. |
@@ -128,7 +129,7 @@ YouTube Music을 바탕으로, 가사를 자연스럽게 번역하고 FLAC으로
 | 📱 **화면** | 플로팅 가사, 잠금화면 가사, 블루투스(차량) 가사, 음파 모양 재생 막대 |
 | 🛠 **그 밖에** | 이어폰 연결 시 이어서 재생, 업데이트 확인·새 기능 안내, 베타 받기, 재생 멈춤 안내, 비정상 종료 기록 |
 
-원본 BitChord 1.10.1의 기능도 모두 그대로 있어요. AutoMix, Google Drive 백업, YouTube Music 싱크 가사, 다음 곡 목록 되돌리기와 여러 곡 선택, 하이라이트(Best Part), 연말 결산(Replay) 등이에요.
+원본 BitChord 1.12의 기능도 모두 그대로 있어요. AutoMix, Google Drive 백업, YouTube Music 싱크 가사, 다음 곡 목록 되돌리기와 여러 곡 선택, 하이라이트(Best Part), 연말 결산(Replay) 등이에요.
 
 ---
 
