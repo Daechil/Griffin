@@ -10407,6 +10407,7 @@ class PlaybackService : MediaLibraryService() {
     }
 
     private fun loadLyricsForCurrentTrack() {
+        serviceLyricsJob?.cancel() // KO: first, as it may be waiting for internet: see lookAgainOnline
         val currentSong = player?.currentMediaItem?.toSong() ?: run {
             com.music.bitchord.lyricsync.LyricsSync.trackChanged(null)
             com.music.bitchord.data.lyrics.sync.VideoPair.stopped()
@@ -10428,7 +10429,6 @@ class PlaybackService : MediaLibraryService() {
             return
         }
 
-        serviceLyricsJob?.cancel()
         serviceLyricsJob = scope.launch(Dispatchers.Main) {
             val localUri = currentSong.localUri
             // The length arrives a beat after the track does. Sources match a
@@ -10443,6 +10443,7 @@ class PlaybackService : MediaLibraryService() {
                 waited += 250L
                 trackDurationMs = (player?.duration ?: 0L).takeIf { it > 0 } ?: 0L
             }
+            com.music.bitchord.data.lyrics.lookAgainOnline(AppSettings.online) { // KO
             val (lines, source) = withContext(Dispatchers.IO) {
                 val embedded = localUri?.let { EmbeddedLyrics.forUri(this@PlaybackService, it) }
                 // The file's plain words don't end the lookup: a source may have
@@ -10465,6 +10466,8 @@ class PlaybackService : MediaLibraryService() {
             serviceLyricsFor = currentSong.videoId
             com.music.bitchord.lockscreen.NowPlayingLyrics.publish(currentSong.videoId, lines, source)
             updateLyricSubtitle()
+            lines != null && (source != null || EmbeddedLyrics.isSynced(lines))
+            }
         }
     }
 

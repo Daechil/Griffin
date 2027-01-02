@@ -137,7 +137,7 @@ class TrackSoundsTest {
         val swap = service.dropWhile { "private fun applyRendition(" !in it }.takeWhile { "return changed" !in it }
         assertTrue(swap.indexOfFirst { "LyricsSync.renditionChanged(" in it } in 1 until swap.indexOfFirst { "prepareHere(" in it })
         // Every start ends here too, with the item: its address tells the song anew from the song on repeat.
-        val start = service.dropWhile { "private fun loadLyricsForCurrentTrack(" !in it }.takeWhile { "serviceLyricsJob" !in it }
+        val start = service.dropWhile { "private fun loadLyricsForCurrentTrack(" !in it }.takeWhile { "serviceLyricsJob = " !in it }
         assertEquals(1, start.count { "LyricsSync::trackStarted" in it })
         assertEquals("only where nothing plays", service.count { "LyricsSync.trackChanged(" in it }, service.count { "LyricsSync.trackChanged(null)" in it })
     }

@@ -1126,6 +1126,7 @@ private fun rememberLockScreenLyrics(song: Song, durationMs: Long): LockLyrics {
         // The length is what a database match is made on; it lands a beat
         // after the track, and this runs again when it does.
         if (durationMs <= 0L) return@LaunchedEffect
+        com.music.bitchord.data.lyrics.lookAgainOnline(AppSettings.online) { // KO
         val found = withContext(Dispatchers.IO) {
             LyricsRepository.recent(song.videoId)?.let { pending -> runCatching { pending.await() }.getOrNull() }
                 ?: runCatching {
@@ -1143,6 +1144,8 @@ private fun rememberLockScreenLyrics(song: Song, durationMs: Long): LockLyrics {
         }
         val lines = found?.let(com.music.bitchord.data.lyrics.sync.LyricsFit::forDisplay)?.lines.let { shown -> shown?.takeIf { embedded == null || EmbeddedLyrics.isSynced(it) } ?: embedded ?: shown }
         result = LockLyrics(lines, true)
+        found != null
+        }
     }
     return result
 }

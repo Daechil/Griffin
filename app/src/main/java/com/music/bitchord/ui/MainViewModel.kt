@@ -492,6 +492,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 lyricsFor = null
                 return@launch
             }
+            com.music.bitchord.data.lyrics.lookAgainOnline(AppSettings.online) { // KO: "none" with no internet is asked again with some
+            _lyricsChecked.value = _lyrics.value != null
             val found = com.music.bitchord.data.lyrics.sync.VideoPair.lyrics( // KO: on the video's time where one plays
                 videoId, title, artist, durationMs, album, sources,
                 AppSettings.lyricsSourceOrder.value, AppSettings.prioritizeSyllableSync.value,
@@ -515,6 +517,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             }
             shareLyrics(videoId, _lyricsSource.value, _lyrics.value)
             _lyricsChecked.value = true
+            found != null
+            }
         }
     }
 

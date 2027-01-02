@@ -343,6 +343,9 @@ object AppSettings {
     /** Whether the active network charges for data. `null` while offline. */
     val meteredConnection = MutableStateFlow<Boolean?>(null)
 
+    /** KO: whether the active network reaches the internet; joined to a router that doesn't, it is false. */
+    val online = MutableStateFlow(true)
+
     // `losslessAudio` used to live here, behind a "Prefer lossless" switch on
     // the Sources screen. It is gone: sources are asked for their best and each
     // degrades on its own terms, so the switch's only real effect was to ask a
@@ -2410,16 +2413,25 @@ object AppSettings {
                 if (manager.activeNetwork == null) null else manager.isActiveNetworkMetered
             }.getOrNull()
         }
+        fun reaches(capabilities: NetworkCapabilities?) = capabilities?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true
         refresh()
+        // KO: taken to be there when the phone won't say.
+        online.value = runCatching { reaches(manager.getNetworkCapabilities(manager.activeNetwork)) }.getOrDefault(true)
         runCatching {
             manager.registerDefaultNetworkCallback(
                 object : ConnectivityManager.NetworkCallback() {
                     override fun onAvailable(network: Network) = refresh()
-                    override fun onLost(network: Network) = refresh()
+                    override fun onLost(network: Network) {
+                        online.value = false
+                        refresh()
+                    }
                     override fun onCapabilitiesChanged(
                         network: Network,
                         capabilities: NetworkCapabilities,
-                    ) = refresh()
+                    ) {
+                        online.value = reaches(capabilities)
+                        refresh()
+                    }
                 },
             )
         }
